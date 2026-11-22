@@ -1,0 +1,68 @@
+# AGENTS.md —— 给进这个仓库干活的任何 agent（含人）
+
+**先读这一页，再读 [`HANDOFF.md`](./HANDOFF.md)**（状态、命令、踩坑表、验收对照）。`README.md` 是给用户看的能力与边界，`DESIGN.md` 是开工前的设计稿（已有两处被实现取代，别照它写代码）。
+
+一句话现状：**v0.1.0 = Windows 桌面端 TOTP 出码器 + 本机加密保管库，已验收；出厂空库；无导入导出**。
+
+## 为什么这个仓库规矩多
+
+它将来的用途是把**真实 2FA 种子**存在用户本机。所以这里的风险排序跟普通项目不一样：
+
+| 排序 | 风险 | 后果 |
+|---|---|---|
+| 1 | 真种子进了代码/测试/日志/截图/提交信息 | **不可逆** —— 历史里删不干净，等于把种子公开 |
+| 2 | 算法口径偏离 RFC 6238 | 出的码不对，用户会以为密钥抄错，信任崩塌 |
+| 3 | 加密/锁定路径被改动而契约测试没跟着改 | 用户库打不开 = 数据没了 |
+| 4 | UI/文案 bugs | 可修，代价最小 |
+
+**改动前按这张表自问一句：我这次动的是第几层。**
+
+## 五条铁律（不可协商，前四条会被 pre-commit 拦）
+
+1. **不读、不写、不引用真实凭据。** 本机另有一套加密凭据体系，它的**路径与内容都不属于本仓库**（连"顺手读一下确认字段"也不行）。本 App 与它没有任何程序化通道 —— 这是设计，不是待办。
+2. **测试只用公开常量。** RFC 6238 附录 B 表 1（`GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ` 一族）与 RFC 4226 附录 D。要新种子就自己造随机串放临时目录。
+3. **口令与种子不回显。** 脚本/日志里只报长度、报"对不对"，永不报内容。`tools/*.ps1` 已经这么做，保持。
+4. **`vault.lotp` / `clock.json` 永不入库**（`.gitignore` 已挡；`scripts/check-no-secret.mjs` 会再拦一道）。
+5. **`tools/` 是开发脚手架**：不进产品、不进 bundle、不进 Rust 依赖图。里面那条 `LOCALOTP_VAULT_DIR` 旁路只在 `#[cfg(debug_assertions)]` 下存在，**别为了测试方便挪到 release**；便宜 KDF 只对临时目录生效，落到真库目录一律满档 scrypt。
+
+## 动手前
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"   # cargo 一般不在 PATH
+pnpm install          # prepare 会把 core.hooksPath 指到 .githooks
+pnpm verify           # 泄密扫描 + tsc + 前端 133 测试 + Rust 35 测试，一条命令
+```
+
+**跑 `pnpm verify` 绿了再提交。** 只想跑单项：`pnpm test` / `pnpm test:rust`（注意必须带 `--workspace`，这个脚本已经带）/ `pnpm check:secrets`。
+
+## 结构上的不变量（破坏其中任何一条，先讨论再动手）
+
+- `src/core/*.ts` **不许 import 任何平台 API**（无 `window` / `document` / `@tauri-apps/*` / `localStorage`）。时钟与随机数从参数注入。平台调用只准待在 `src/platform.ts`，UI 只准待在 `src/app.ts`。这是"二期手机端能复用内核"的前提。
+- **Rust 侧完全不懂条目语义**：IPC 收发的 payload 就是一个 JSON 字符串，schema 的权威定义只有 `src/core/schema.ts` 一处。别在 Rust 里加字段校验，会出现两边打架的口径。
+- **保管层契约测试有两份**并且语义一一对应：`tests/vault.test.ts`（内存后端）与 `src-tauri/crates/lotp-store/tests/store_contract.rs`（真文件）。换后端实现必须两份都绿。
+- `scripts/selftest.mjs` 是**独立第二套实现**（node:crypto + 自带 Base32），不是被测代码的镜像。改算法只动一边，对拍立刻红 —— 这是刻意的，别把它改成 import 生产代码。
+- 出码路径**永不依赖网络**。校时失败只降级、只说实话，不弹阻塞对话框、不拒绝出码。
+- 格式变化必须**向后兼容**：`.lotp` 的 `version` 与 `clock.json` 的 `version` 一旦递增，旧文件还要能读或者明确报错，不许静默读错。
+
+## 提交与分支
+
+- 直推 `main` 可以（单人项目）；要开分支就短命，一个功能一个。
+- 提交信息写清**为什么**，不写"update code"。修掉自己写的 bug 时，把它归到 CHANGELOG 的「修复」段 —— 这个仓库的 CHANGELOG 是诚实清单，不是营销稿。
+- 版本号在 `package.json` + `src-tauri/tauri.conf.json` + `Cargo.toml` **三处**，发版时一起改（v1.0 前会加同步校验）。
+- 不要跑 `cargo build --release` 当产物 —— 只认 `pnpm tauri build`（原因见 HANDOFF 的踩坑表）。
+
+## v1.1 的既定顺序（要插队先说明理由）
+
+1. **导入导出 + 备份通道**（Aegis 加密 JSON、`otpauth-migration://`）—— 现在"只能录进来、没有出口"是最大的风险面，比任何功能缺失都严重。
+2. 二维码识别（`zxing-wasm`，本地跑，绝不上传）。
+3. 托盘 + 自启 + 全局热窗。
+4. 恢复码缺口提醒。
+5. 手机端：复用 `src/core/`，只做"出码器"，不做密码管理器。
+
+明确**不做**：云同步、忘记密码找回、遥测/统计/崩溃上报、MD5/SHA320 之类非标参数。这些不是排期问题，是立场问题。
+
+## 边界
+
+- 不要为了"看起来更完整"往界面里加预置条目、示例账号、演示种子。出厂必须是空的。
+- 不要把任何本机绝对路径写死进代码/文档（跨两机开发，S4/S5 判据会拦）。用 `%USERPROFILE%` / `$DSH_HOME` / Tauri 的 `app_data_dir()`。
+- 改了 `src/core/` 或 `lotp-store` 而**没跑对拍与两套契约测试**的提交，视为未完成。

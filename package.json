@@ -10,7 +10,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:rust": "cargo test --workspace --manifest-path src-tauri/Cargo.toml",
+    "check:secrets": "node scripts/check-no-secret.mjs",
+    "verify": "pnpm check:secrets && pnpm build && pnpm test && pnpm test:rust",
     "selftest": "node scripts/selftest.mjs",
+    "prepare": "git config core.hooksPath .githooks",
     "tauri": "tauri"
   },
   "devDependencies": {

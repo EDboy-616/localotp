@@ -1,0 +1,12 @@
+#!/bin/sh
+# 只扫本次暂存的文件，快；要全仓扫就 `pnpm check:secrets`。
+# 装法：`pnpm install` 时的 prepare 脚本会把 core.hooksPath 指到 .githooks。
+files=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$files" ] && exit 0
+# shellcheck disable=SC2086
+node scripts/check-no-secret.mjs $files || {
+  echo ""
+  echo "提交被拦下。这个仓库将来要放真实 TOTP 种子，所以宁可在这里烦一次。"
+  echo "判据与误报处理办法写在 scripts/check-no-secret.mjs 顶部注释里。"
+  exit 1
+}
