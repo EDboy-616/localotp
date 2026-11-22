@@ -18,3 +18,7 @@ shot-*.png
 dev-run.log
 
 smoke-*.png
+
+# 会话期暂存：库改动前的备份与待审笔记草稿，都不入库
+.vault-backup/
+.vault-note-staging.md
