@@ -10,6 +10,10 @@
 
 **v1.1 第 3 项「托盘 + 自启 + 全局热键」已完成（[未发布]，demo2 分支）：托盘/关窗到托盘/自启/热键全部保守默认（关窗到托盘默认关 = X 语义逐字节不变，托盘默认开是唯一可见变化），决策住 vault payload、Rust 只执行；capabilities 只加 `core:event:default`；single-instance 双开改为聚焦既有实例。「藏进托盘即锁屏」走 window blur 路径（评审探针实证 visibilityState 保持 'visible'、visibilitychange 不触发，口径与实锤断言见 CHANGELOG [未发布] 与 tray-check H 段）。`tools/smoke.ps1` 38 项零改动照绿、`tools/io-check.ps1` 37 项照绿、新增 `tools/tray-check.ps1` 30 项全绿（调试中还挖出并修掉「保存期间锁屏会静默短路壳层推送」的产品 bug，见 CHANGELOG [未发布] 验证段）。剩余真机盲区（托盘菜单点击、真实重启自启、热键被占用）见下方「托盘/自启/热键 真机盲区」一节，等用户人肉验收。**
 
+**v1.1 第 4 项「恢复码缺口提醒」已完成（[未发布]，demo2 分支）：`src/core/recoveryhint.ts` 纯字符串判定内核（启发式 issuer 子串清单，空 issuer 永不命中）+ `TotpEntry.recoveryHintAckedAt` 可选字段（向后兼容，`VAULT_VERSION` 保持 1；已知降级 = 旧版读新库再写回丢 ack，提示可能复现，仅 UX 无损）+ 导入预览（`planImport` 预写 ack = 预览即送达）与录入/编辑表单（「知道了，不再提醒」条目级 ack 去重）两路非阻塞提醒，出码主路径零改动（抽屉/列表/导出一律不提醒）。smoke 新增第 8 段、io-check [2] 追加负向控制；结账实跑前端 349 / Rust 62 / build / 泄密扫描 / smoke / io-check 全绿。同批落地「审查还账 8 项实锤」修复（IPC async 档不再冻 UI、SNTP 毒 T2 设防、解锁后 `vaultExists` 补设、剪贴板读失败覆盖、迁移短种子候选层拒收等，见 CHANGELOG [未发布] 修复段）。**
+
+**回归判定（本批收尾时的诚实记录）：恢复码批之后的一次真窗口回归与基线冒烟未全过，判定为环境抖动而非产品缺陷 —— 根因是运行前提缺失：`netstat -ano` 实测 5173 NOT listening，vite dev server 不在跑（上一轮收尾把后台起的 vite taskkill 了，外部闸门跑脚本时环境里没有它），debug 二进制按 devUrl 连不上，WebView2 只能展示 `chrome-error://chromewebdata/` 连接失败错误页（opaque origin 上 localStorage 访问直接抛错）。教训进踩坑表（跑 `tools/*.ps1` 前确认 5173 在听、收尾别杀后台 vite）。**
+
 ## 铁律（违反其中任何一条，这个项目的存在理由就没了）
 
 1. **不读、不复制、不引用真实凭据。** 本机另有一套加密凭据体系（Obsidian 库里的密文容器 + `$DSH_HOME\secure\` 下的明文正本）——**它的具体地址不属于本仓库，这是有意的，连路径都不要写**。本仓库的任何代码路径都不该去读那个容器或正本，连"顺手看一眼确认字段"也不行。本 App 与密码本之间没有任何程序化通道，这是设计，不是遗漏。
@@ -66,6 +70,9 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 | `Zeroizing::zeroize()` 编译不过 | 需要 `use zeroize::Zeroize`；更简单的做法是直接 `*g = None` 让 Drop 去清 |
 | `aes_gcm::Tag<Cipher>` 类型级算术报错 | 别手工拆 tag。用 `Aead::encrypt/decrypt` + `Payload{msg,aad}`，tag 附在密文尾部（现在的 `.lotp` 布局就是这么定的） |
 | `KdfParams` derive `Copy` 失败 | 里面有 `String`，只能 `Clone` |
+| 真窗口脚本（smoke / io-check / tray-check）一片红：页面是「localhost 拒绝连接」错误页、localStorage 一访问就抛 | 先查运行前提再怀疑产品：debug 二进制按 devUrl 连 localhost:5173，vite dev server 不在跑时 WebView2 只能展示 `chrome-error://chromewebdata/` 连接失败错误页 —— opaque origin 上 localStorage 访问直接抛错，一堆断言跟着红。跑前 `netstat -ano` 确认 5173 LISTENING；收尾别 taskkill 后台起的 vite，下一轮外部闸门还要用 |
+| 以为 `#[tauri::command]` 同步命令「跑在 IPC 工作线程」 | tauri-macros 2.7.6 的 wrapper（wrapper.rs:50/425）把同步命令**内联在主线程**跑 —— I/O、scrypt、SNTP 网络请求期间整个 UI 冻结，注释想当然失实。重活标 `#[tauri::command(async)]` 走 sync_threadpool；纯内存命令才保持同步档 |
+| PowerShell 函数体里写 JS 语法（`let x`、裸变量名）写的时候没报错 | `let` 在 PowerShell 不是语句，解析器不拦，跑到调用点才抛 `CommandNotFoundException` —— release-check 的 `TypeNth` 带病存活了 0.2/0.3 两个发版（体检闸一直是坏的）。改完 `.ps1` 先跑上面的 Parser::ParseFile 语法体检，这类错当场现形 |
 
 ## 验收对照（m00086 批准的计划里那 5 条）
 
@@ -123,6 +130,12 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 8. **[low] tests/qr.test.ts:21-22：复用了 scito/extract_otp_secrets 的公开演示向量（raspberrypi 条目），不属于 AGENTS 铁律②明列的 RFC 6238/4226 两个来源** —— 该向量是公开合成演示数据且基线 `tests/migration.test.ts` 文件头已注明出处，非真实凭据、泄密扫描绿，但「允许的种子来源」文字没把这条路写进去，下批照抄仍会踩口径。【状态】已修（本次文档同步把 AGENTS.md 铁律②与 HANDOFF 铁律 2 补上「公开仓库公开演示向量 + 出处注明」这条通道；测试文件本身不动）。
 9. **[low] README.md:48 / CHANGELOG.md:28：声称「可显示二维码供 GA 手机端扫码导入」但未写容量边界** —— 一次渲染整批迁移链接，条目多时必超 QR v40 @ 纠错 M 容量（约 2.3KB，约 10 条量级）→ 显式报错不截断（`tests/qr.test.ts` 钉住、行为诚实），但大库用户预期会落空且文档未交代。【状态】已修（本次文档同步在 README §2.1 与 CHANGELOG 二维码节补上容量边界与「分批导出」指引）。
 
+以下三条是 v1.1 第 2/3/4 项批（二维码识别 / 托盘自启热键 / 恢复码提醒）新产生的真机盲区，2026-11-23 随文档同步追加；自动化能验的已全绿，剩这些 OS 级 / 观感级只能等用户人肉：
+
+10. **托盘/自启/热键的真机 OS 级行为**：托盘图标显示与右键菜单三项的真实点击、真重启后被自启拉起、`Ctrl+Alt+O` 被其他程序占用时的真实报错观感、隐藏期间 timer 行为 —— 脚本可验部分 `tray-check.ps1` 30 项已覆盖，剩余逐条见下方「托盘/自启/热键 真机盲区」专节。【状态】未解决，等用户人肉验收。
+11. **二维码识别对真实图片的识别率**：倾斜/反光/低对比度实拍图未量化 —— io-check [5] 与 release-check 4b 用的是合成 fixture PNG；WebP 不支持是内置解码器（stb_image 一族）的格式边界，选择器只放行 PNG/JPG。【状态】未解决，需人肉验一次。
+12. **恢复码提醒行的真机视觉布局**：不遮挡、不顶开表单未自动化验收 —— 文本存在性与「知道了」行为已由 smoke 第 8 段断言。【状态】未解决，可用 `tools/a11y.ps1` dump 树人肉核对。
+
 ## 托盘/自启/热键 真机盲区（v1.1 第 3 项，2026-11-23 落地，等用户人肉验收）
 
 `tools/tray-check.ps1`（30 项断言全绿）覆盖了 WM_CLOSE 到托盘、SendInput 全局热键、注册表写删、非法热键串报错与**加密会话的「隐藏即锁屏」实锤断言**（H 段：隐藏态探针实测 `visibilityState` 保持 `'visible'`——锁走 `window` blur 路径，`visibilitychange` 机制不存在，见第 4 条与 lib.rs 窗口事件注释）；以下是脚本真验不了的，逐条留给人肉：
@@ -137,7 +150,7 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 1. **导入导出 + 备份通道 —— 已完成并随 0.3.0 发版**：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；GA 迁移链接二维码渲染落地（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）；导入纯逻辑已进 `src/core/import.ts`（查重键 / planImport / 迁移候选剥离规则，GA 导出→回灌同键语义有测试钉住）；能力与边界见 CHANGELOG [0.3.0]。剩尾巴：① `tools/smoke.ps1` 主冒烟仍未含导入导出路径（真窗口覆盖走 `tools/io-check.ps1`）；② `showSaveFilePicker` 在真机 WebView2 的原生可用性未验 —— `io-check.ps1` 的 typeof 检查发生在 shim 替换之后，验不出原生（原生对话框的「指定目录 / 感知取消」同样未验，自动化用内存 shim 顶替；Blob + `a[download]` 兜底在位）；③ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；④ 与真实 Aegis 导出文件互测、手机 Aegis 人肉对码未做（需用户参与）。逐条最新状态以「0.3.0 未解决清单」一节为准。
 2. 二维码识别（`zxing-wasm`，本地跑，不上传）—— **已完成（[未发布]）**：导入选择器第三卡「二维码图片（.png / .jpg）」，本地 wasm 解码（自托管 + SHA-256 校验，CSP 加 `'wasm-unsafe-eval'`，dev/release 两处），识别结果走同一张预览清单（查重 / 逐条拒绝 / 知悉全复用，链接原文不回显）。分层：路由在 `src/core/qrimport.ts`（纯函数）、wasm 装配与多图解码在 `src/qrdecode.ts`（UI 层，与 `src/qr.ts` 同位）、app.ts 只加选图 helper 与第三卡；Rust 零改动。真窗口覆盖：io-check [5] 段 + release-check 4b 段。真机盲区：倾斜/反光/低对比度实拍图识别率未量化，WebP 不支持（内置解码器格式边界，选择器只放行 PNG/JPG）。
 3. **托盘 + 自启 + 全局热窗 —— 已完成（[未发布]，分支 demo2）**：设置面板「托盘与自启」区（只桌面壳渲染）；托盘/热键/自启全部 Rust 侧执行，capabilities 只加 `core:event:default`；关窗到托盘默认关（X=退出语义逐字节不变）、托盘默认开（唯一可见变化）、自启与热键默认关。决策住 vault payload（schema.ts `VaultSettings` 加 5 字段 + `normalizeSettings` 归一化，老库照读），Rust `ShellPrefs` 只存最近推送状态、不加语义校验。锁定态启动先按出厂默认跑、解锁后补推（如实降级）。single-instance 双开改「聚焦既有实例」。真窗口覆盖 `tools/tray-check.ps1`；剩余真机盲区见上方「托盘/自启/热键 真机盲区」一节。
-4. 恢复码缺口的显式提醒（GitHub 这类站点只有种子没有恢复码 = 单点）。
-5. 手机端：复用 `src/core/`（这正是它不 import 平台 API 的回报），只做"出码器"，不做密码管理器。
+4. **恢复码缺口的显式提醒 —— 已完成（[未发布]，分支 demo2）**：GitHub 这类站点只有种子没有恢复码 = 单点。判定内核 `src/core/recoveryhint.ts`（`RECOVERY_HINT_ISSUERS` 启发式 issuer 子串清单初版 + `needsRecoveryHint`，空 issuer 永不命中；是启发式不是站点数据库，误报代价 = 一行提示，改一行常量即修）；schema 加 `TotpEntry.recoveryHintAckedAt` 可选字段（向后兼容，`VAULT_VERSION` 保持 1；已知降级 = 旧版读新库再写回丢 ack，提示可能复现，仅 UX 无损）；两路非阻塞提醒——导入预览（命中行尾注 + 注记汇总，`planImport` 预写 ack = 预览即送达，并入后不再轰炸）、录入/编辑表单（issuer 字段正下方提示行 + 「知道了，不再提醒」linklike，未点保存保持 null，复现被结构性限定在用户主动打开的表单里）；范围：抽屉/列表/导出对话框一律不提醒（导出格式本来表达不了该字段，无新增排除项）。真窗口覆盖：smoke 第 8 段 + io-check [2] 负向控制。真机盲区：提示行视觉布局（见未解决清单第 12 条）。能力与边界见 CHANGELOG [未发布]。
+5. 手机端：复用 `src/core/`（这正是它不 import 平台 API 的回报），只做"出码器"，不做密码管理器。**未动工。**
 
 `DESIGN.md` 是开工前的设计稿（v0.1，里面"一期做 PWA"的判断已被用户 2026-11-22 的"先做桌面端"取代）—— 留作决策考古，不作现状说明。

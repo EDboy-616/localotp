@@ -13,7 +13,7 @@ GitHub 这类站点通常随 2FA 发放恢复码（备份码）——库里只�
 - **录入/编辑表单路径**：issuer 字段正下方渲染非阻塞提示行（匹配源 = issuer 输入框值 ∪ otpauth 链接解析出的 issuer），带「知道了，不再提醒」linklike 按钮；保存时点过才写 ack，未点保持 null —— 提示只会在用户主动打开的编辑表单里复现。已 ack 的条目不再显示。
 - **schema 向后兼容**：`TotpEntry` 增可选字段 `recoveryHintAckedAt`（纯 UX，不碰种子与参数），`VAULT_VERSION` 保持 1 —— 旧库无此字段照读（validatePayload 补 null，`lastUsedAt` 同款写法）、带字段的负载往返保留、脏值回落 null。**已知降级（诚实记入）**：旧版应用读新库再写回会把 ack 丢弃（validatePayload 只认已知字段）→ 提示可能复现，仅 UX 无损。
 - **范围**：抽屉/列表/导出对话框一律不提醒；导出格式（Aegis / 迁移）表达不了该字段，本来就不携带、无新增排除项。
-- **验证**：`tests/recoveryhint.test.ts` 新建（命中/不命中口径、常量卫生、文案口径）；`tests/schema.test.ts` 钉住向后兼容三态；`tests/import.test.ts` 钉住 ack 预写与查重语义不变；`tools/smoke.ps1` 新增第 8 段（真窗口：提示行出现 → 加入保管库未禁用 → 点「知道了」消失 → 入库 → 重开编辑表单无提示）；`tools/io-check.ps1` [2] 段追加负向控制（issuer=IOCHECK 不命中 → 注记无恢复码字样）。提示行的视觉布局（不遮挡、不顶开表单）属真机盲区，文本存在性已由 smoke 断言，可用 `tools/a11y.ps1` dump 树人肉核对。
+- **验证**：`tests/recoveryhint.test.ts` 新建（命中/不命中口径、常量卫生、文案口径）；`tests/schema.test.ts` 钉住向后兼容三态；`tests/import.test.ts` 钉住 ack 预写与查重语义不变；`tools/smoke.ps1` 新增第 8 段（真窗口：提示行出现 → 加入保管库未禁用 → 点「知道了」消失 → 入库 → 重开编辑表单无提示）；`tools/io-check.ps1` [2] 段追加负向控制（issuer=IOCHECK 不命中 → 注记无恢复码字样）。本批结账实跑：`pnpm test` 349 条 / `pnpm test:rust` 62 条 / build / 泄密扫描 / smoke（含第 8 段）/ io-check（含负向控制，38 项）全绿。提示行的视觉布局（不遮挡、不顶开表单）属真机盲区，文本存在性已由 smoke 断言，可用 `tools/a11y.ps1` dump 树人肉核对。
 
 ### 新增：托盘、开机自启与全局热键（v1.1 第 3 项）
 
@@ -43,16 +43,29 @@ GitHub 这类站点通常随 2FA 发放恢复码（备份码）——库里只�
 - 3.3/5.1 的口令字段选择器未带 `.dialog` / `.gate` 作用域：解锁屏字段 boot 时就 hidden 常驻 DOM，裸选择器的 `ns[0]` 命中隐藏框，`focus()` 恒 NOFOCUS，口令根本没输进去（smoke.ps1 的同类调用早就是作用域写法）。
 - 3.4 的等待条件是「文本里出现库里还没有条目」—— 那是对话框背后条目页的空态文案，派生期间就可见，等于不等完成就 break，把中间态当完成态（连锁 4.1 加码对话框打不开、4b 计数错位、5.2 匹配不到条目）。改为等真实完成信号：对话框关闭 + 未设防横幅消失。
 
+### 修复（审查还账：全局评审 8 项实锤，逐个最小修复）
+
+- **14 个 IPC 命令全是同步档，实际内联在 UI 线程跑**（`src-tauri/src/lib.rs`）：tauri-macros 2.7.6 的 wrapper 把同步命令内联进主线程（wrapper.rs:50/425），原注释「跑在 IPC 工作线程」失实 —— I/O、scrypt 派生、SNTP 网络请求期间整个界面冻结。I/O+scrypt+网络命令标 `#[tauri::command(async)]` 走 sync_threadpool，纯内存的 `vault_lock` / `vault_path` / `vault_kdf` 保持同步，注释改为如实描述线程模型。
+- **SNTP 毒 T2 不设防**（`src-tauri/src/clock.rs`）：秒字段早于 Unix 纪元的时间戳此前 debug panic / release 回绕成「未来」时间。`timestamp_to_unix_ms` 改 `checked_sub`，T2 与 T3 过同一道合理区间闸，防 ±27 年的 offset 被 `serializeClock` 持久化进 `clock.json`；单测补 None 用例。
+- **解锁成功不补设 `vaultExists`**（`src/app.ts`）：boot 兜底路径（status / kdfLabel / clock.load 任一抛错）之后解锁，整会话按「未设防」运转 —— 编辑只进内存、关窗即丢、手动锁不可用。解锁成功本身就是库存在的证据，成功路径补设。
+- **剪贴板读失败不覆盖**（`src/core/clipboard.ts`）：清除逻辑与注释承诺相反 —— `readText` 被拒时走 catch 不覆盖，一次性码留在剪贴板。改为读失败按「读不了」处理走无条件覆盖；该模块此前零直接测试，新增 `tests/clipboard.test.ts` 钉住全部清除分支。
+- **迁移短种子候选层放行**（`src/core/import.ts`）：迁移候选层不查种子长度，短候选被算成「可导入」，用户点「并入」才被 validatePayload 整批拒绝。照 Aegis 口径在候选层按 `TOTP_SECRET_MIN_BYTES` 点名拒收，`tests/import.test.ts` 补短种子用例。
+- **抽屉倒计时 selector 永不命中**（`src/app.ts`）：`.d-meta` 不在 `data-entry` 元素子树里，「本格剩余 X 秒」渲染后冻结。改按 `article[data-id]` 查找；顺带把「下一格」初始渲染从墙钟统一到 `trustedNowMs`，与刷新路径同口径。
+- **release-check 脚本里写了 JavaScript 语法**（`tools/release-check.ps1`）：`TypeNth` 用了 `let got` / 裸 `got` —— PowerShell 无 `let`，0.2.0 引入后脚本跑到第一个调用点必炸、体检走不完，0.2/0.3 两次发版都缺了这道闸。两处补 `$`；探针证实修复形态可执行、原形态抛 `CommandNotFoundException`。
+- **泄密闸门对 `otpauth-migration://` 零判据**（`scripts/check-no-secret.mjs`）：S2 覆盖完整链接形态（`data=` 参数标准 Base64 ≥24 位，兼容 %2B/%2F/%3D），scito/extract_otp_secrets 公开演示向量逐条注明出处入白名单，`tests/migration.test.ts` 的公开常量不再拆串躲 S1；负向探针证实新判据会响、白名单静默放行。
+- 本批自查（该批结账时点，条数后续批次继续增长）：`pnpm test` 307 条 / `pnpm test:rust` 全绿（含 store 契约）/ `pnpm check:secrets` / `pnpm build` 全绿。
+
 ### 验证（托盘/自启/热键批，2026-11-23 补，评审还账后更新）
 
 - `pnpm test` 333 条通过：新增 4 条壳层设置用例（旧负载无新字段照读取保守默认、五字段往返保留、`trayEnabled=false ⇒ closeToTray` 归一化纯函数、热键串留空回落默认常量）。种子口径同前：RFC 6238/4226 官方向量。
 - `pnpm test:rust` 62 条全绿；`pnpm build`（tsc + vite）绿。
 - `tools/smoke.ps1` 38 项零改动全绿（既有控件索引回归 + 失焦锁语义回归）；`tools/io-check.ps1` 37 项全绿（导入导出与识别链路不受 capabilities 变化影响）。
 - `tools/tray-check.ps1` 30 项全绿：关窗到托盘（WM_CLOSE → `IsWindowVisible=false` 且进程存活）、`SendInput` Ctrl+Alt+O 全局热键唤出且前台进程是 localotp、注册表 Run 键写/删、非法热键串 `Fake+Key` 保存诚实报错且对话框不自动收起、加密会话 WM_CLOSE 藏托盘落在解锁屏（隐藏态探针：`visibilityState` 保持 `'visible'`，锁走 blur）+ 热键唤出仍在解锁屏 + 解锁回列表、还原后 X=退出语义回归。调试中挖出并修掉一个产品 bug：设置保存是 async，await 期间壳层推送原依赖 `model.payload`（锁屏会把它清空）——推送改为携带刚构造的 next（`pushShellSettings(prefsOverride)`），保存不再因锁屏静默短路成「已保存」而壳层停在旧值。
+- 同批评审还账 low 三条一并收口：Rust 端 `close_to_tray` 在托盘可见性生效后先落记账，热键注册失败提前 `Err` 时托盘/关窗标志账实一致（`platform.ts` 注释同步改准确）；`build_tray` 失败降级不拦启动（托盘是可见性增强非核心出码能力，拒绝启动与失败比例不相称）；热键等价变体（`Ctrl+Alt+O` vs `ctrl+alt+o`）不再误报「被别的程序占用」——`is_registered`（查插件内部注册表）命中即等价于已注册，不碰系统只更新记账。评审后全部检查重跑全绿：tray-check 30 / smoke 38 / io-check 37 / `pnpm test` 333 / test:rust 62 / build / check:secrets。
 
 ### 验证（二维码识别批）
 - `tools/io-check.ps1` 新增 [5] 段：fixture PNG → 识别 → 预览「可导入 1 条 · 拒收 0 条」→ 并入落库 → 无 QR 图显式报「没有识别到二维码」且预览行不出现 → fetch 记录只有同源 wasm。
-- `tools/release-check.ps1` 新增 4b 段：正式 CSP（meta 实测含 `'wasm-unsafe-eval'`）下识别 → 预览 → 并入全链路落库；`dist/assets/` 里 `zxing_reader-*.wasm` 本地资源在位。
+- `tools/release-check.ps1` 新增 4b 段：正式 CSP（meta 实测含 `'wasm-unsafe-eval'`）下识别 → 预览 → 并入全链路落库；`dist/assets/` 里 `zxing_reader-*.wasm` 本地资源在位。4b 段注释同批评审还账修正：删掉与本批已修正口径矛盾的旧话（「dev 页面由 vite 服务、没有 CSP；只有这段能真验」——dev 页面 CSP 实际来自 index.html 的 meta），改为如实陈述该段独有价值：验证 release 组合形态（响应头下发的 CSP + custom-protocol + 压缩内嵌资源）。
 - 口径勘误（独立评审指出）：bundle `dist/assets/index-*.js` 里**含有** zxing-wasm 默认 `locateFile` 的 jsDelivr CDN 字符串——那是包内置的兜底死代码，运行时不可达（readBarcodes 前恒有 wasmBinary 注入短路它，CSP connect-src 也只有 `'self' ipc: http://ipc.localhost`，io-check fetch 护栏实测全程仅 1 次同源 wasm 请求）。「永不联网」这条不变量成立，但此前一句「release exe 内零 jsdelivr 引用」是拿明文 grep exe 当验证手段得出的——tauri-codegen 是压缩嵌入前端资源（tauri-codegen 2.7.6 lib.rs:5「Embed, hash, and compress assets」），对 exe 明文 grep 恒为假阴性，该验证手段无效，此经验已进 HANDOFF 踩坑表。
 - `pnpm tauri build`：exe 3.1 → 3.5 MiB，NSIS 1.14 → 1.54 MiB，MSI 1.73 → 2.13 MiB；`tools/smoke.ps1` 全段绿、`pnpm test:rust` 62 条全绿、`scripts/check-no-secret.mjs` 通过。
 
