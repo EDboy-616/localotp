@@ -7,21 +7,27 @@ use std::path::PathBuf;
 
 use tauri::{Manager, State};
 
-use lotp_store::{IpcError, KdfParams, Status, Store};
+use lotp_store::{IpcError, Status, Store};
+#[cfg(debug_assertions)]
+use lotp_store::KdfParams;
 
-/// 库与 clock.json 的所在目录。Windows 上是
+/// 库与 clock.json 的所在目录，以及「这是不是自动化用的临时目录」。Windows 上真库在
 /// `%APPDATA%\dev.localotp.desktop\`，另一台机器上路径不同但由系统给出，不写死。
 ///
 /// 只有 **debug 构建**才认 `LOCALOTP_VAULT_DIR` 环境变量：自动冒烟脚本要用一个临时目录
 /// 跑「建库 → 加条目 → 上锁 → 重开」整条路，同时绝不碰开发者自己的真库。
 /// release 构建里这段代码根本不存在，正式用户没有任何旁路。
-fn vault_dir(app: &tauri::App) -> Result<PathBuf, String> {
+///
+/// 返回第二个值是因为：debug 构建会给**临时目录**用便宜一档的 scrypt（免得每次解锁等半分钟），
+/// 但如果有人不带旁路跑 `tauri dev`，那它写的就是真库目录 —— 这时必须用满档 N=2^17，
+/// 否则会在用户不知道的情况下把真库的 KDF 弱化。
+fn vault_dir(app: &tauri::App) -> Result<(PathBuf, bool), String> {
     #[cfg(debug_assertions)]
     if let Ok(p) = std::env::var("LOCALOTP_VAULT_DIR") {
         if !p.trim().is_empty() {
             let dir = PathBuf::from(p);
             std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建 {}：{e}", dir.display()))?;
-            return Ok(dir);
+            return Ok((dir, true));
         }
     }
     let dir = app
@@ -29,7 +35,7 @@ fn vault_dir(app: &tauri::App) -> Result<PathBuf, String> {
         .app_data_dir()
         .map_err(|e| format!("无法确定应用数据目录：{e}"))?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建 {}：{e}", dir.display()))?;
-    Ok(dir)
+    Ok((dir, false))
 }
 
 #[tauri::command]
@@ -103,13 +109,20 @@ fn vault_kdf(store: State<'_, Store>) -> String {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let dir = vault_dir(app)?;
-            // debug 构建用便宜一档的 KDF，只为了让冒烟脚本不用等半分钟；
-            // release 构建（也就是发给用户的那份）走 default() 的 N=2^17。
+            let (dir, scratch) = vault_dir(app)?;
+            // 只有「明确指定的临时目录」才降级 KDF；真库目录永远用满档 N=2^17。
+            // release 构建（发给用户的那份）里 dev_default() 这条路压根不参与编译。
             #[cfg(debug_assertions)]
-            let store = Store::with_kdf(dir, KdfParams::dev_default());
+            let store = if scratch {
+                Store::with_kdf(dir, KdfParams::dev_default())
+            } else {
+                Store::new(dir)
+            };
             #[cfg(not(debug_assertions))]
-            let store = Store::new(dir);
+            let store = {
+                let _ = scratch;
+                Store::new(dir)
+            };
             app.manage(store);
             Ok(())
         })

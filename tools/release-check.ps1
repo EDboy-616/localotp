@@ -1,0 +1,179 @@
+<#
+  正式构建（release）专项体检 —— 和 tools/smoke.ps1 的区别：
+
+  · smoke.ps1 打的是 dev/debug 实例，库在临时目录（靠只有 debug 构建才认的
+    LOCALOTP_VAULT_DIR 旁路），可以反复清空重建。
+  · release 构建没有那条旁路，它一定写 %APPDATA%\dev.localotp.desktop\。所以这个脚本
+    只在「那个目录当前没有库」的前提下动手，跑完自己清干净，把首启留给真正的用户。
+
+  它验的是只有 release 才有的三件事：
+    1. 界面是从二进制里读出来的（不连 localhost:5173 也能起来）；
+    2. KDF 用的是满档 scrypt N=2^17，不是 debug 的便宜档；
+    3. 正式产物出码仍然与 scripts/selftest.mjs 这套独立实现一致。
+
+  用法：先关掉所有 localotp 进程，然后
+    pwsh -NoProfile -File tools/release-check.ps1
+#>
+param(
+  [int]$Port = 9225,
+  [string]$Master = 'release-check-1234',
+  [string]$DemoSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot\..").Path
+$exe = Join-Path $root 'src-tauri\target\release\localotp.exe'
+$dir = Join-Path $env:APPDATA 'dev.localotp.desktop'
+$vault = Join-Path $dir 'vault.lotp'
+$fail = 0
+$ws = $null
+$id = 0
+
+function Check([string]$name, $ok, [string]$detail = '') {
+  if ($ok) { Write-Output "  ok    $name" }
+  else { $script:fail++; Write-Output "  FAIL  $name   $detail" }
+}
+
+# ---------------------------------------------------------------- 前置安全检查
+if (-not (Test-Path $exe)) { throw "先跑 pnpm tauri build 产出 $exe" }
+if (Get-Process localotp -ErrorAction SilentlyContinue) {
+  throw '还有 localotp 实例在跑。它会占着同一个 WebView2 用户数据目录，第二个实例传不同的调试端口起不来 —— 先全部关掉。'
+}
+if (Test-Path $vault) {
+  throw "$vault 已经存在。这个脚本会往里写一个测试库，先把它挪走再跑，免得覆盖了真库。"
+}
+
+# ---------------------------------------------------------------- CDP 通路
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+try {
+  $p = Start-Process -FilePath $exe -PassThru
+  Write-Output "已拉起正式构建 (pid $($p.Id))"
+
+  for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Milliseconds 500
+    try {
+      $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -TimeoutSec 2
+      $page = $targets | Where-Object { $_.type -eq 'page' } | Select-Object -First 1
+      if ($page) { break }
+    } catch { }
+  }
+  if (-not $page) { throw '连不上正式构建的调试端口' }
+  Write-Output "页面：$($page.url)"
+  Check '1.1 界面来自二进制内嵌资源（不是 localhost:5173）' ($page.url -match 'tauri\.localhost') $page.url
+
+  $ws = New-Object System.Net.WebSockets.ClientWebSocket
+  $ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+
+  function Eval([string]$expr) {
+    $script:id++
+    $mine = $script:id
+    $bytes = [Text.Encoding]::UTF8.GetBytes((([ordered]@{ id = $mine; method = 'Runtime.evaluate'; params = @{ expression = $expr; returnByValue = $true } }) | ConvertTo-Json -Compress -Depth 8))
+    $seg = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$bytes)
+    $ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).Wait()
+    $buf = New-Object byte[] 8MB
+    for ($k = 0; $k -lt 400; $k++) {
+      $sb = New-Object Text.StringBuilder
+      do {
+        $s2 = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$buf)
+        $res = $ws.ReceiveAsync($s2, [Threading.CancellationToken]::None).Result
+        [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $res.Count))
+      } while (-not $res.EndOfMessage)
+      $msg = $sb.ToString() | ConvertFrom-Json
+      if ($msg.id -eq $mine) {
+        if ($msg.result.exceptionDetails) { throw "页面求值抛错：$($msg.result.exceptionDetails.text)" }
+        return $msg.result.result.value
+      }
+    }
+    throw '等不到响应'
+  }
+  function Click([string]$pattern) {
+    $j = $pattern | ConvertTo-Json
+    [string](Eval "(()=>{const b=[...document.querySelectorAll('button')].find(x=>new RegExp($j).test(x.textContent.trim())); if(!b) return 'NOBUTTON'; b.click(); return b.textContent.trim()})()")
+  }
+  function TypeNth([string]$sel, [int]$i, [string]$value) {
+    $j = $sel | ConvertTo-Json
+    $ok = Eval "(()=>{const ns=[...document.querySelectorAll($j)]; if(!ns[$i]) return 'NOFIELD'; ns[$i].value=''; ns[$i].focus(); return document.activeElement===ns[$i]?'ok':'NOFOCUS'})()"
+    if ($ok -ne 'ok') { Write-Host "   字段不可用：$ok"; return $false }
+    $script:id++
+    $bytes = [Text.Encoding]::UTF8.GetBytes((([ordered]@{ id = $script:id; method = 'Input.insertText'; params = @{ text = $value } }) | ConvertTo-Json -Compress))
+    $seg = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$bytes)
+    $ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).Wait()
+    # 读掉回执，别让它堆到下一次的接收循环里
+    $buf = New-Object byte[] 1MB
+    try {
+      $s2 = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$buf)
+      $ws.ReceiveAsync($s2, [Threading.CancellationToken]::None).Wait()
+    } catch { }
+    return [bool][int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i] && ns[$i].value.length === $($value.Length) ? 1 : 0})()")
+  }
+  function Text { [string](Eval 'document.body.innerText') }
+
+  # ── 2. 首启文案与 KDF 口径 ──────────────────────────────
+  $t = ''
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; $t = Text; if ($t -match '设置主口令') { break } }
+  Check '2.1 首屏是「设置主口令」' ($t -match '设置主口令') ($t.Substring(0, [Math]::Min(120, $t.Length)))
+  Check '2.2 明说这是全新且空的库' ($t -match '全新且空') ''
+  Check '2.3 没有残留占位' ($t -notmatch '正在初始化') ''
+  Check '2.3b KDF 写的是满档 N=2^17（不是 debug 的 2^14）' ($t -match 'N=2\^17') ''
+  Check '2.4 明说没有忘记密码这条路' ($t -match '忘记') ''
+
+  # ── 3. 建库：正式产物必须用满档 scrypt ──────────────────
+  $a = TypeNth 'input[type=password]' 0 $Master
+  $b = TypeNth 'input[type=password]' 1 $Master
+  Check '3.1 两个口令框都收到了完整字符' ($a -and $b) ''
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Write-Output ("   点击：" + (Click '建立保管库'))
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '还没有条目|库里还没有') { break } }
+  $sw.Stop()
+  Write-Output ("   派生 + 落盘耗时 {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+  Check '3.2 建库后落到空列表' ((Text) -match '还没有条目|库里还没有') ''
+  Check '3.3 库文件真的落在 %APPDATA% 里' (Test-Path $vault) $vault
+
+  # PowerShell 7 的 Get-Content 已经没有 -Encoding Byte，直接读字节再取前一段
+  $head = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($vault), 0, 400)
+  Check '3.4 文件头是 LOTP1' ($head.StartsWith('LOTP1')) ''
+  Check '3.5 文件头里的 KDF 是 log_n:17 / key_len:32' ($head -match '"log_n":17' -and $head -match '"key_len":32') ($head -replace '\s+', ' ')
+  $flat = ($head -replace '\s+', ' ') -replace '[^\x20-\x7e]', '·'
+  Write-Output ("   header = " + $flat.Substring(0, [Math]::Min(200, $flat.Length)))
+
+  # ── 4. 出码仍然与独立实现一致 ───────────────────────────
+  Write-Output ("   点击：" + (Click '^\s*[+＋]\s*$|^加入|^新增|^添加'))
+  Start-Sleep -Milliseconds 800
+  [void](TypeNth '.overlay input' 0 'RFC6238 演示')
+  [void](TypeNth '.overlay input' 1 'vector@example.com')
+  [void](TypeNth '.overlay textarea' 0 $DemoSecret)
+  Start-Sleep -Milliseconds 800
+  Write-Output ("   点击：" + (Click '加入保管库'))
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '1 枚验证码') { break } }
+  $shown = [string](Eval "(()=>{const n=document.querySelector('[data-code]'); return n?n.textContent.replace(/\s/g,''):''})()")
+  $node = (& node (Join-Path $root 'scripts\selftest.mjs') $DemoSecret 2>$null) -join "`n"
+  $steps = @([regex]::Matches($node, '^\s+T\S*\s+(\d{6})', 'Multiline') | ForEach-Object { $_.Groups[1].Value })
+  Check "4.1 正式构建出的码 $shown 命中独立实现的 T−1/T/T+1" ($steps -contains $shown) "selftest: $($steps -join ', ')"
+  Check '4.2 磁盘上仍然搜不到种子明文' (([Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($vault))) -notmatch 'GEZDGNBVGY') ''
+
+  # ── 5. 上锁 / 解锁（满档 scrypt 的真实等待时间） ────────
+  [void](Eval "window.dispatchEvent(new Event('blur')); 1")
+  Start-Sleep -Seconds 2
+  Check '5.1 失焦回到解锁屏' ((Text) -match '解锁') ''
+  [void](TypeNth 'input[type=password]' 0 $Master)
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Write-Output ("   点击：" + (Click '解锁'))
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match 'RFC6238 演示') { break } }
+  $sw.Stop()
+  Check '5.2 满档 scrypt 也能正常解锁' ((Text) -match 'RFC6238 演示') ''
+  Write-Output ("   解锁耗时 {0:N1}s（N=2^17 ≈ 128 MiB，这是设计上的成本，不是卡）" -f $sw.Elapsed.TotalSeconds)
+  Write-Output '   界面全文：'
+  (Text) -split "`n" | Select-Object -First 14 | ForEach-Object { "     | $_" }
+} finally {
+  if ($ws) { $ws.Dispose() }
+  Get-Process localotp -ErrorAction SilentlyContinue | Stop-Process -Force
+  Remove-Item 'env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS' -ErrorAction SilentlyContinue
+  # 把测试库清掉，首启留给真正的用户
+  foreach ($f in @($vault, "$vault.bak", (Join-Path $dir 'clock.json'))) {
+    if (Test-Path $f) { Remove-Item $f -Force; Write-Output "   （已清掉 $(Split-Path $f -Leaf)）" }
+  }
+}
+
+Write-Output ''
+if ($fail -eq 0) { Write-Output '═══ 正式构建体检通过 ═══' } else { Write-Output "═══ 正式构建体检失败 $fail 项 ═══" }
+exit $fail
