@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  adjustManual,
+  applyProbe,
+  CLOCK_THRESHOLDS,
+  describeClock,
+  EMPTY_CLOCK,
+  formatCalibratedAgo,
+  formatSkew,
+  hoursSinceCalibration,
+  parseClock,
+  serializeClock,
+  skewLevel,
+  trustedNowMs,
+} from '../src/core/clock.js'
+
+const T0 = 1_700_000_000_000
+
+describe('trustedNowMs', () => {
+  it('无偏移时就是墙钟', () => {
+    expect(trustedNowMs(EMPTY_CLOCK, T0)).toBe(T0)
+  })
+
+  it('offsetMs 直接平移', () => {
+    const s = { ...EMPTY_CLOCK, offsetMs: 12_345, source: 'manual' as const, measuredAt: T0 }
+    expect(trustedNowMs(s, T0 + 1000)).toBe(T0 + 1000 + 12_345)
+  })
+
+  it('漂移按距上次校准的时长线性累加', () => {
+    const s = { ...EMPTY_CLOCK, offsetMs: 0, driftPpm: 100, measuredAt: T0, source: 'sntp' as const, confidenceMs: 50, calibratedTrueMs: T0 }
+    // 100 ppm × 10_000_000 ms(≈2.78h) = 1000 ms
+    expect(trustedNowMs(s, T0 + 10_000_000)).toBe(T0 + 10_000_000 + 1000)
+  })
+
+  it('measuredAt 为 null 时不叠加漂移', () => {
+    const s = { ...EMPTY_CLOCK, offsetMs: 500, driftPpm: 200, measuredAt: null }
+    expect(trustedNowMs(s, T0)).toBe(T0 + 500)
+  })
+})
+
+describe('skewLevel 三档', () => {
+  it('阈值边界（5 秒 / 30 秒）', () => {
+    expect(skewLevel(0)).toBe('ok')
+    expect(skewLevel(CLOCK_THRESHOLDS.ok)).toBe('ok')
+    expect(skewLevel(CLOCK_THRESHOLDS.ok + 1)).toBe('warn')
+    expect(skewLevel(CLOCK_THRESHOLDS.warn)).toBe('warn')
+    expect(skewLevel(CLOCK_THRESHOLDS.warn + 1)).toBe('bad')
+    expect(skewLevel(-60_000)).toBe('bad')
+  })
+
+  it('30 秒正是 TOTP 的一格：超过它必须报 bad', () => {
+    expect(CLOCK_THRESHOLDS.warn).toBe(30_000)
+  })
+})
+
+describe('describeClock 的文案', () => {
+  it('从未校准 → 提示使用本机时钟', () => {
+    const d = describeClock(EMPTY_CLOCK, T0)
+    expect(d.level).toBe('ok')
+    expect(d.stale).toBe(true)
+    expect(d.message).toContain('未校时')
+  })
+
+  it('偏差 45 秒 → bad 且文案叫用户手动微调', () => {
+    const s = { ...EMPTY_CLOCK, offsetMs: -45_000, source: 'sntp' as const, measuredAt: T0, confidenceMs: 50, calibratedTrueMs: T0, driftPpm: 0 }
+    const d = describeClock(s, T0)
+    expect(d.level).toBe('bad')
+    expect(d.skewMs).toBe(45_000)
+    expect(d.message).toContain('手动微调')
+  })
+
+  it('偏差 10 秒 → warn，说明可能取到邻位码', () => {
+    const s = { ...EMPTY_CLOCK, offsetMs: 10_000, source: 'sntp' as const, measuredAt: T0, confidenceMs: 50, calibratedTrueMs: T0, driftPpm: 0 }
+    const d = describeClock(s, T0)
+    expect(d.level).toBe('warn')
+    expect(d.message).toContain('邻位码')
+  })
+
+  it('校准于 3 天前 → stale', () => {
+    const s = { ...EMPTY_CLOCK, offsetMs: 100, source: 'sntp' as const, measuredAt: T0 - 72 * 3_600_000, confidenceMs: 50, calibratedTrueMs: T0 - 72 * 3_600_000 }
+    expect(hoursSinceCalibration(s, T0)).toBeCloseTo(72)
+    expect(describeClock(s, T0).stale).toBe(true)
+  })
+})
+
+describe('applyProbe / adjustManual', () => {
+  it('探测把 offset 设为 trueMs − wallMs', () => {
+    const s = applyProbe(EMPTY_CLOCK, { trueMs: T0 + 5000, wallMs: T0, confidenceMs: 600 })
+    expect(s.offsetMs).toBe(5000)
+    expect(s.source).toBe('sntp')
+    expect(s.measuredAt).toBe(T0)
+    expect(s.confidenceMs).toBe(600)
+  })
+
+  it('置信半径不会被写成负数', () => {
+    const s = applyProbe(EMPTY_CLOCK, { trueMs: T0, wallMs: T0, confidenceMs: -5 })
+    expect(s.confidenceMs).toBe(0)
+  })
+
+  it('两次探测之间超过 1 分钟才估漂移', () => {
+    const first = applyProbe(EMPTY_CLOCK, { trueMs: T0, wallMs: T0, confidenceMs: 500 })
+    // 1 小时后本机慢了 180 ms → 180ms / 3.6e6ms = 50 ppm
+    const second = applyProbe(first, { trueMs: T0 + 3_600_180, wallMs: T0 + 3_600_000, confidenceMs: 500 })
+    expect(second.offsetMs).toBe(180)
+    expect(second.driftPpm).toBeCloseTo(50, 1)
+  })
+
+  it('漂移估计限幅 ±200ppm（≈17 秒/天），不接受离谱值', () => {
+    const first = applyProbe(EMPTY_CLOCK, { trueMs: T0, wallMs: T0, confidenceMs: 500 })
+    const crazy = applyProbe(first, { trueMs: T0 + 3_700_000, wallMs: T0 + 3_600_000, confidenceMs: 500 })
+    expect(crazy.offsetMs).toBe(100_000)
+    expect(crazy.driftPpm).toBe(200)
+  })
+
+  it('间隔太短（<1 分钟）不重估漂移，避免噪声', () => {
+    const first = applyProbe(EMPTY_CLOCK, { trueMs: T0, wallMs: T0, confidenceMs: 500 })
+    const second = applyProbe(first, { trueMs: T0 + 30_000, wallMs: T0 + 10_000, confidenceMs: 500 })
+    expect(second.driftPpm).toBe(0)
+    expect(second.offsetMs).toBe(20_000)
+  })
+
+  it('手动微调会清掉漂移估计并改 source', () => {
+    const prev = { ...EMPTY_CLOCK, offsetMs: 3000, driftPpm: 50, source: 'sntp' as const, measuredAt: T0, confidenceMs: 100, calibratedTrueMs: T0 }
+    const next = adjustManual(prev, -5000, T0 + 1000)
+    expect(next.offsetMs).toBe(-2000)
+    expect(next.driftPpm).toBe(0)
+    expect(next.source).toBe('manual')
+    expect(describeClock(next, T0 + 1000).message).toContain('手动偏移')
+  })
+})
+
+describe('格式化', () => {
+  it('formatSkew 一位小数、正负号、零', () => {
+    expect(formatSkew(0)).toBe('0 秒')
+    expect(formatSkew(3_240)).toBe('+3.2 秒')
+    expect(formatSkew(-45_000)).toBe('\u221245.0 秒')
+    expect(formatSkew(49)).toBe('0 秒')
+  })
+
+  it('formatCalibratedAgo 分/时/天三档', () => {
+    const mk = (agoMs: number) => ({ ...EMPTY_CLOCK, measuredAt: T0 - agoMs })
+    expect(formatCalibratedAgo(mk(30_000), T0)).toBe('1 分钟前')
+    expect(formatCalibratedAgo(mk(5 * 3_600_000), T0)).toBe('5 小时前')
+    expect(formatCalibratedAgo(mk(72 * 3_600_000), T0)).toBe('3 天前')
+    expect(formatCalibratedAgo(EMPTY_CLOCK, T0)).toBe('从未')
+  })
+})
+
+describe('clock.json 持久化（明文，不含密钥）', () => {
+  it('往返一致', () => {
+    const s = applyProbe(EMPTY_CLOCK, { trueMs: T0 + 9_000, wallMs: T0, confidenceMs: 700 })
+    const withDrift = { ...s, driftPpm: 12 }
+    const parsed = parseClock(serializeClock(withDrift))
+    expect(parsed).toEqual(withDrift)
+  })
+
+  it('损坏 / 版本不符 / 字段跑偏 → 返回 null（调用方回落 EMPTY_CLOCK）', () => {
+    expect(parseClock('{')).toBeNull()
+    expect(parseClock('null')).toBeNull()
+    expect(parseClock('[]')).toBeNull()
+    expect(parseClock(JSON.stringify({ version: 2, offsetMs: 1 }))).toBeNull()
+  })
+
+  it('数值字段被写成字符串时按默认值处理，source 不认识时当 cache', () => {
+    const parsed = parseClock(JSON.stringify({ version: 1, offsetMs: '123', measuredAt: 5, source: 'weird' }))
+    expect(parsed).not.toBeNull()
+    expect(parsed!.offsetMs).toBe(0)
+    expect(parsed!.measuredAt).toBe(5)
+    expect(parsed!.source).toBe('cache')
+  })
+
+  it('序列化结果里绝不含 Base32 密钥形态的长串', () => {
+    const raw = serializeClock(applyProbe(EMPTY_CLOCK, { trueMs: T0, wallMs: T0, confidenceMs: 0 }))
+    expect(raw).not.toMatch(/[A-Z2-7]{16,}/)
+    expect(JSON.parse(raw).format).toBe('localotp-clock')
+  })
+})

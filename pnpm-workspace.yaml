@@ -1,0 +1,11 @@
+# pnpm 11+ 的依赖构建脚本许可表。
+#
+# 本项目的供应链底线：默认全部拒跑安装脚本（pnpm 11 起 strictDepBuilds 默认 true，
+# 未裁决的构建脚本会让 pnpm install 以 ERR_PNPM_IGNORED_BUILDS 退出码 1 失败）。
+# 逐条显式裁决，不用 dangerouslyAllowAllBuilds 一把放开。
+#
+# esbuild: true —— vite / vitest 的原生二进制包。它的 postinstall 只做一件事：
+# 确认/落地平台二进制（本机由可选依赖 @esbuild/win32-x64 提供 esbuild.exe）。
+# 官方包、版本锁在 pnpm-lock.yaml 里，属可信范围，故放行。
+allowBuilds:
+  esbuild: true

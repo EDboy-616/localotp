@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+src-tauri/target/
+src-tauri/gen/
+
+# 绝不入库的敏感产物
+*.lotp
+*.lotp.bak
+clock.json
+.env
+
+.DS_Store
+Thumbs.db

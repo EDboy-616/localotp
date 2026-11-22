@@ -1,0 +1,238 @@
+/**
+ * 数据模型与校验 —— vault 明文负载（加密前 / 解密后的结构）。
+ *
+ * 一条 TOTP 条目的最小必要集 + 少量本地便利字段。密钥在负载里**始终存 Base32 原文**
+ * （不是解码后的字节），这样复制到别的 App 时不会因尾随位丢弃策略不同而对不上，也便于人工核对。
+ */
+
+import { decodeTotpSecret } from './base32.js'
+import { assertDigits, HOTP_ALGOS, normalizeAlgo, type HotpAlgo } from './hotp.js'
+import { DEFAULT_DIGITS, DEFAULT_EPOCH, DEFAULT_PERIOD } from './totp.js'
+
+export const VAULT_FORMAT = 'localotp'
+export const VAULT_VERSION = 1
+
+export interface TotpEntry {
+  id: string
+  kind: 'totp'
+  issuer: string
+  accountName: string
+  /** 密钥，Base32、大写、无填充。 */
+  secretBase32: string
+  algo: HotpAlgo
+  digits: number
+  /** 时间步长，秒。逐条独立 —— 有站点用 60 秒甚至更少见的首选项。 */
+  period: number
+  epoch: number
+  note: string
+  pinned: boolean
+  createdAt: number
+  updatedAt: number
+  lastUsedAt: number | null
+}
+
+export interface VaultSettings {
+  /** 空闲多少秒后自动锁。0 = 不自动锁（不推荐，但给人留口子）。 */
+  autoLockSeconds: number
+  lockOnBlur: boolean
+  sntpEnabled: boolean
+  sntpServers: string[]
+  theme: 'system' | 'light' | 'dark'
+  /** 复制到剪贴板后多少毫秒自动清除。0 = 不清除。 */
+  clipboardClearMs: number
+}
+
+export interface VaultPayload {
+  format: typeof VAULT_FORMAT
+  version: typeof VAULT_VERSION
+  entries: TotpEntry[]
+  settings: VaultSettings
+  createdAt: number
+  updatedAt: number
+}
+
+export const DEFAULT_SETTINGS: VaultSettings = {
+  autoLockSeconds: 60,
+  lockOnBlur: true,
+  sntpEnabled: true,
+  sntpServers: ['pool.ntp.org', 'ntp.aliyun.com', 'cn.pool.ntp.org'],
+  theme: 'system',
+  clipboardClearMs: 15_000,
+}
+
+/** 出厂空库：零条目、不含任何示例数据。 */
+export function createEmptyPayload(now = Date.now()): VaultPayload {
+  return {
+    format: VAULT_FORMAT,
+    version: VAULT_VERSION,
+    entries: [],
+    settings: { ...DEFAULT_SETTINGS, sntpServers: [...DEFAULT_SETTINGS.sntpServers] },
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+export function newEntryId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+export interface EntryDraft {
+  issuer?: string
+  accountName?: string
+  secretBase32: string
+  algo?: HotpAlgo
+  digits?: number
+  period?: number
+  epoch?: number
+  note?: string
+}
+
+export function makeEntry(draft: EntryDraft, now = Date.now()): TotpEntry {
+  const algo = draft.algo ?? 'SHA1'
+  const digits = draft.digits ?? DEFAULT_DIGITS
+  assertDigits(digits)
+  if (!Number.isInteger(draft.period ?? DEFAULT_PERIOD) || (draft.period ?? DEFAULT_PERIOD) <= 0) {
+    throw new RangeError('period 必须是正整数秒')
+  }
+  return {
+    id: newEntryId(),
+    kind: 'totp',
+    issuer: (draft.issuer ?? '').trim(),
+    accountName: (draft.accountName ?? '').trim(),
+    secretBase32: draft.secretBase32.toUpperCase(),
+    algo,
+    digits,
+    period: draft.period ?? DEFAULT_PERIOD,
+    epoch: draft.epoch ?? DEFAULT_EPOCH,
+    note: (draft.note ?? '').trim(),
+    pinned: false,
+    createdAt: now,
+    updatedAt: now,
+    lastUsedAt: null,
+  }
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+const bool = (v: unknown, d: boolean): boolean => (typeof v === 'boolean' ? v : d)
+
+export type ValidateResult = { ok: true; payload: VaultPayload } | { ok: false; errors: string[] }
+
+/**
+ * 严格校验解密后的负载。不抛异常而是收集错误 —— 损坏的库要能告诉用户「第几条坏了」，
+ * 而不是白屏；UI 层据此提供「跳过坏条目继续打开」的选项。
+ */
+export function validatePayload(input: unknown): ValidateResult {
+  const errors: string[] = []
+  if (typeof input !== 'object' || input === null) return { ok: false, errors: ['负载不是对象'] }
+  const obj = input as Record<string, unknown>
+
+  if (obj.format !== VAULT_FORMAT) errors.push(`format 异常：${String(obj.format)}`)
+  if (obj.version !== VAULT_VERSION) errors.push(`暂不支持的版本：${String(obj.version)}`)
+  if (!Array.isArray(obj.entries)) errors.push('entries 不是数组')
+
+  const rawEntries = Array.isArray(obj.entries) ? obj.entries : []
+  const entries: TotpEntry[] = []
+  rawEntries.forEach((raw, i) => {
+    if (typeof raw !== 'object' || raw === null) {
+      errors.push(`第 ${i + 1} 条不是对象`)
+      return
+    }
+    const e = raw as Record<string, unknown>
+    const secret = str(e.secretBase32).toUpperCase()
+    const decoded = decodeTotpSecret(secret)
+    if (!decoded.ok) {
+      errors.push(`第 ${i + 1} 条密钥无效：${decoded.error}`)
+      return
+    }
+    let algo: HotpAlgo
+    try {
+      algo = normalizeAlgo(str(e.algo))
+    } catch (err) {
+      errors.push(`第 ${i + 1} 条：${err instanceof Error ? err.message : String(err)}`)
+      return
+    }
+    const digits = num(e.digits, DEFAULT_DIGITS)
+    try {
+      assertDigits(digits)
+    } catch {
+      errors.push(`第 ${i + 1} 条位数非法：${digits}`)
+      return
+    }
+    const period = num(e.period, DEFAULT_PERIOD)
+    if (!Number.isInteger(period) || period <= 0) {
+      errors.push(`第 ${i + 1} 条 period 非法：${period}`)
+      return
+    }
+    if (!HOTP_ALGOS.includes(algo)) {
+      errors.push(`第 ${i + 1} 条算法不支持：${algo}`)
+      return
+    }
+    entries.push({
+      id: str(e.id) || newEntryId(),
+      kind: 'totp',
+      issuer: str(e.issuer),
+      accountName: str(e.accountName),
+      secretBase32: secret,
+      algo,
+      digits,
+      period,
+      epoch: num(e.epoch, 0),
+      note: str(e.note),
+      pinned: bool(e.pinned, false),
+      createdAt: num(e.createdAt, Date.now()),
+      updatedAt: num(e.updatedAt, Date.now()),
+      lastUsedAt: typeof e.lastUsedAt === 'number' && Number.isFinite(e.lastUsedAt) ? e.lastUsedAt : null,
+    })
+  })
+
+  const s = (typeof obj.settings === 'object' && obj.settings !== null ? obj.settings : {}) as Record<string, unknown>
+  const servers = Array.isArray(s.sntpServers)
+    ? s.sntpServers.map((v) => str(v).trim()).filter((v) => v !== '')
+    : [...DEFAULT_SETTINGS.sntpServers]
+  const themeRaw = str(s.theme)
+  const settings: VaultSettings = {
+    autoLockSeconds: Math.max(0, Math.round(num(s.autoLockSeconds, DEFAULT_SETTINGS.autoLockSeconds))),
+    lockOnBlur: bool(s.lockOnBlur, DEFAULT_SETTINGS.lockOnBlur),
+    sntpEnabled: bool(s.sntpEnabled, DEFAULT_SETTINGS.sntpEnabled),
+    sntpServers: servers.length > 0 ? servers : [...DEFAULT_SETTINGS.sntpServers],
+    theme: themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'system' ? themeRaw : 'system',
+    clipboardClearMs: Math.max(0, Math.round(num(s.clipboardClearMs, DEFAULT_SETTINGS.clipboardClearMs))),
+  }
+
+  if (errors.length > 0) return { ok: false, errors }
+
+  return {
+    ok: true,
+    payload: {
+      format: VAULT_FORMAT,
+      version: VAULT_VERSION,
+      entries,
+      settings,
+      createdAt: num(obj.createdAt, Date.now()),
+      updatedAt: num(obj.updatedAt, Date.now()),
+    },
+  }
+}
+
+/** 列表排序：置顶优先 → 最近使用 → issuer 字典序 → 创建时间。 */
+export function sortEntries(entries: readonly TotpEntry[]): TotpEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    const au = a.lastUsedAt ?? 0
+    const bu = b.lastUsedAt ?? 0
+    if (au !== bu) return bu - au
+    const ai = `${a.issuer}\u0000${a.accountName}`.toLowerCase()
+    const bi = `${b.issuer}\u0000${b.accountName}`.toLowerCase()
+    if (ai !== bi) return ai < bi ? -1 : 1
+    return a.createdAt - b.createdAt
+  })
+}
+
+/** 搜索匹配（大小写不敏感，空格分词 AND）。 */
+export function matchEntry(entry: TotpEntry, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  const hay = `${entry.issuer} ${entry.accountName} ${entry.note}`.toLowerCase()
+  return q.split(/\s+/).every((token) => hay.includes(token))
+}
