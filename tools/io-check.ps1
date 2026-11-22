@@ -89,7 +89,10 @@ function Test-DevUrlUp {
 
 function Ensure-DevServer {
   $conf = Get-Content (Join-Path $root 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
-  $devPort = if ($conf.build.devUrl -match ':(\d+)') { [int]$Matches[1] } else { [int]$Match }
+  # devPort 只从 devUrl 解析 —— 别拿 -Match（CDP 页面 URL 匹配串）凑数：两者只是默认值
+  # 恰好都是 5173，语义无关；devUrl 不带端口时当场报错，好过静默去探端口 0 等 60s。
+  $devPort = if ($conf.build.devUrl -match ':(\d+)') { [int]$Matches[1] }
+             else { throw "tauri.conf.json 的 build.devUrl（$($conf.build.devUrl)）不含端口号，无法探测 dev server" }
   if (Test-DevUrlUp $devPort) {
     Write-Output "dev server 已在 http://127.0.0.1:$devPort/ 就绪（复用，不另起）"
     return

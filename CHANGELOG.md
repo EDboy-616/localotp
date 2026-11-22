@@ -38,7 +38,7 @@ v1.1 第 1 项「导入导出 + 备份通道」落地（分支 `feat/import-expo
 
 - `pnpm test` 272 条通过：新增 `tests/aegis.test.ts` 61（官方公开 fixture、拒收矩阵、加密层篡改矩阵、全链路 roundtrip）、`tests/migration.test.ts` 37（四条公开向量逐字段/逐字节对拍、恶意输入矩阵、编码排除点名）、`tests/parity-io.test.ts` 16（独立第二实现对拍，立场同 `scripts/selftest.mjs`）。
 - `pnpm test:rust` 62 条通过：新增 `lotp-aegis` 契约测试 27 条（salt/wrapped key/nonce/tag 小写 hex、仅 db 带 padding Base64、口令精确 UTF-8 字节进 scrypt 等编码口径由官方 fixture 与 node 第二实现双向钉死）。
-- `scripts/check-no-secret.mjs` 120 文件全绿。
+- `scripts/check-no-secret.mjs` 全绿（文件数随批次增长，不写死 —— 本版结账实跑时为 139）。
 - 二维码渲染：`pnpm test` 301 条通过，新增 `tests/qr.test.ts` 10 条（确定性 / 非法输入抛错且不回显 / SVG 结构 / dataURL 与 SVG 同源）；运行时新增 `qrcode` 依赖（本地编码库，只取 `create` 的模块矩阵，SVG 与 dataURL 由 `src/qr.ts` 手绘），打包 +27.4 kB / gzip +11.0 kB。
 - 发版结账（2026-11-23 实跑）：`pnpm test` 301 条 / 14 个文件全绿（已含导入纯逻辑与二维码渲染两批的新增）；`pnpm test:rust` 62 条全绿（4 + 27 + 12 + 19，另 1 条 ignored）；`scripts/check-no-secret.mjs` 泄密扫描通过。
 
