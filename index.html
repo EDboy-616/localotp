@@ -3,10 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <!-- CSP：不出网（校时走 Rust 侧 UDP/SNTP，不是网页请求）；无内联脚本之外的第三方源 -->
+    <!-- CSP：不出网（校时走 Rust 侧 UDP/SNTP，不是网页请求）；无内联脚本之外的第三方源。
+         'wasm-unsafe-eval' 是二维码识别（zxing-wasm）编译 wasm 所必需（MDN 口径），
+         dev 与 release 都要 —— release 的 CSP 由 tauri.conf.json 以响应头再下发一次；
+         connect-src 'self' 同时是「识别不联网」的硬闸（wasm 资源由同源 fetch 提供）。 -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
     />
     <title>LocalOTP</title>
   </head>

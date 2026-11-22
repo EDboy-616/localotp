@@ -6,6 +6,8 @@
 
 **v0.3.0（2026-11-23）已发版并终审通过：v1.1 第 1 项「导入导出 + 备份通道」完成 —— Aegis 明文/加密 JSON 与 `otpauth-migration://` 双向全通（`src/core/aegis.ts` + `migration.ts` + `base64.ts` 明文层、Rust crate `lotp-aegis` 加密层），GA 迁移链接二维码渲染落地（未加密种子、默认遮蔽、知悉闸门），导入纯逻辑（查重键 / planImport / 迁移候选剥离）已从 app.ts 移进 `src/core/import.ts`，`src/app.ts` 只剩 UI 调用层。算法口径由两套完全独立的实现互证，界面路径由真窗口端到端冒烟覆盖（导入导出路径走 `tools\io-check.ps1`）。终审通过、无阻断问题；合并前终检全面通过并已修两处（`tools/io-check.ps1` devPort 解析借用、CHANGELOG 泄密扫描文件数，提交 10c377b）—— **结论：`b4bfb75..HEAD`（demo1 @ 10c377b）可并入 main**。遗留的非阻断缺口逐条固化在下方「0.3.0 未解决清单」一节。前端与 Rust 测试全绿 —— 条数随版本走，不写死在文档里，以最近一次 `pnpm test` / `pnpm test:rust` 输出为准。细节与边界见 CHANGELOG [0.3.0]。**
 
+**v1.1 第 2 项「二维码识别」已完成（[未发布]，demo2 分支）：导入选择器第三卡「二维码图片（.png / .jpg）」，zxing-wasm 3.1.7 本地解码、wasm 自托管（`?url` 资源 + SHA-256 校验 + `wasm-unsafe-eval` CSP，两处：tauri.conf.json 与 index.html 的 meta —— dev 页面的 CSP 实际来自后者），识别结果走与 Aegis/迁移同一张预览清单（`src/core/qrimport.ts` 纯函数路由，查重/逐条拒绝/知悉全复用）。io-check [5] 段与 release-check 4b 段真窗口全绿（含「没有识别到二维码」诚实报错与 fetch 外联护栏）；release-check 顺带修掉两个潜伏 bug（口令字段选择器作用域、3.4 等待条件匹配背景文本）。真机盲区：实拍图识别率未量化（见 CHANGELOG [未发布]）。**
+
 ## 铁律（违反其中任何一条，这个项目的存在理由就没了）
 
 1. **不读、不复制、不引用真实凭据。** 本机另有一套加密凭据体系（Obsidian 库里的密文容器 + `$DSH_HOME\secure\` 下的明文正本）——**它的具体地址不属于本仓库，这是有意的，连路径都不要写**。本仓库的任何代码路径都不该去读那个容器或正本，连"顺手看一眼确认字段"也不行。本 App 与密码本之间没有任何程序化通道，这是设计，不是遗漏。
@@ -56,6 +58,9 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 | 自动化断言「假绿」：明明没发生却报 ok | 等待函数里用了 `Write-Output` 报超时——它会混进返回值，让调用方 `[bool]` 恒真。函数内诊断只用 `Write-Host` |
 | 正则写 `\d` 在 CDP 里匹配不到数字 | 表达式是拼进 JS **字符串字面量**的，`\d` 被吞成 `d`。用 `[0-9]`，或整段正则用 `| ConvertTo-Json` |
 | `aegis_encrypt` 收到的 db 报「db.entries 缺失」 | 它收的是**内层 db**（`{version, entries}`），不是外层容器（`{version, header, db}`）。别把整个 vault 传进去 |
+| 改了 CSP 还是报 wasm 编译被拦（`'unsafe-eval' is not an allowed source`） | CSP 有**两处**：`src-tauri/tauri.conf.json`（release 以响应头下发）+ **`index.html` 的 meta**（dev 页面实际生效的是它 —— tauri 只往自家协议响应里注入 CSP 头，devUrl 页面吃的是 HTML 里的 meta）。两处都要加 `'wasm-unsafe-eval'`；只改 conf 再怎么重编 exe 也不动 dev |
+| release-check 3.3 报「字段不可用：NOFOCUS」 | 口令字段选择器没带 `.dialog` / `.gate` 作用域：解锁屏字段 boot 时就 hidden 常驻 DOM，裸 `input[type=password]` 的 ns[0] 命中隐藏框，focus 恒不成立。同理 3.4 的等待条件别用「文本里出现 X」匹配**对话框背后**的背景文本（派生期间就可见）—— 等对话框关闭 + 横幅消失这种真实完成信号 |
+| 「release exe 里没有 X 字符串」这种产物断言是假阴性 | tauri-codegen 把前端资源**压缩**嵌入 exe（tauri-codegen 2.7.6 lib.rs:5「Embed, hash, and compress assets」，tauri-utils 走 brotli）—— 对 exe 明文 grep 恒 0 命中，什么都证明不了。要断言产物内容就查 `dist/` 的 bundle 本身；bundle 里有第三方库的 CDN 兜底死代码字符串（如 zxing-wasm 默认 locateFile）不算破防，运行时是否可达才是不变量（wasmBinary 注入短路 + CSP connect-src + io-check fetch 护栏才是实证手段） |
 | `Zeroizing::zeroize()` 编译不过 | 需要 `use zeroize::Zeroize`；更简单的做法是直接 `*g = None` 让 Drop 去清 |
 | `aes_gcm::Tag<Cipher>` 类型级算术报错 | 别手工拆 tag。用 `Aead::encrypt/decrypt` + `Payload{msg,aad}`，tag 附在密文尾部（现在的 `.lotp` 布局就是这么定的） |
 | `KdfParams` derive `Copy` 失败 | 里面有 `String`，只能 `Clone` |
@@ -119,7 +124,7 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 ## 下一步（v1.1 的顺序，别打乱）
 
 1. **导入导出 + 备份通道 —— 已完成并随 0.3.0 发版**：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；GA 迁移链接二维码渲染落地（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）；导入纯逻辑已进 `src/core/import.ts`（查重键 / planImport / 迁移候选剥离规则，GA 导出→回灌同键语义有测试钉住）；能力与边界见 CHANGELOG [0.3.0]。剩尾巴：① `tools/smoke.ps1` 主冒烟仍未含导入导出路径（真窗口覆盖走 `tools/io-check.ps1`）；② `showSaveFilePicker` 在真机 WebView2 的原生可用性未验 —— `io-check.ps1` 的 typeof 检查发生在 shim 替换之后，验不出原生（原生对话框的「指定目录 / 感知取消」同样未验，自动化用内存 shim 顶替；Blob + `a[download]` 兜底在位）；③ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；④ 与真实 Aegis 导出文件互测、手机 Aegis 人肉对码未做（需用户参与）。逐条最新状态以「0.3.0 未解决清单」一节为准。
-2. 二维码识别（`zxing-wasm`，本地跑，不上传）—— **未动工**（0.3.0 做的是迁移导出的二维码**渲染**，与识别是两件事，别混）。
+2. 二维码识别（`zxing-wasm`，本地跑，不上传）—— **已完成（[未发布]）**：导入选择器第三卡「二维码图片（.png / .jpg）」，本地 wasm 解码（自托管 + SHA-256 校验，CSP 加 `'wasm-unsafe-eval'`，dev/release 两处），识别结果走同一张预览清单（查重 / 逐条拒绝 / 知悉全复用，链接原文不回显）。分层：路由在 `src/core/qrimport.ts`（纯函数）、wasm 装配与多图解码在 `src/qrdecode.ts`（UI 层，与 `src/qr.ts` 同位）、app.ts 只加选图 helper 与第三卡；Rust 零改动。真窗口覆盖：io-check [5] 段 + release-check 4b 段。真机盲区：倾斜/反光/低对比度实拍图识别率未量化，WebP 不支持（内置解码器格式边界，选择器只放行 PNG/JPG）。
 3. 托盘 + 自启 + 全局热窗。
 4. 恢复码缺口的显式提醒（GitHub 这类站点只有种子没有恢复码 = 单点）。
 5. 手机端：复用 `src/core/`（这正是它不 import 平台 API 的回报），只做"出码器"，不做密码管理器。

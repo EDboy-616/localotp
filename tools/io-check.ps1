@@ -217,7 +217,8 @@ Check '应用就绪' (WaitFor "!!document.getElementById('btn-add')" 25 'btn-add
 
 $shim = @'
 (() => {
-  window.__ioCheck = { fileInput: null, saved: [] };
+  window.__ioCheck = { fileInput: null, saved: [], fetched: [], rejections: [] };
+  window.addEventListener('unhandledrejection', (e) => { window.__ioCheck.rejections.push(String(e.reason && (e.reason.stack || e.reason.message || e.reason))); });
   const origClick = HTMLInputElement.prototype.click;
   HTMLInputElement.prototype.click = function () {
     if (this.type === 'file') { window.__ioCheck.fileInput = this; return; }
@@ -232,6 +233,31 @@ $shim = @'
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return 'INJECTED';
   };
+  window.__ioCheck.injectBytes = (name, b64) => {
+    const input = window.__ioCheck.fileInput;
+    if (!input) return 'NOINPUT';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], name, { type: 'image/png' }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'INJECTED';
+  };
+  // 「识别永不联网」的窗口级护栏：本应用前端只有二维码识别走 fetch，任何非同源请求
+  // 一律拒绝并留痕 —— wasm 若被误配成 CDN 取资源，这里当场红。
+  const origFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+    window.__ioCheck.fetched.push(String(url));
+    const sameOrigin = /^https?:\/\/(127\.0\.0\.1|localhost)(:[0-9]+)?(\/|$)/.test(String(url))
+      || /^\.{0,2}\//.test(String(url)) || /^(data|blob):/.test(String(url));
+    if (!sameOrigin) {
+      return Promise.reject(new Error('io-check: 识别期间出现非同源请求: ' + String(url)));
+    }
+    return origFetch(input, init);
+  };
   window.showSaveFilePicker = async () => ({
     createWritable: async () => ({
       write: async (blob) => { window.__ioCheck.saved.push(await blob.text()); },
@@ -241,7 +267,7 @@ $shim = @'
   return 'shimmed';
 })()
 '@
-Check 'shim 装好（文件选择与保存对话框改为内存通道）' (([string](Eval $shim)) -eq 'shimmed') ''
+Check 'shim 装好（文件选择与保存对话框改为内存通道 + fetch 外联护栏）' (([string](Eval $shim)) -eq 'shimmed') ''
 $before = CardCount
 Check '库是空的' ($before -eq 0) "cards=$before"
 
@@ -354,6 +380,54 @@ Write-Output "    $dec"
 Check '导出的文件能用导出时的口令解开' ($dec -notmatch '^ERR:') $dec
 Check '种子逐字节不变' ($dec -match "`"secret`":`"$DemoSecret`"") $dec
 Check '参数不变（SHA1 / 6 位 / 30 秒）' (($dec -match '"algo":"SHA1"') -and ($dec -match '"digits":6') -and ($dec -match '"period":30')) $dec
+
+Write-Output ''
+Write-Output '[5] 二维码识别：图片 → 本地 wasm 解码 → 同一张预览清单'
+# fixture PNG = RFC 6238 附录 B 官方演示种子（GEZDGNBVGY3TQOJQ…）编成的 otpauth:// 链接，
+# 不是任何真实凭据；生成口径见 tests/qrimport.test.ts 文件头。
+$fixture = Join-Path $root 'tests\fixtures\otpauth-rfc-demo.public.png'
+$fixtureB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($fixture))
+# 公开流传的 1×1 透明 PNG（无 QR 图案的有效图，非凭据）——「没有识别到二维码」路径的探针
+$tinyB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+[void](Eval "(()=>{const b=document.querySelector('button.tab[data-view=backup]'); if(b) b.click(); return 1})()")
+[void](WaitFor "!!document.querySelector('button.opt-go')" 10 '备份中心')
+[void](Eval "(()=>{const b=[...document.querySelectorAll('button.opt-go')].find(x=>/\u5bfc\u5165/.test(x.textContent)); if(b) b.click(); return 1})()")
+[void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
+# 第三卡按「二维码图片」找：文案刻意不含 Aegis/加密，[2]/[3] 的按字找卡不受影响
+[void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
+Start-Sleep -Milliseconds 700
+Check 'fixture PNG 送进识别管线' (([string](Eval "window.__ioCheck.injectBytes('otpauth-rfc-demo.public.png', '$fixtureB64')")) -eq 'INJECTED') ''
+Check '识别进到预览（勾选行出现）' (WaitFor "!!document.querySelector('.dialog input[type=checkbox]')" 20 '预览') ''
+$rej = [string](Eval "JSON.stringify(window.__ioCheck.rejections)")
+if ($rej -ne '[]') { Write-Output "    未处理异常：$rej" }
+$dlgErr = [string](Eval "(()=>{const m=document.querySelector('.dialog .msg.err'); return m? m.textContent : '(无错误提示)'})()")
+Write-Output "    错误提示全文：$dlgErr"
+$qcaps = [string](Eval "(()=>{const p=[...document.querySelectorAll('.dialog p.caps')][0]; return p? p.textContent : ''})()")
+Write-Output "    预览：$qcaps"
+Check '识别给出 1 条可导入、0 条拒收' (($qcaps -match '\u53ef\u5bfc\u5165 1 \u6761') -and ($qcaps -match '\u62d2\u6536 0 \u6761')) $qcaps
+
+$mergeQr = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
+Write-Output "    $mergeQr"
+Check '识别结果并入被触发' ($mergeQr -like 'CLICKED:*') $mergeQr
+Check '并入后对话框关闭' (WaitFor "!document.querySelector('.dialog')" 30 '对话框关闭') ''
+$afterQr = CardCount
+Check '库里正好又多出一条（识别 → 预览 → 并入全链路）' ($afterQr -eq ($after + 1)) "before=$after after=$afterQr"
+
+# 失败路径要诚实：图里没有二维码就明说，且预览勾选行不出现
+[void](Eval "(()=>{const b=[...document.querySelectorAll('button.opt-go')].find(x=>/\u5bfc\u5165/.test(x.textContent)); if(b) b.click(); return 1})()")
+[void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
+[void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
+Start-Sleep -Milliseconds 700
+[void](Eval "window.__ioCheck.injectBytes('tiny.png', '$tinyB64')")
+Check '没有 QR 的图给出显式报错' (WaitFor "(()=>{const m=document.querySelector('.dialog .msg.err'); return !!m && m.textContent.includes('\u6ca1\u6709\u8bc6\u522b\u5230\u4e8c\u7ef4\u7801')})()" 20 '错误提示') ''
+Check '预览勾选行没有出现' (-not [bool](Eval "!!document.querySelector('.dialog input[type=checkbox]')")) ''
+[void](Eval "(()=>{const b=[...document.querySelectorAll('.dialog button')].find(x=>/\u8fd4\u56de/.test(x.textContent)); if(b) b.click(); return 1})()")
+
+# 识别不联网的窗口级证据：wasm 是本机资源（同源 fetch），全程无外联
+$fetchInfo = [string](Eval "JSON.stringify({n: window.__ioCheck.fetched.length, urls: window.__ioCheck.fetched})")
+Write-Output "    fetch 记录：$fetchInfo"
+Check '识别只发起同源请求（wasm 本地自托管，零外联）' ([bool](Eval "window.__ioCheck.fetched.length >= 1 && window.__ioCheck.fetched.every(u => /^(https?:\/\/(127\.0\.0\.1|localhost)(:[0-9]+)?(\/|$)|\/|\.\/|data:|blob:)/.test(u))")) $fetchInfo
 
 # ---------------------------------------------------------------- 收尾
 

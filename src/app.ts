@@ -50,6 +50,8 @@ import {
   type MigrationRawEntry,
 } from './core/migration.js'
 import { migrationCandidates, planImport, type ImportRow } from './core/import.js'
+import { candidatesFromQrTexts } from './core/qrimport.js'
+import { decodeQrImages, type QrImageOutcome } from './qrdecode.js'
 import { detectPlatform, type Platform, type ProbeResult } from './platform.js'
 import { qrToDataUrl } from './qr.js'
 
@@ -1597,6 +1599,42 @@ function pickFileText(accept: string): Promise<PickedFile> {
   })
 }
 
+type PickedImage = { name: string; bytes: ArrayBuffer | null }
+type PickedBytes = { ok: true; images: PickedImage[] } | { ok: false; error: string | null }
+
+/**
+ * 选本地图片读成字节（可多选，给二维码识别用）。error 为 null = 用户取消。
+ * 单张读不出来按缺一计（bytes = null），不整批失败 —— 下游逐张点名。
+ */
+function pickFileBytes(accept: string): Promise<PickedBytes> {
+  return new Promise((resolve) => {
+    const input = el('input', { type: 'file', accept, multiple: true }) as HTMLInputElement
+    input.style.display = 'none'
+    const finish = (r: PickedBytes): void => {
+      input.remove()
+      resolve(r)
+    }
+    input.addEventListener('change', () => {
+      const files = [...(input.files ?? [])]
+      if (files.length === 0) return finish({ ok: false, error: null })
+      void (async () => {
+        const images: PickedImage[] = []
+        for (const f of files) {
+          try {
+            images.push({ name: f.name, bytes: await f.arrayBuffer() })
+          } catch {
+            images.push({ name: f.name, bytes: null })
+          }
+        }
+        finish({ ok: true, images })
+      })()
+    })
+    input.addEventListener('cancel', () => finish({ ok: false, error: null }))
+    document.body.appendChild(input)
+    input.click()
+  })
+}
+
 /**
  * 文本落盘：showSaveFilePicker 优先（WebView2 = Chromium 内核 + 安全上下文，支持 File System
  * Access API），Blob + a[download] 兜底。兜底路径指定不了目录、也感知不到取消 —— 这是浏览器
@@ -1727,7 +1765,7 @@ function renderBackup(): void {
         'div',
         { class: 'opt-body' },
         el('div', { class: 'opt-t' }, '从备份 / 其它验证器导入'),
-        el('div', { class: 'opt-d' }, 'Aegis 备份文件（明文 / 加密）与 Google 迁移链接；先出逐条清单再并入，只收 TOTP 条目。'),
+        el('div', { class: 'opt-d' }, 'Aegis 备份文件（明文 / 加密）、Google 迁移链接与二维码图片；先出逐条清单再并入，只收 TOTP 条目。'),
       ),
       el('button', { class: 'btn small opt-go', onclick: () => openSheet({ kind: 'import' }) }, '导入…'),
     ),
@@ -1767,7 +1805,7 @@ function sheetImport(): HTMLElement {
   const stage = el('div', {})
   const dialog = dialogShell(
     '导入条目',
-    '两个来源走同一张预览清单：接受 / 点名拒绝 / 疑似重复（默认不勾），确认后才并入。',
+    '三个来源走同一张预览清单：接受 / 点名拒绝 / 疑似重复（默认不勾），确认后才并入。',
     stage,
   )
   showImportChooser(stage)
@@ -1803,6 +1841,21 @@ function showImportChooser(stage: HTMLElement): void {
       ),
     ),
   )
+  // 第三卡：二维码图片识别（v1.1 第 2 项）。文案刻意不出现「Aegis」「加密」字样，
+  // tools/io-check.ps1 的 [2]/[3] 段按这两个词在卡里找目标，不能被这卡截胡。
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'opt', style: 'cursor:pointer', onclick: () => void runQrImport(stage) },
+      el('span', { class: 'opt-icon' }, icon('i-import')),
+      el(
+        'div',
+        { class: 'opt-body' },
+        el('div', { class: 'opt-t' }, '二维码图片（.png / .jpg）'),
+        el('div', { class: 'opt-d' }, '从截图或相册导出的图片里识别 otpauth:// 与 GA 迁移链接，可多选；解码在本机 WebAssembly 里跑，不上传。'),
+      ),
+    ),
+  )
   stage.appendChild(msg)
 }
 
@@ -1813,6 +1866,48 @@ function showImportChooserError(stage: HTMLElement, text: string): void {
     msg.className = 'msg err'
     msg.textContent = text
   }
+}
+
+/**
+ * 二维码图片识别路径：选图 → 本地 wasm 解码（src/qrdecode.ts）→ 文本路由（src/core/qrimport.ts）
+ * → 与 Aegis / 迁移路径同一个 finishImportParse（查重、逐条拒绝、知悉语义全复用）。
+ * 识别出的链接原文不回显 —— 预览只出现 label 与计数，与迁移粘贴路径同一纪律。
+ */
+async function runQrImport(stage: HTMLElement): Promise<void> {
+  const picked = await pickFileBytes('.png,.jpg,.jpeg,image/png,image/jpeg')
+  if (!picked.ok) {
+    if (picked.error) toast(picked.error, 'err')
+    return
+  }
+  const readable = picked.images.filter((f): f is { name: string; bytes: ArrayBuffer } => f.bytes !== null)
+  const readNotes = picked.images.filter((f) => f.bytes === null).map((f) => `${f.name}：读不出图片内容`)
+  if (readable.length === 0) {
+    showImportChooserError(stage, readNotes.length > 0 ? readNotes.join('\n') : '没有选入图片')
+    return
+  }
+  let outcomes: QrImageOutcome[]
+  try {
+    outcomes = await decodeQrImages(readable)
+  } catch (err) {
+    // 通道级失败（wasm 资源加载 / 校验不过）：整批报错，不假装成功
+    showImportChooserError(stage, err instanceof Error ? err.message : String(err))
+    return
+  }
+  const imageNotes = outcomes.map((o) =>
+    o.error !== null
+      ? `${o.name}：${o.error}`
+      : o.texts.length > 0
+        ? `${o.name}：识别出 ${o.texts.length} 枚二维码`
+        : `${o.name}：没有识别到二维码`,
+  )
+  const texts = outcomes.flatMap((o) => o.texts)
+  if (texts.length === 0) {
+    showImportChooserError(stage, ['没有识别到二维码', ...readNotes, ...imageNotes].join('\n'))
+    return
+  }
+  const parsed = candidatesFromQrTexts(texts)
+  parsed.notes.unshift(...readNotes, ...imageNotes)
+  finishImportParse(stage, parsed)
 }
 
 async function runAegisImport(stage: HTMLElement): Promise<void> {

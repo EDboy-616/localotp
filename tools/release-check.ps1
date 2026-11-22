@@ -132,12 +132,20 @@ try {
   $t = Text
   Check '3.1 KDF 写的是满档 N=2^17（不是 debug 的 2^14）' ($t -match 'N=2\^17') ''
   Check '3.2 明说没有忘记密码这条路' ($t -match '忘记') ''
-  $a = TypeNth 'input[type=password]' 0 $Master
-  $b = TypeNth 'input[type=password]' 1 $Master
+  # 必须带 .dialog / .gate 作用域：解锁屏的字段 boot 时就常驻 DOM（hidden），裸选择器的
+  # ns[0] 会命中隐藏框，focus() 恒 NOFOCUS（smoke.ps1 的同类调用早就是作用域写法）
+  $a = TypeNth '.dialog input[type=password]' 0 $Master
+  $b = TypeNth '.dialog input[type=password]' 1 $Master
   Check '3.3 两个口令框都收到了完整字符' ($a -and $b) ''
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Write-Output ("   点击：" + (Click '启用加密保管'))
-  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '库里还没有条目') { break } }
+  # 完成信号 = 对话框关闭 + 未设防横幅消失。「库里还没有条目」是对话框背后条目页的空态
+  # 文案，派生期间就可见 —— 等它会在派生中途 break，把中间态当完成态（3.4/4.1 连锁假失败）。
+  for ($i = 0; $i -lt 120; $i++) {
+    Start-Sleep -Milliseconds 500
+    $done = [bool](Eval "(!document.querySelector('.dialog')) && (document.getElementById('unseated-banner')?.hidden === true)")
+    if ($done) { break }
+  }
   $sw.Stop()
   Write-Output ("   派生 + 落盘耗时 {0:N1}s" -f $sw.Elapsed.TotalSeconds)
   Check '3.4 启用后落到空列表（横幅消失）' (((Text) -match '库里还没有条目') -and ((Text) -notmatch '未设防')) ''
@@ -165,11 +173,63 @@ try {
   Check "4.1 正式构建出的码 $shown 命中独立实现的 T−1/T/T+1" ($steps -contains $shown) "selftest: $($steps -join ', ')"
   Check '4.2 磁盘上仍然搜不到种子明文' (([Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($vault))) -notmatch 'GEZDGNBVGY') ''
 
+  # ── 4b. 二维码识别：正式 CSP 下 wasm 解码可用 ────────────
+  # dev 页面同样吃 CSP（来自 index.html 的 meta，io-check [5] 已实证 meta 下 wasm 可用）；
+  # 这段的独有价值是验 release 的组合形态：CSP 由 tauri 以响应头下发 + custom-protocol +
+  # 压缩内嵌资源（识别失败 = 头下发的那份 CSP 拦了 wasm，或 wasm 资源没打进产物）。
+  Write-Output ('   shim：' + [string](Eval @'
+(() => {
+  window.__rc = { fileInput: null };
+  const origClick = HTMLInputElement.prototype.click;
+  HTMLInputElement.prototype.click = function () {
+    if (this.type === 'file') { window.__rc.fileInput = this; return; }
+    return origClick.call(this);
+  };
+  window.__rc.injectBytes = (name, b64) => {
+    const input = window.__rc.fileInput;
+    if (!input) return 'NOINPUT';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], name, { type: 'image/png' }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'INJECTED';
+  };
+  return 'shimmed';
+})()
+'@))
+  $cspMeta = [string](Eval "(()=>{const m=document.querySelector('meta[http-equiv=""Content-Security-Policy""], meta[http-equiv=""content-security-policy""]'); return m? m.content : ''})()")
+  Write-Output ("   CSP = " + $(if ($cspMeta) { $cspMeta } else { '（页面无 CSP meta —— 由响应头下发或未启用）' }))
+  Check '4b.0 CSP（如以 meta 下发）带 wasm-unsafe-eval' (($cspMeta -eq '') -or ($cspMeta -match 'wasm-unsafe-eval')) $cspMeta
+  # 后台窗口会冻结 IPC 回调，等条件时必须泵真实事件（与 smoke/io-check 同一手法）
+  [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1")
+  [void](Eval "(()=>{const b=document.querySelector('button.tab[data-view=backup]'); if(b) b.click(); return 1})()")
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1"); if ((Text) -match '进出库的所有通道') { break } }
+  [void](Eval "(()=>{const b=[...document.querySelectorAll('button.opt-go')].find(x=>/\u5bfc\u5165/.test(x.textContent)); if(b) b.click(); return 1})()")
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1"); if ([bool](Eval "!!document.querySelector('.dialog .opt')")) { break } }
+  [void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
+  Start-Sleep -Milliseconds 700
+  # fixture PNG = RFC 6238 附录 B 官方演示种子编成的 otpauth:// 链接（tests/qrimport.test.ts 文件头注明生成口径），非真实凭据
+  $fixtureB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'tests\fixtures\otpauth-rfc-demo.public.png')))
+  Check '4b.1 fixture PNG 送进识别管线' (([string](Eval "window.__rc.injectBytes('otpauth-rfc-demo.public.png', '$fixtureB64')")) -eq 'INJECTED') ''
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1"); if ([bool](Eval "!!document.querySelector('.dialog input[type=checkbox]')")) { break } }
+  $qcaps = [string](Eval "(()=>{const p=[...document.querySelectorAll('.dialog p.caps')][0]; return p? p.textContent : ''})()")
+  Write-Output "    预览：$qcaps"
+  Check '4b.2 正式 CSP 下识别成功并给出 1 条可导入' (($qcaps -match '\u53ef\u5bfc\u5165 1 \u6761') -and ($qcaps -match '\u62d2\u6536 0 \u6761')) $qcaps
+  Write-Output ("   点击：" + (Click '^\u5e76\u5165( [0-9]+ \u6761)?$'))
+  for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Milliseconds 500; [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1"); if (-not [bool](Eval "!!document.querySelector('.dialog')")) { break } }
+  $entriesNow = [int](Eval "document.querySelectorAll('article.entry').length")
+  Check '4b.3 识别 → 预览 → 并入全链路落库（2 条）' ($entriesNow -eq 2) "entries=$entriesNow"
+  # 回到条目页：后面 5.x 的解锁断言看的是条目卡文案，4b 把应用留在了备份中心会匹配不到
+  [void](Eval "(()=>{const b=document.querySelector('button.tab[data-view=entries]'); if(b) b.click(); return 1})()")
+
   # ── 5. 上锁 / 解锁（满档 scrypt 的真实等待时间） ────────
   [void](Eval "window.dispatchEvent(new Event('blur')); 1")
   Start-Sleep -Seconds 2
   Check '5.1 失焦回到解锁屏' ((Text) -match '解锁') ''
-  [void](TypeNth 'input[type=password]' 0 $Master)
+  [void](TypeNth '.gate input[type=password]' 0 $Master)
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Write-Output ("   点击：" + (Click '解锁'))
   for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match 'RFC6238 演示') { break } }

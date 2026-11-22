@@ -2,6 +2,31 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增：二维码识别（v1.1 第 2 项）
+
+导入选择器追加第三张卡「二维码图片（.png / .jpg）」：从截图或相册导出的本地图片里识别 `otpauth://` 与 `otpauth-migration://` 链接，可一次多选。识别出的内容走与 Aegis / 迁移粘贴**同一张**逐条预览清单（查重键、逐条拒绝、知悉语义全部复用，链接原文不回显），不另起一套。
+
+- **绝不联网的硬保障**：zxing-wasm 默认从 jsDelivr CDN 取 wasm —— 这里改为自托管：wasm 资源由 vite `?url` 导入打进产物（build 进 `dist/assets/`），喂给 wasm 前按包导出的 `ZXING_WASM_SHA256` 做 SHA-256 校验（npm 安装是信任根，校验防资源损坏与版本错配，不防 npm 供应链本身）。CSP 的 connect-src 保持 `'self' ipc: http://ipc.localhost` 无 CDN 域名，误配也发不出去；io-check 的 shim 带 fetch 外联护栏，识别期间任何非同源请求当场红。
+- **CSP**：`script-src` 追加 `'wasm-unsafe-eval'`（MDN 口径，有 CSP 的页面编译 wasm 必需）。两处都改 —— `src-tauri/tauri.conf.json`（release 以响应头下发）与 `index.html` 的 CSP meta（**dev 页面的 CSP 实际来自这个 meta**，之前以为 dev 无 CSP 是错的）；漏一处 wasm 编译就被拦。
+- **分层**：识别路由进 `src/core/qrimport.ts`（纯函数，零平台 API，与 core 同口径）；wasm 装配与多图解码在 `src/qrdecode.ts`（UI 层，与 `src/qr.ts` 同位，wasm 字节来源可注入）；`src/app.ts` 只加选图 helper 与第三卡。Rust 侧零改动。
+- **失败路径诚实**：图片读不出来、图里没有二维码、链接不被识别（非 otpauth 文本）、HOTP/Steam/坏参数，全部逐条点名带理由，整批不抛异常；解码器装不起来（资源校验失败）整批显式报错。GA 分批导出的多张码按 batch_id 聚合对账：整批都识别到了不打扰，缺张才逐批点名一次「声明共 N 张，只收到 X 张」，绝不逐枚重复一句与事实相反的「只有这一张」。
+- 已知边界：输入只收 PNG / JPG（内置解码器走 stb_image 一族，不支持 WebP，选择器不放行假装支持）；倾斜/反光/低对比度实拍图的识别率未量化，需人肉验一次。
+
+### 修复（tools 脚手架，都是 release-check 的潜伏 bug，本轮跑识别段时被暴露）
+
+- 3.3/5.1 的口令字段选择器未带 `.dialog` / `.gate` 作用域：解锁屏字段 boot 时就 hidden 常驻 DOM，裸选择器的 `ns[0]` 命中隐藏框，`focus()` 恒 NOFOCUS，口令根本没输进去（smoke.ps1 的同类调用早就是作用域写法）。
+- 3.4 的等待条件是「文本里出现库里还没有条目」—— 那是对话框背后条目页的空态文案，派生期间就可见，等于不等完成就 break，把中间态当完成态（连锁 4.1 加码对话框打不开、4b 计数错位、5.2 匹配不到条目）。改为等真实完成信号：对话框关闭 + 未设防横幅消失。
+
+### 验证
+
+- `pnpm test` 329 条通过（新增 `tests/qrimport.test.ts` 22 条：qrcode→zxing 编解码往返（RFC 6238 向量 / scito 公开迁移向量 / 同图多码 / ImageData 鸭子类型，wasm 在 node 里经注入自托管）、decodeQrImages 失败语义与 SHA-256 校验拒绝工作、路由与 parseOtpauthUri/migrationCandidates 同口径、迁移批次按 batch_id 聚合对账（缺张点名 / 收齐不打扰）、planImport 同语义）。种子口径：RFC 6238 附录 B 官方常量 + scito/extract_otp_secrets 公开演示向量（出处逐条注明在测试文件头），fixture `tests/fixtures/otpauth-rfc-demo.public.png` 由 RFC 向量种子生成（生成口径见文件头）。
+- `tools/io-check.ps1` 新增 [5] 段：fixture PNG → 识别 → 预览「可导入 1 条 · 拒收 0 条」→ 并入落库 → 无 QR 图显式报「没有识别到二维码」且预览行不出现 → fetch 记录只有同源 wasm。
+- `tools/release-check.ps1` 新增 4b 段：正式 CSP（meta 实测含 `'wasm-unsafe-eval'`）下识别 → 预览 → 并入全链路落库；`dist/assets/` 里 `zxing_reader-*.wasm` 本地资源在位。
+- 口径勘误（独立评审指出）：bundle `dist/assets/index-*.js` 里**含有** zxing-wasm 默认 `locateFile` 的 jsDelivr CDN 字符串——那是包内置的兜底死代码，运行时不可达（readBarcodes 前恒有 wasmBinary 注入短路它，CSP connect-src 也只有 `'self' ipc: http://ipc.localhost`，io-check fetch 护栏实测全程仅 1 次同源 wasm 请求）。「永不联网」这条不变量成立，但此前一句「release exe 内零 jsdelivr 引用」是拿明文 grep exe 当验证手段得出的——tauri-codegen 是压缩嵌入前端资源（tauri-codegen 2.7.6 lib.rs:5「Embed, hash, and compress assets」），对 exe 明文 grep 恒为假阴性，该验证手段无效，此经验已进 HANDOFF 踩坑表。
+- `pnpm tauri build`：exe 3.1 → 3.5 MiB，NSIS 1.14 → 1.54 MiB，MSI 1.73 → 2.13 MiB；`tools/smoke.ps1` 全段绿、`pnpm test:rust` 62 条全绿、`scripts/check-no-secret.mjs` 通过。
+
 ## [0.3.0] — 2026-11-23
 
 v1.1 第 1 项「导入导出 + 备份通道」落地（分支 `feat/import-export`，已合并并随本版发出）。分层不变：格式编解码与逐条查重在 `src/core/`（纯 TS，新增 `aegis.ts` / `migration.ts` / `base64.ts`）；Aegis 容器的加解密（scrypt N=2^15/r=8/p=1 + 双层 AES-256-GCM，按 Aegis 官方格式口径）在新 Rust crate `lotp-aegis`，主库保管层 `lotp-store` 零改动；文件读写只在 `src/app.ts` 与 `src/platform.ts`。条目 schema 零改动。
