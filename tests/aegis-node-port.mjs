@@ -101,6 +101,10 @@ export function createNodeAegisPort() {
     },
 
     async decryptVault(fileText, passphrase) {
+      // @returns {never} —— 显式标注是必须的：TS 对「推断出 never」的函数调用不做控制流收窄
+      // （该规则要求显式返回类型标注），缺了它 tsc 会把本函数推断成 Promise<string | undefined>，
+      // 过不了 AegisVaultPort 契约（decryptVault 只能 throw 或返回字符串，绝不 resolve undefined）。
+      /** @returns {never} */
       const fail = (kind, msg) => {
         throw Object.assign(new Error(msg), { aegisKind: kind })
       }

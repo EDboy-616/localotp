@@ -104,7 +104,7 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 
 ## 下一步（v1.1 的顺序，别打乱）
 
-1. **导入导出 + 备份通道 —— 主体已完成**（本分支，未提交）：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；能力与边界见 CHANGELOG [未发布]。剩尾巴：① `tools/smoke.ps1` 补导入导出路径的真窗口断言；② `showSaveFilePicker` 真机 WebView2 可用性未验（Blob + `a[download]` 兜底已就位）；③ `src/core/import.ts` 落地（查重键/planImport 从 `src/app.ts` 移进 core，必须带上「issuer 在场且 name 以 `Issuer:` 开头则剥前缀」规则，否则 GA 导出→回灌会把同一条目误判成新条目）；④ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；⑤ 迁移链接的二维码渲染未做。
+1. **导入导出 + 备份通道 —— 主体已完成**（本分支，未提交）：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；能力与边界见 CHANGELOG [未发布]。剩尾巴：① `tools/smoke.ps1` 补导入导出路径的真窗口断言；② `showSaveFilePicker` 真机 WebView2 可用性未验（Blob + `a[download]` 兜底已就位）；③ `src/core/import.ts` 落地（查重键/planImport 从 `src/app.ts` 移进 core，必须带上「issuer 在场且 name 以 `Issuer:` 开头则剥前缀」规则，否则 GA 导出→回灌会把同一条目误判成新条目）；④ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；⑤ ~~迁移链接的二维码渲染未做~~ 已完成（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）。
 2. 二维码识别（`zxing-wasm`，本地跑，不上传）。
 3. 托盘 + 自启 + 全局热窗。
 4. 恢复码缺口的显式提醒（GitHub 这类站点只有种子没有恢复码 = 单点）。

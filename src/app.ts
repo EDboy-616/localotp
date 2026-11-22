@@ -51,6 +51,7 @@ import {
 } from './core/migration.js'
 import { migrationCandidates, planImport, type ImportRow } from './core/import.js'
 import { detectPlatform, type Platform, type ProbeResult } from './platform.js'
+import { qrToDataUrl } from './qr.js'
 
 const platform: Platform = detectPlatform()
 
@@ -1698,7 +1699,7 @@ function renderBackup(): void {
     exportOpt(
       'i-qr',
       'Google 迁移链接',
-      '生成 otpauth-migration:// 链接与 .txt（GA 二维码里就是这段内容；二维码渲染未做，GA 手机端用不了裸链接）。',
+      '生成 otpauth-migration:// 链接与 .txt，可显示二维码供 GA 手机端扫码导入（先勾知悉项再渲染；二维码内容就是未加密种子）。',
       () => openSheet({ kind: 'exportMigration' }),
     ),
   )
@@ -2232,7 +2233,7 @@ function sheetExportMigration(): HTMLElement {
   const stage = el('div', {})
   const dialog = dialogShell(
     '导出 Google 迁移链接',
-    '生成 otpauth-migration:// 链接与 .txt —— GA 二维码里就是这段内容；二维码渲染未做。',
+    '生成 otpauth-migration:// 链接与 .txt，可显示二维码供 GA 手机端扫码导入；二维码内容就是未加密种子，默认不渲染。',
     stage,
   )
   const entries = model.payload?.entries ?? []
@@ -2266,13 +2267,63 @@ function sheetExportMigration(): HTMLElement {
   const know = checkboxRow(`我已知悉以下 ${res.excluded.length} 条未包含`, '被排除的条目在本应用里仍正常出码，但不在导出物里', false)
   const copyBtn = el('button', { class: 'btn primary', type: 'button' }, '复制链接') as HTMLButtonElement
   const saveBtn = el('button', { class: 'btn', type: 'button' }, '保存 .txt…') as HTMLButtonElement
+
+  // 屏上出码：内容就是未加密种子本体 —— 知悉项勾选前按钮锁死，绝不静默渲染；
+  // 遮住时把 dataURL 从 DOM 里撤掉，与链接文本的「显示/遮住」同一套交互。
+  const qrBtn = el('button', {
+    class: 'btn small',
+    type: 'button',
+    title: '二维码内容是未加密种子，默认不渲染',
+  }, '显示二维码') as HTMLButtonElement
+  const qrImg = el('img', {
+    alt: '迁移链接二维码（内容即未加密种子本体）',
+    width: '232',
+    height: '232',
+    style: 'display:block;margin:0 auto;background:#fff;border:1px solid var(--line);border-radius:8px',
+  }) as HTMLImageElement
+  const qrBox = el(
+    'div',
+    { class: 'pv', hidden: true },
+    qrImg,
+    el('p', { class: 'pv-cap', style: 'color:var(--warn);font-weight:600' }, '二维码内容即未加密种子本体 —— 注意周围环境（旁观者 / 屏摄 / 投屏）'),
+  )
+  const qrMsg = el('p', { class: 'msg err', hidden: true })
+  let qrShown = false
+  const hideQr = (): void => {
+    qrImg.removeAttribute('src') // 从 DOM 撤掉 dataURL：里面就是种子本体
+    qrBox.hidden = true
+    qrMsg.hidden = true
+    qrBtn.textContent = '显示二维码'
+    qrShown = false
+  }
+  const showQr = (): void => {
+    try {
+      qrImg.src = qrToDataUrl(res.uri)
+    } catch (err) {
+      qrMsg.textContent = err instanceof Error ? err.message : String(err)
+      qrMsg.hidden = false
+      return
+    }
+    qrMsg.hidden = true
+    qrBox.hidden = false
+    qrBtn.textContent = '遮住二维码'
+    qrShown = true
+  }
+  qrBtn.addEventListener('click', () => {
+    if (qrShown) hideQr()
+    else showQr()
+  })
+
   const gate = (): boolean => !seedKnow.checked() || (res.excluded.length > 0 && !know.checked())
   copyBtn.disabled = gate()
   saveBtn.disabled = gate()
+  qrBtn.disabled = gate()
   for (const cb of [seedKnow, know]) {
     cb.node.addEventListener('change', () => {
       copyBtn.disabled = gate()
       saveBtn.disabled = gate()
+      qrBtn.disabled = gate()
+      if (qrShown && gate()) hideQr() // 撤销知悉 → 立即收回二维码
     })
   }
 
@@ -2283,6 +2334,9 @@ function sheetExportMigration(): HTMLElement {
     stage.appendChild(know.node)
   }
   stage.appendChild(seedKnow.node)
+  stage.appendChild(el('div', { style: 'display:flex;gap:8px' }, qrBtn))
+  stage.appendChild(qrBox)
+  stage.appendChild(qrMsg)
   stage.appendChild(
     el(
       'p',

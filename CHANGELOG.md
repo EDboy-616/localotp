@@ -17,7 +17,7 @@ v1.1 第 1 项「导入导出 + 备份通道」主体落地（分支 `feat/impor
 ### 新增：导出（备份中心 → 导出，三条通道）
 
 - **Aegis 加密 JSON**：整库导出成 Aegis 官方格式，口令自设（≥8 位、输两遍），可被 Aegis 直接导入；仅桌面版。
-- **Google 迁移链接**：生成 `otpauth-migration://` 链接与 .txt。链接内容是**未加密的种子本体**——默认遮蔽显示，复制/保存前必须勾选知悉。二维码渲染未做，GA 手机端用不了裸链接。
+- **Google 迁移链接**：生成 `otpauth-migration://` 链接与 .txt。链接内容是**未加密的种子本体**——默认遮蔽显示，复制/保存前必须勾选知悉。可显示二维码供 GA 手机端扫码导入：知悉项勾选前按钮锁死、默认绝不渲染，遮住时从 DOM 撤掉图源，二维码固定白底墨模块（扫描对比度不随主题漂移）。
 - **Aegis 明文 JSON**：唯一的明文出口，「我明确需要明文文件」与「知晓其中是未加密种子」双勾选才放行。
 - **不静默丢参数**：epoch≠0（Aegis 与迁移格式都没有 T0 字段）、位数=7 与 30 秒以外的周期（迁移格式表达不了）会让该条目进「未包含」点名清单，必须显式勾选「我已知悉以下 N 条未包含」才能保存；位数=7 与 60 秒周期对 Aegis 格式可表达、正常写出。
 - 空库导出、浏览器模式的加密导出显式报错，不假装成功。
@@ -31,6 +31,7 @@ v1.1 第 1 项「导入导出 + 备份通道」主体落地（分支 `feat/impor
 - `pnpm test` 272 条通过：新增 `tests/aegis.test.ts` 61（官方公开 fixture、拒收矩阵、加密层篡改矩阵、全链路 roundtrip）、`tests/migration.test.ts` 37（四条公开向量逐字段/逐字节对拍、恶意输入矩阵、编码排除点名）、`tests/parity-io.test.ts` 16（独立第二实现对拍，立场同 `scripts/selftest.mjs`）。
 - `pnpm test:rust` 62 条通过：新增 `lotp-aegis` 契约测试 27 条（salt/wrapped key/nonce/tag 小写 hex、仅 db 带 padding Base64、口令精确 UTF-8 字节进 scrypt 等编码口径由官方 fixture 与 node 第二实现双向钉死）。
 - `scripts/check-no-secret.mjs` 120 文件全绿。
+- 二维码渲染（后续补充）：`pnpm test` 301 条通过，新增 `tests/qr.test.ts` 10 条（确定性 / 非法输入抛错且不回显 / SVG 结构 / dataURL 与 SVG 同源）；运行时新增 `qrcode` 依赖（本地编码库，只取 `create` 的模块矩阵，SVG 与 dataURL 由 `src/qr.ts` 手绘），打包 +27.4 kB / gzip +11.0 kB。
 
 ### 已知边界（诚实清单）
 
