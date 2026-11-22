@@ -22,6 +22,7 @@ pnpm test / pnpm test:rust / pnpm build / pnpm tauri dev / pnpm tauri build
 node scripts\selftest.mjs                     # 28 组官方向量对拍
 node scripts\selftest.mjs <BASE32>            # 额外打印 T−1/T/T+1 现场对码表，可与手机 Aegis 比
 pwsh -NoProfile -File tools\smoke.ps1         # 38 项真窗口断言（打 dev 实例 + 临时库目录）
+pwsh -NoProfile -File tools\io-check.ps1      # 28 项导入导出真窗口验收（加密 vault 导入/导出全链路）
 pwsh -NoProfile -File tools\release-check.ps1 # 15 项正式构建体检（跑完自己清掉测试库）
 ```
 
@@ -51,6 +52,10 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 | 冒烟脚本一点按钮就把刚填的表单清空 | 产品的"失焦即锁 + 空闲 60s"是对的，是我的自动化在抢前台。脚本先临时关掉这两条，验完再打开 |
 | Rust 测试函数名写中文报 `missing parameters for function definition` | 中文名必须是一个完整标识符（不能有空格），否则被切成 `fn xxx` + 垃圾 token |
 | CDP 报 `页面求值抛错：Uncaught` | 往 JS 里拼字符串忘了 `| ConvertTo-Json`（尤其中文正则字面量）；或应用其实已经上锁、选择器取到 `null` |
+| PowerShell 脚本报「`&&` 不是有效语句分隔符」/ 中文变乱码 / 正则匹配不到 | **用了 Windows PowerShell 5.1**。它按 ANSI 解码 UTF-8 无 BOM 的 .ps1，中文全坏。一律 `pwsh`（7.x） |
+| 自动化断言「假绿」：明明没发生却报 ok | 等待函数里用了 `Write-Output` 报超时——它会混进返回值，让调用方 `[bool]` 恒真。函数内诊断只用 `Write-Host` |
+| 正则写 `\d` 在 CDP 里匹配不到数字 | 表达式是拼进 JS **字符串字面量**的，`\d` 被吞成 `d`。用 `[0-9]`，或整段正则用 `| ConvertTo-Json` |
+| `aegis_encrypt` 收到的 db 报「db.entries 缺失」 | 它收的是**内层 db**（`{version, entries}`），不是外层容器（`{version, header, db}`）。别把整个 vault 传进去 |
 | `Zeroizing::zeroize()` 编译不过 | 需要 `use zeroize::Zeroize`；更简单的做法是直接 `*g = None` 让 Drop 去清 |
 | `aes_gcm::Tag<Cipher>` 类型级算术报错 | 别手工拆 tag。用 `Aead::encrypt/decrypt` + `Payload{msg,aad}`，tag 附在密文尾部（现在的 `.lotp` 布局就是这么定的） |
 | `KdfParams` derive `Copy` 失败 | 里面有 `String`，只能 `Clone` |
@@ -59,11 +64,21 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 
 | # | 标准 | 现状与证据 |
 | --- | --- | --- |
-| 1 | 单测断言 RFC 6238 表 1 全 18 组 + RFC 4226 附录 D 全 10 条，另有对码表 | `pnpm test` 133 passed；`node scripts\selftest.mjs` 28/28 一致 |
-| 2 | 出可双击的安装包，首启 = 设主口令 → 空列表，零预置 | `pnpm tauri build` 出 NSIS 1.14 MiB / MSI 1.73 MiB / exe 3.1 MiB；`release-check.ps1` 1.1–3.3 全绿 |
+| 1 | 单测断言 RFC 6238 表 1 全 18 组 + RFC 4226 附录 D 全 10 条，另有对码表 | `pnpm test` 272 passed；`node scripts\selftest.mjs` 28/28 一致 |
+| 2 | 出可双击的安装包，首启 = 设主口令 → 空列表，零预置 | `pnpm tauri build` 出 NSIS 1.14 MiB / MSI 1.73 MiB / exe 3.1 MiB；`release-check.ps1` 1.1–3.3 全绿（注：0.2.0 起首启是**未设防会话**，口令改在设置面板里启用） |
 | 3 | 断网可出码、倒计时正常、状态条显示用的是多久前的偏移而不报错 | `smoke.ps1` 第 6 段用必然解析失败的域名模拟断网：6.2 明说对表失败、6.3 仍在出码、6.4 降级态的码仍与独立实现一致 |
 | 4 | 同一假种子同一 30 秒格与手机 Aegis 出同一个码 | 已做机器版（4.1/6.4/`release-check` 4.1：界面码 == `selftest.mjs` 的 T−1/T/T+1）；人肉对 Aegis 尚未执行，等用户 |
-| 5 | 空闲 60 秒或失焦必须重新解锁 | `smoke.ps1` 5.1/5.2（失焦回解锁屏、锁屏看不到条目），默认值在 `DEFAULT_SETTINGS` |
+| 5 | 空闲 60 秒或失焦必须重新解锁 | `smoke.ps1` 5.1/5.2（失焦回解锁屏、锁屏看不到条目），默认值在 `DEFAULT_SETTINGS`（未设防会话下这两条不生效，是设计） |
+
+### v1.1 导入导出的验收（2026-11-22 补，真窗口已过）
+
+| 项 | 证据 |
+| --- | --- |
+| 加密 Aegis vault 能导入：选文件 → 输口令 → 预览 → 并入 | `tools\io-check.ps1` 第 2 段；错口令被拒且进不到预览 |
+| 加密导出能真的写出文件，且是官方口径容器 | 同脚本第 3 段：`version=1`、salt/key 64 hex、nonce 24 hex、tag 32 hex、db 体带填充 base64 |
+| 导出物能用导出时的口令解回来，种子与参数逐字节不变 | 同脚本第 4 段（SHA1 / 6 位 / 30 秒 / 原种子字符串） |
+| 导入导出的格式互认与出码等价 | `tests/parity-io.test.ts` 16 用例（第二实现禁读源码，手写 protobuf + scrypt + AES-GCM + TOTP） |
+| **未覆盖** | 原生保存/打开对话框的外观（自动化用内存 shim 顶替）；与真实 Aegis 应用导出文件的互测 |
 
 ## 多 agent 协同（当前**没有远端**，2026-11-22 本人拍板先不推 GitHub）
 

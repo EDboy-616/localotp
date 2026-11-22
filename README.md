@@ -161,6 +161,7 @@ allowBuilds:
 | --- | --- |
 | `tools/dev.ps1` | 带 `--remote-debugging-port=9223` + 临时库目录起 dev |
 | `tools/smoke.ps1` | **端到端冒烟**（打 dev 实例 + 临时库目录）：自己拉实例、CDP 点界面、端到端断言（首启未设防零预置 / 录入 / 设置里启用加密保管 / 界面码==独立实现码 / 失焦上锁 / 错口令 / 对表失败降级 / 落盘明文扫描）。退出码 = 失败项数 |
+| `tools/io-check.ps1` | **导入导出真窗口验收**：28 项断言走完整 UI 链路（加密 Aegis vault 的选文件 → 输口令 → 预览 → 并入、错口令被拒、加密导出两步式真写出文件、写出的容器参数全 hex/db 是 base64、再用导出时的口令解回来验种子逐字节不变）。文件选择与保存对话框用内存 shim 顶替（原生对话框会阻塞自动化），所以它验的是管线不是对话框外观 |
 | `tools/release-check.ps1` | **正式构建体检**（打 release exe）：界面来自内嵌资源、文件头 KDF 是满档 2^17、出的码仍与独立实现一致、跑完清掉测试库。有真库时拒绝开跑 |
 | `tools/cdp.ps1` | 单发 `Runtime.evaluate` / `Input.insertText` / 截图，最可靠的一条通路 |
 | `tools/shot.ps1` | PrintWindow 截窗口（**不用 CopyFromScreen** —— 它会把压在上面的别的窗口一起拍进来） |
