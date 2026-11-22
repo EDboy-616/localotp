@@ -332,6 +332,10 @@ function buildShell(): void {
             void (async () => {
               try {
                 model.payload = await platform.vault.unlock(pw.value)
+                // 解锁成功本身就是「库存在」的证据：boot 兜底路径（vault.status 等任一 IPC 抛错）
+                // 落到锁定屏时 vaultExists 还是 false，不在这里补设会把整个会话按「未设防」运转
+                // —— 编辑只进内存、关窗即丢，连手动上锁都不可用。
+                model.vaultExists = true
                 pw.value = ''
                 model.unlockError = null
                 model.lastActivity = Date.now()
@@ -663,7 +667,7 @@ function entryCard(e: TotpEntry): HTMLElement {
                 { class: 'd-meta' },
                 el('span', {}, '本格剩余 ', el('b', { class: 'mono' }, String(remain)), ' 秒'),
                 el('span', { class: 'dot' }, '·'),
-                el('span', {}, '下一格 ', el('span', { class: 'mono', 'data-nextat': entry.id }, fmtClock(Date.now() + remain * 1000))),
+                el('span', {}, '下一格 ', el('span', { class: 'mono', 'data-nextat': entry.id }, fmtClock(trustedNowMs(model.clock, Date.now()) + remain * 1000))),
               ),
               el(
                 'div',
@@ -795,7 +799,9 @@ async function refreshCodes(force = false): Promise<void> {
       rail.classList.toggle('urgent', urgent)
       rail.style.setProperty('--rail-fill', urgent ? 'var(--bad)' : '')
     }
-    const meta = document.querySelector<HTMLElement>(`[data-entry="${CSS.escape(e.id)}"] .d-meta`)
+    // .d-meta 在抽屉里，祖先链是 article[data-id]（带 data-entry 的只有 .entry-code 与 .remain，
+    // 之前按 [data-entry=…] 找后代永远匹配不到，「本格剩余 X 秒」一直是渲染瞬间的死数字）。
+    const meta = document.querySelector<HTMLElement>(`[data-id="${CSS.escape(e.id)}"] .d-meta`)
     if (meta && meta.offsetParent !== null) {
       const remainB = meta.querySelector('b.mono')
       if (remainB && remainB.textContent !== String(remain)) remainB.textContent = String(remain)

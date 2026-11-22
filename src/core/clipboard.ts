@@ -81,7 +81,16 @@ export async function copyOneTimeCode(
     try {
       // 能读就只覆盖「仍是我们写入的那串」，避免抹掉用户中途复制的别的东西；
       // 读不了（无权限 / 兜底路径）就无条件覆盖 —— 安全性优先于体贴。
-      const stillOurs = clip?.readText ? (await clip.readText()) === code : true
+      let stillOurs = true
+      if (clip?.readText) {
+        try {
+          stillOurs = (await clip.readText()) === code
+        } catch {
+          // readText 在场但被拒（WebView2 的读授权场景）：按「读不了」处理，走无条件覆盖。
+          // 不能因为读失败就不覆盖 —— 那会把一次性码留在剪贴板里。
+          stillOurs = true
+        }
+      }
       if (!stillOurs) return false
       if (clip?.writeText) await clip.writeText('')
       else legacyCopy('')

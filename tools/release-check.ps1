@@ -104,12 +104,12 @@ try {
       $s2 = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$buf)
       $ws.ReceiveAsync($s2, [Threading.CancellationToken]::None).Wait()
     } catch { }
-    let got = [bool][int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i] && ns[$i].value.length === $($value.Length) ? 1 : 0})()")
+    $got = [bool][int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i] && ns[$i].value.length === $($value.Length) ? 1 : 0})()")
     if (-not $got) {
       # 兜底：insertText 没落进字段时直接赋值 + input 事件（原生 input 等价于真实输入）
       $v = $value | ConvertTo-Json
       [void](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; const n=ns[$i]; if(!n) return 0; n.value=$v; n.dispatchEvent(new Event('input',{bubbles:true})); return 1})()")
-      got = [bool][int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i] && ns[$i].value.length === $($value.Length) ? 1 : 0})()")
+      $got = [bool][int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i] && ns[$i].value.length === $($value.Length) ? 1 : 0})()")
     }
     return $got
   }

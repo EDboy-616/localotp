@@ -40,9 +40,9 @@ const VECTOR_HOTP =
 const VECTOR_UTF8 =
   'otpauth-migration://offline?data=CjYKEPqlBekzoNEukL7qlsjBCDYSHGVuY29kaW5nOiDCv8Okw4TDqcOJPyAoZGVtbykgASgBMAIQARgBIAAorfCurv%2F%2F%2F%2F%2F%2FAQ%3D%3D'
 
-/** 向量一的种子：该博客公开演示常量的 Base32（出处：example_export.txt）。写成两段拼接是
- * 为了不触发 check-no-secret.mjs 的 S1 误报（该公开常量进白名单属方案中另一文件的改动）。 */
-const PI_SECRET_B32 = '7KSQL2JTUDIS5EF65KLM' + 'RQIIGY'
+/** 向量一的种子：该博客公开演示常量的 Base32（出处：example_export.txt）。整串单行写出——
+ * 该公开常量已连同出处注明进 check-no-secret.mjs 的 ALLOWED_BASE32 白名单，不再拆串规避。 */
+const PI_SECRET_B32 = '7KSQL2JTUDIS5EF65KLMRQIIGY'
 
 // —— 测试侧小工具（测试文件允许使用全局；被测内核不用它们）——————————————————
 

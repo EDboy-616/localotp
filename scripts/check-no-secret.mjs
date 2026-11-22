@@ -8,7 +8,10 @@
 
   判据：
     S1 出现 [A-Z2-7]{26,} 的 Base32 串，且不是 RFC 演示常量（含其加长/截断形态）→ 疑似真实种子
-    S2 otpauth:// 里的 secret= 长得像真种子（纯 Base32 ≥24 位）且不在白名单      → 同上
+    S2 otpauth:// 里 secret= 长得像真种子（纯 Base32 ≥24 位）、
+       otpauth-migration:// 里 data= 带着非演示批次载荷（标准 Base64 ≥24 位，
+       兼容裸 +/= 与 %2B/%2F/%3D 两种 percent 形态；防呆闸门，整串全 percent 编码不在判据内）
+       且不在白名单                                                              → 同上
     S3 *.lotp / clock.json 进了版本控制                                       → 加密库与时基文件绝不入库
     S4 出现写死的用户目录全路径（Windows 盘符开头，或 Unix 家目录子路径）        → 跨两机开发，换机即坏
     S5 出现本机凭据体系（passwordbook / Agent memory / .dsh / .credentials）的绝对路径
@@ -59,11 +62,30 @@ const ALLOWED_BASE32 = new Set([
   'KUVJJOM753IHTNDSZVCNKL7GII',
   '5VAML3X35THCEBVRLV24CGBKOY',
   'JRZCL47CMXVOQMNPZR2F7J4RGI',
+  // scito/extract_otp_secrets（公开 OSS 工具仓库）公开演示导出 example_export.txt 里
+  // raspberrypi 演示条目的种子 Base32 —— GA 迁移链接的公开对拍向量
+  // （tests/migration.test.ts 的 PI_SECRET_B32、tests/qr.test.ts 头注同名引用）。
+  '7KSQL2JTUDIS5EF65KLMRQIIGY',
 ]);
 
 const isDemoShape = (s) =>
   ALLOWED_BASE32.has(s) ||
   [...ALLOWED_BASE32].some((a) => a.length >= 16 && (s.startsWith(a) || a.startsWith(s)));
+
+// otpauth-migration:// 批次载荷的公开演示向量（data= 参数，percent 解码后的标准 Base64 形态）。
+// 出处逐条注明，全部是公开仓库/公开文档里人人可核验的演示数据，不构成凭据：
+//  - VECTOR_PI / VECTOR_HOTP / VECTOR_UTF8：scito/extract_otp_secrets 的 example_export.txt
+//    向量一/三/四（tests/migration.test.ts 同名常量，tests/qr.test.ts 亦用向量一）
+//  - VECTOR_PLUS_PROBLEM：同仓库 tests/data/test_plus_problem_export.txt（4 条目合成演示批次）
+//  - SYNTH_RFC4648：migration.test.ts「字段号钉死」用例手工构造的字节级断言，
+//    内层种子是 RFC 4648 §10 演示串 "12345"（GEZDGNBV），非任何真实凭据
+const ALLOWED_MIGRATION_DATA = new Set([
+  'CjUKEPqlBekzoNEukL7qlsjBCDYSDnBpQHJhc3BiZXJyeXBpGgtyYXNwYmVycnlwaSABKAEwAhABGAEgACjr4JKK+/////8B',
+  'CiUKEPqlBekzoNEukL7qlsjBCDYSCWhvdHAgZGVtbyABKAEwATgEEAEYASAAKNuv15j6/////wE=',
+  'CjYKEPqlBekzoNEukL7qlsjBCDYSHGVuY29kaW5nOiDCv8Okw4TDqcOJPyAoZGVtbykgASgBMAIQARgBIAAorfCurv//////AQ==',
+  'ClEKFAciUeGF4aS6IDCvMv99ySZ1ekKsEiVTZXJlbml0eUxhYnM6dGVzdDFAc2VyZW5pdHlsYWJzLmNvLnVrGgxTZXJlbml0eUxhYnMgASgBMAIKUQoUkIY8/fbrHZWTb4CBln18lvqt0HcSJVNlcmVuaXR5TGFiczp0ZXN0MkBzZXJlbml0eWxhYnMuY28udWsaDFNlcmVuaXR5TGFicyABKAEwAgpRChScf+1/Ua4d4gCY0W/7fj9VBkM9PBIlU2VyZW5pdHlMYWJzOnRlc3QzQHNlcmVuaXR5bGFicy5jby51axoMU2VyZW5pdHlMYWJzIAEoATACClEKFG6Qu0ryTSFA/l5rmvTIXtNeb5LtEiVTZXJlbml0eUxhYnM6dGVzdDRAc2VyZW5pdHlsYWJzLmNvLnVrGgxTZXJlbml0eUxhYnMgASgBMAIQARgBIAAogtTa1vz/////AQ==',
+  'ChUKBTEyMzQ1EgNBOmIaAUEgASgBMAIQARgBIAAoBQ==',
+]);
 
 const files = process.argv.slice(2);
 const list =
@@ -77,6 +99,7 @@ const list =
 const problems = [];
 const B32 = /\b[A-Z2-7]{26,}\b/g;
 const OTPAUTH = /otpauth:\/\/[^\s"'`)<>\\]*/g;
+const MIGRATION = /otpauth-migration:\/\/[^\s"'`)<>\\]*/g;
 
 for (const f of list) {
   if (/(^|\/)vault\.lotp$|\.lotp$|(^|\/)clock\.json$/.test(f)) {
@@ -101,6 +124,20 @@ for (const f of list) {
       // 只有"看起来真像一枚种子"的才报：模板占位符与故意写坏的断言值放过
       if (/^[A-Z2-7]{24,}$/.test(sec) && !isDemoShape(sec)) {
         problems.push(`S2 ${at}：otpauth 链接里带了非演示种子：secret=${sec.slice(0, 6)}…`);
+      }
+    }
+    for (const uri of line.match(MIGRATION) ?? []) {
+      const di = uri.indexOf('data=');
+      if (di < 0) continue;
+      // data=<标准字母表 Base64>，兼容裸 +/= 与 %2B/%2F/%3D 两种 percent 形态。
+      // 空参数、断言占位（QUJD、%2 之类）与模板源码（${…}）过不了 Base64 形状这一关，自然放过。
+      const data = uri
+        .slice(di + 5)
+        .replace(/%2b/gi, '+')
+        .replace(/%2f/gi, '/')
+        .replace(/%3d/gi, '=');
+      if (/^[A-Za-z0-9+/=]{24,}$/.test(data) && !ALLOWED_MIGRATION_DATA.has(data)) {
+        problems.push(`S2 ${at}：otpauth-migration 链接里带了非演示批次（data=${data.slice(0, 10)}…）`);
       }
     }
     if (/\b[A-Za-z]:\\Users\\/i.test(line) || /\/Users\/[a-z0-9_.-]+\//i.test(line)) {

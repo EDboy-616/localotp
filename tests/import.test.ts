@@ -191,6 +191,20 @@ describe('migrationCandidates —— 前缀剥离与逐条点名', () => {
     for (const c of built.candidates) expect(c.ok).toBe(false)
   })
 
+  it('短种子（<80 位）在候选层就点名拒收，不再算「可导入」等写库时被 validatePayload 整批拒绝', () => {
+    // RFC 4648 §10 演示串 "12345" 的 ASCII 字节（5 字节 / 40 位，故意截短到受理下限之下）
+    const built = migrationCandidates([raw({ secret: new TextEncoder().encode('12345') })])
+    const c = built.candidates[0]
+    expect(c?.ok).toBe(false)
+    if (c === undefined || c.ok) return
+    expect(c.reason).toBe('密钥太短：解码后仅 5 字节（至少需要 10 字节 / 80 位）')
+    // planImport 面上同样逐条点名（entry = null + reason），不计入「可导入」
+    const rows = planImport(built.candidates, [], 1234567890123)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.entry).toBeNull()
+    expect(rows[0]?.reason).toBe(c.reason)
+  })
+
   it('notes 恒含「迁移格式不含备注与置顶」；双全 label 形态正确', () => {
     const built = migrationCandidates([raw()])
     expect(built.notes.at(-1)).toBe('迁移格式不含备注与置顶信息：导入条目备注为空、不置顶')

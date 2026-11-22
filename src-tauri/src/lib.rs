@@ -39,17 +39,26 @@ fn vault_dir(app: &tauri::App) -> Result<(PathBuf, bool), String> {
     Ok((dir, false))
 }
 
-#[tauri::command]
+// ———————— 线程模型（别想当然）————————
+//
+// Tauri 2 的同步 `#[tauri::command]` **不是**「跑在 IPC 工作线程上」：wrapper 生成的是
+// Blocking 档，函数体在处理 WebView2 事件的 UI 线程上内联执行（tauri-macros 2.7.6
+// wrapper.rs:50/425），scrypt、错口令罚站 sleep、SNTP 全额预算都会把窗口冻住。
+// 带 `async` 参数的命令走 sync_threadpool 档（wrapper.rs:116/258），同步函数体被丢进
+// 异步运行时的工作线程 —— 所有做磁盘 I/O、scrypt、网络或可能 sleep 的命令一律要标。
+// 只做内存操作或纯字符串返回的（vault_lock / vault_path / vault_kdf）保持同步即可。
+
+#[tauri::command(async)]
 fn vault_status(store: State<'_, Store>) -> Result<Status, IpcError> {
     store.status().map_err(IpcError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn vault_init(store: State<'_, Store>, master: String, payload: String) -> Result<(), IpcError> {
     store.init(&master, &payload).map_err(IpcError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn vault_unlock(store: State<'_, Store>, master: String) -> Result<String, IpcError> {
     store.unlock(&master).map_err(IpcError::from)
 }
@@ -59,27 +68,27 @@ fn vault_lock(store: State<'_, Store>) -> Result<(), IpcError> {
     store.lock().map_err(IpcError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn vault_read(store: State<'_, Store>) -> Result<String, IpcError> {
     store.read().map_err(IpcError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn vault_write(store: State<'_, Store>, payload: String) -> Result<(), IpcError> {
     store.write(&payload).map_err(IpcError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn vault_change_master(store: State<'_, Store>, old: String, new: String) -> Result<(), IpcError> {
     store.change_master(&old, &new).map_err(IpcError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn clock_load(store: State<'_, Store>) -> Result<Option<String>, IpcError> {
     store.clock_load().map_err(IpcError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn clock_save(store: State<'_, Store>, raw: String) -> Result<(), IpcError> {
     store.clock_save(&raw).map_err(IpcError::from)
 }
@@ -104,20 +113,21 @@ fn aegis_error(e: AegisError) -> IpcError {
 }
 
 /// 整份 Aegis 加密容器文本 + 口令 → 内层 db JSON 文本。明文备份不走这里（前端 classifyAegis 分流）。
-#[tauri::command]
+/// scrypt 派生在同步命令里会冻 UI 线程，必须走 async 档。
+#[tauri::command(async)]
 fn aegis_decrypt(file_text: String, passphrase: String) -> Result<String, IpcError> {
     lotp_aegis::decrypt_db(&file_text, &passphrase).map_err(aegis_error)
 }
 
 /// 内层 db JSON 文本 + 口令 → 整份 Aegis 加密容器文本（单 PasswordSlot，N=2^15/r=8/p=1）。
-#[tauri::command]
+#[tauri::command(async)]
 fn aegis_encrypt(db_text: String, passphrase: String) -> Result<String, IpcError> {
     lotp_aegis::encrypt_db(&db_text, &passphrase).map_err(aegis_error)
 }
 
-/// SNTP 校时。同步命令跑在 IPC 的工作线程上，不阻塞 UI 线程；
-/// 它是本程序唯一的出网调用，参数只有服务器名单与超时。
-#[tauri::command]
+/// SNTP 校时。标 `async` 让同步函数体跑到异步运行时的工作线程上（Blocking 档会内联冻住
+/// UI 线程，网络预算最坏能冻结十几秒）；它是本程序唯一的出网调用，参数只有服务器名单与超时。
+#[tauri::command(async)]
 fn clock_probe(servers: Vec<String>, timeout_ms: u64) -> Result<clock::Probe, IpcError> {
     clock::probe_any(&servers, timeout_ms).map_err(|e| IpcError {
         kind: "clock",

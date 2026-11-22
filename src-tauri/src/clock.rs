@@ -63,11 +63,13 @@ fn u32_be(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-/// NTP 的 64 位定点时间（秒 + 分数）→ Unix 毫秒。
-fn timestamp_to_unix_ms(seconds: u32, fraction: u32) -> u64 {
-    let secs = seconds as u64 - NTP_TO_UNIX_SECS;
+/// NTP 的 64 位定点时间（秒 + 分数）→ Unix 毫秒；秒字段早于 Unix 纪元（1970）返回 None。
+/// 必须 checked_sub：毒报文的 T2 若小于纪元偏移，旧实现 debug 构建直接 panic、release 回绕
+/// 成一个「未来」的时间戳，把中点法算出的 offset 拉出几十年的量级。
+fn timestamp_to_unix_ms(seconds: u32, fraction: u32) -> Option<u64> {
+    let secs = (seconds as u64).checked_sub(NTP_TO_UNIX_SECS)?;
     let frac_ms = (fraction as u64 * 1000) >> 32;
-    secs * 1000 + frac_ms
+    Some(secs * 1000 + frac_ms)
 }
 
 fn now_wall_ms() -> u64 {
@@ -158,14 +160,20 @@ pub fn probe(server: &str, timeout_ms: u64) -> Result<Probe, ClockError> {
         return Err(ClockError::KoD);
     }
     // T2（服务端收到）、T3（服务端发出）。参考实现里 T1==T2==T3 的单包服务器也算合法。
-    let t2 = timestamp_to_unix_ms(u32_be(&resp, 32), u32_be(&resp, 36));
-    let t3 = timestamp_to_unix_ms(u32_be(&resp, 40), u32_be(&resp, 44));
+    let t2 = timestamp_to_unix_ms(u32_be(&resp, 32), u32_be(&resp, 36))
+        .ok_or_else(|| ClockError::Malformed("T2 早于 Unix 纪元，报文自相矛盾".into()))?;
+    let t3 = timestamp_to_unix_ms(u32_be(&resp, 40), u32_be(&resp, 44))
+        .ok_or_else(|| ClockError::Malformed("T3 早于 Unix 纪元，报文自相矛盾".into()))?;
     if t3 < t2 {
         return Err(ClockError::Malformed("T3 早于 T2，报文自相矛盾".into()));
     }
     // 离谱值保护：2001-09-09（32 位秒回卷点）之前的一律当作未同步的 0 或垃圾。
-    if t3 < 1_000_000_000_000 || t3 > 4_102_444_800_000 {
-        return Err(ClockError::Malformed(format!("返回的时间戳不在合理区间：{t3}")));
+    // T2 与 T3 过**同一道**闸：SNTP 是无认证 UDP，服务器名单用户可配，毒 T2 不挡的话
+    // 中点法算出的 offset 能被拉出 ±27 年并随 serializeClock 持久化。
+    for (name, t) in [("T2", t2), ("T3", t3)] {
+        if t < 1_000_000_000_000 || t > 4_102_444_800_000 {
+            return Err(ClockError::Malformed(format!("返回的{name}时间戳不在合理区间：{t}")));
+        }
     }
 
     // 中点法：真实时刻 ≈ (T2+T3)/2（服务端处理的中点），本机在同一瞬间的墙钟 ≈ (T1+T4)/2。
@@ -207,11 +215,14 @@ mod tests {
     #[test]
     fn 定点时间换算与纪元偏移() {
         // NTP 纪元 0 → Unix 1900-01-01 → 负 2208988800 秒，这里只验合法区间的换算
-        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32, 0), 0);
-        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32 + 1, 0), 1000);
+        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32, 0), Some(0));
+        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32 + 1, 0), Some(1000));
         // 半程分数：0x8000_0000 = 0.5s
-        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32, 0x8000_0000), 500);
-        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32 + 10, 0xFFFF_FFFF), 10_999);
+        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32, 0x8000_0000), Some(500));
+        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32 + 10, 0xFFFF_FFFF), Some(10_999));
+        // 早于 Unix 纪元的秒字段必须拒绝而不是回绕/panic（毒报文 T2 的第一道闸）
+        assert_eq!(timestamp_to_unix_ms(0, 0), None);
+        assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32 - 1, 0), None);
     }
 
     #[test]

@@ -18,7 +18,7 @@
  * 的注入约定一致），条目 id 由 schema.newEntryId 生成（makeEntry 内部，与录入路径同源）。
  */
 
-import { encodeBase32, normalizeBase32 } from './base32.js'
+import { encodeBase32, normalizeBase32, TOTP_SECRET_MIN_BYTES } from './base32.js'
 import { makeEntry, type EntryDraft, type TotpEntry } from './schema.js'
 import { DEFAULT_EPOCH, DEFAULT_PERIOD } from './totp.js'
 import type { HotpAlgo } from './hotp.js'
@@ -126,6 +126,16 @@ export function migrationCandidates(raws: readonly MigrationRawEntry[]): { candi
     }
     if (raw.secret.length === 0) {
       candidates.push({ ok: false, label, reason: '密钥为空字节，无法受理' })
+      return
+    }
+    // 短种子在候选层就点名拒收（与 Aegis 候选层的 decodeTotpSecret 同一口径）：
+    // 不查的话短候选会被算成「可导入」，用户点「并入」时才在写库前被 validatePayload 整批拒绝。
+    if (raw.secret.length < TOTP_SECRET_MIN_BYTES) {
+      candidates.push({
+        ok: false,
+        label,
+        reason: `密钥太短：解码后仅 ${raw.secret.length} 字节（至少需要 ${TOTP_SECRET_MIN_BYTES} 字节 / 80 位）`,
+      })
       return
     }
     if (raw.issuer.trim() === '' && issuer !== '') inferred += 1
