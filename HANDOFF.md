@@ -22,7 +22,7 @@ pnpm test / pnpm test:rust / pnpm build / pnpm tauri dev / pnpm tauri build
 node scripts\selftest.mjs                     # 28 组官方向量对拍
 node scripts\selftest.mjs <BASE32>            # 额外打印 T−1/T/T+1 现场对码表，可与手机 Aegis 比
 pwsh -NoProfile -File tools\smoke.ps1         # 34 项真窗口断言（打 dev 实例 + 临时库目录）
-pwsh -NoProfile -File tools\release-check.ps1 # 17 项正式构建体检（跑完自己清掉测试库）
+pwsh -NoProfile -File tools\release-check.ps1 # 15 项正式构建体检（跑完自己清掉测试库）
 ```
 
 `tools/` 里逐个的用途见 `README.md` §9。改任何 `.ps1` 之后先做语法体检（不执行）：
