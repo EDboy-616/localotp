@@ -1,5 +1,5 @@
 [workspace]
-members = ["", "crates/lotp-store"]
+members = ["", "crates/lotp-store", "crates/lotp-aegis"]
 resolver = "2"
 
 [package]
@@ -21,6 +21,7 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 lotp-store = { path = "crates/lotp-store" }
+lotp-aegis = { path = "crates/lotp-aegis" }
 
 # 保管密钥的软件：发布构建里不留符号表，也尽量压小攻击面与体积。
 [profile.release]

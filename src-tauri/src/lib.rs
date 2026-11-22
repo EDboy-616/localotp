@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use tauri::{Manager, State};
 
+use lotp_aegis::AegisError;
 use lotp_store::{IpcError, Status, Store};
 #[cfg(debug_assertions)]
 use lotp_store::KdfParams;
@@ -89,6 +90,31 @@ fn vault_path(store: State<'_, Store>) -> String {
     store.vault_path().display().to_string()
 }
 
+// ———————— Aegis 备份容器的加解密（lotp-aegis）————————
+//
+// 这两个命令只收「整份容器文本 + 口令」、吐「内层 db JSON 字符串」：条目语义仍在前端
+// src/core/aegis.ts，Rust 一侧不懂 type/info/digits —— 与 vault_* 命令同一条不变量。
+// 密文与口令不以任何形式落日志（整个后端没有日志通道，这是设计）。
+
+fn aegis_error(e: AegisError) -> IpcError {
+    IpcError {
+        kind: e.kind(),
+        message: e.to_string(),
+    }
+}
+
+/// 整份 Aegis 加密容器文本 + 口令 → 内层 db JSON 文本。明文备份不走这里（前端 classifyAegis 分流）。
+#[tauri::command]
+fn aegis_decrypt(file_text: String, passphrase: String) -> Result<String, IpcError> {
+    lotp_aegis::decrypt_db(&file_text, &passphrase).map_err(aegis_error)
+}
+
+/// 内层 db JSON 文本 + 口令 → 整份 Aegis 加密容器文本（单 PasswordSlot，N=2^15/r=8/p=1）。
+#[tauri::command]
+fn aegis_encrypt(db_text: String, passphrase: String) -> Result<String, IpcError> {
+    lotp_aegis::encrypt_db(&db_text, &passphrase).map_err(aegis_error)
+}
+
 /// SNTP 校时。同步命令跑在 IPC 的工作线程上，不阻塞 UI 线程；
 /// 它是本程序唯一的出网调用，参数只有服务器名单与超时。
 #[tauri::command]
@@ -138,7 +164,9 @@ pub fn run() {
             clock_save,
             clock_probe,
             vault_path,
-            vault_kdf
+            vault_kdf,
+            aegis_decrypt,
+            aegis_encrypt
         ])
         .run(tauri::generate_context!())
         .expect("LocalOTP 启动失败");

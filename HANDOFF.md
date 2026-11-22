@@ -4,7 +4,7 @@
 
 ## 一句话状态
 
-**v0.2.0（2026-11-22）界面改版为「晨光纸白」（四方向选型）+ 首启改为未设防会话（不强制设主口令，主口令挪进设置面板）。算法口径由两套完全独立的实现互证，界面路径由真窗口端到端冒烟覆盖；`src/core/`、`src/platform.ts` 与 Rust 保管层相对 0.1.0 零改动。**
+**v0.2.0（2026-11-22）界面改版为「晨光纸白」（四方向选型）+ 首启改为未设防会话。算法口径由两套完全独立的实现互证，界面路径由真窗口端到端冒烟覆盖。当前分支 `feat/import-export`：v1.1 第 1 项「导入导出 + 备份通道」主体已落地（`src/core/aegis.ts` + `migration.ts` + `base64.ts` 明文层、Rust 新 crate `lotp-aegis` 加密层、备份中心三条导出通道 + 逐条预览导入），前端 272 条 + Rust 62 条测试全绿；冒烟 38 项暂不含导入导出路径，`src/core/import.ts` 尚未落地（暂由 app.ts 承接），整批尚未提交 —— 细节与边界见 CHANGELOG [未发布]。**
 
 ## 铁律（违反其中任何一条，这个项目的存在理由就没了）
 
@@ -21,7 +21,7 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"   # 每台机器 cargo 都�
 pnpm test / pnpm test:rust / pnpm build / pnpm tauri dev / pnpm tauri build
 node scripts\selftest.mjs                     # 28 组官方向量对拍
 node scripts\selftest.mjs <BASE32>            # 额外打印 T−1/T/T+1 现场对码表，可与手机 Aegis 比
-pwsh -NoProfile -File tools\smoke.ps1         # 34 项真窗口断言（打 dev 实例 + 临时库目录）
+pwsh -NoProfile -File tools\smoke.ps1         # 38 项真窗口断言（打 dev 实例 + 临时库目录）
 pwsh -NoProfile -File tools\release-check.ps1 # 15 项正式构建体检（跑完自己清掉测试库）
 ```
 
@@ -85,11 +85,11 @@ git worktree add ..\2FA-feat-import -b feat/import-export
 git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bundle 2FA
 ```
 
-将来真要推上去，顺序是：`pnpm check:secrets` 全仓扫一遍 → 人工确认 README/DESIGN 里那几段关于"与密码本脱钩"的表述你愿意公开 → `git remote add origin …` → `git push -u origin main`。`.github/workflows/ci.yml` 已经写好，**推上去那天才开始跑**（windows 跑 Rust 35 条、ubuntu 跑前端 133 条 + 泄密扫描），在那之前它是死文件，别以为 CI 在保护你。
+将来真要推上去，顺序是：`pnpm check:secrets` 全仓扫一遍 → 人工确认 README/DESIGN 里那几段关于"与密码本脱钩"的表述你愿意公开 → `git remote add origin …` → `git push -u origin main`。`.github/workflows/ci.yml` 已经写好，**推上去那天才开始跑**（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；条数随版本走，当前是 62 / 272），在那之前它是死文件，别以为 CI 在保护你。
 
 ## 下一步（v1.1 的顺序，别打乱）
 
-1. **导入导出 + 备份通道**（Aegis 加密 JSON、`otpauth-migration://`）。现在"只能一条条录进来、没有出口"是最大的风险面，比任何功能缺失都严重。
+1. **导入导出 + 备份通道 —— 主体已完成**（本分支，未提交）：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；能力与边界见 CHANGELOG [未发布]。剩尾巴：① `tools/smoke.ps1` 补导入导出路径的真窗口断言；② `showSaveFilePicker` 真机 WebView2 可用性未验（Blob + `a[download]` 兜底已就位）；③ `src/core/import.ts` 落地（查重键/planImport 从 `src/app.ts` 移进 core，必须带上「issuer 在场且 name 以 `Issuer:` 开头则剥前缀」规则，否则 GA 导出→回灌会把同一条目误判成新条目）；④ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；⑤ 迁移链接的二维码渲染未做。
 2. 二维码识别（`zxing-wasm`，本地跑，不上传）。
 3. 托盘 + 自启 + 全局热窗。
 4. 恢复码缺口的显式提醒（GitHub 这类站点只有种子没有恢复码 = 单点）。

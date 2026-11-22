@@ -2,13 +2,49 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+v1.1 第 1 项「导入导出 + 备份通道」主体落地（分支 `feat/import-export`，未发版）。分层不变：格式编解码与逐条查重在 `src/core/`（纯 TS，新增 `aegis.ts` / `migration.ts` / `base64.ts`）；Aegis 容器的加解密（scrypt N=2^15/r=8/p=1 + 双层 AES-256-GCM，按 Aegis 官方格式口径）在新 Rust crate `lotp-aegis`，主库保管层 `lotp-store` 零改动；文件读写只在 `src/app.ts` 与 `src/platform.ts`。条目 schema 零改动。
+
+### 新增：导入（备份中心 → 导入…）
+
+两个来源走同一张逐条预览清单：每条单独勾选、疑似重复默认不勾、不认识的条目**逐条点名拒绝并给理由**，确认后才并入。
+
+- **Aegis 备份文件（.json）**：明文直读；加密文件输导出方设的备份口令解锁（该口令属于那份文件，不是本应用主口令）。只收 TOTP（SHA1/SHA256/SHA512、6–8 位）；比 Aegis 官方导入更严 —— HOTP/steam/motp/yandex、MD5（官方会静默改判成 SHA1）、缺 type/name/issuer、totp 缺 period/algo/digits 的条目一律点名拒收，不静默改参数。
+- **Google Authenticator 迁移内容**（`otpauth-migration://`）：多行粘贴或选 .txt，兼容完整链接与裸 `data=` Base64，多行 = 多个批次；容器 `version > 1` 照常解析并告警（向后兼容，不静默读错）。
+- 边界（界面上写明）：图标与群组/分组信息不迁移；Aegis 条目的 uuid 与置顶标记不在本应用条目模型里，经备注通道点名；未设防会话导入的条目只存内存，关闭程序即失。
+
+### 新增：导出（备份中心 → 导出，三条通道）
+
+- **Aegis 加密 JSON**：整库导出成 Aegis 官方格式，口令自设（≥8 位、输两遍），可被 Aegis 直接导入；仅桌面版。
+- **Google 迁移链接**：生成 `otpauth-migration://` 链接与 .txt。链接内容是**未加密的种子本体**——默认遮蔽显示，复制/保存前必须勾选知悉。二维码渲染未做，GA 手机端用不了裸链接。
+- **Aegis 明文 JSON**：唯一的明文出口，「我明确需要明文文件」与「知晓其中是未加密种子」双勾选才放行。
+- **不静默丢参数**：epoch≠0（Aegis 与迁移格式都没有 T0 字段）、位数=7 与 30 秒以外的周期（迁移格式表达不了）会让该条目进「未包含」点名清单，必须显式勾选「我已知悉以下 N 条未包含」才能保存；位数=7 与 60 秒周期对 Aegis 格式可表达、正常写出。
+- 空库导出、浏览器模式的加密导出显式报错，不假装成功。
+
+### 修复
+
+- 复制 `otpauth://` 链接（条目抽屉）不再永久留在剪贴板：清除策略对齐全局剪贴板清除设置（默认 15 秒）。链接内容就是种子本体，此前「复制了就一直留着」是真实风险。
+
+### 验证
+
+- `pnpm test` 272 条通过：新增 `tests/aegis.test.ts` 61（官方公开 fixture、拒收矩阵、加密层篡改矩阵、全链路 roundtrip）、`tests/migration.test.ts` 37（四条公开向量逐字段/逐字节对拍、恶意输入矩阵、编码排除点名）、`tests/parity-io.test.ts` 16（独立第二实现对拍，立场同 `scripts/selftest.mjs`）。
+- `pnpm test:rust` 62 条通过：新增 `lotp-aegis` 契约测试 27 条（salt/wrapped key/nonce/tag 小写 hex、仅 db 带 padding Base64、口令精确 UTF-8 字节进 scrypt 等编码口径由官方 fixture 与 node 第二实现双向钉死）。
+- `scripts/check-no-secret.mjs` 120 文件全绿。
+
+### 已知边界（诚实清单）
+
+- `tools/smoke.ps1` 尚未覆盖导入导出路径；`showSaveFilePicker` 在真机 WebView2 的可用性未验（Blob + `a[download]` 兜底已就位，该兜底指定不了目录、也感知不到「取消」）。
+- 迁移格式不含备注与置顶；Aegis 导出不含图标与群组。
+- `src/core/import.ts`（查重键与并入计划的 core 层）尚未落地，暂由 `src/app.ts` 承接；落地时必须带上「issuer 在场且 name 以 `Issuer:` 开头则剥前缀」规则，否则 GA 导出→回灌会把同一条目误判成新条目。
+
 ## [0.2.0] — 2026-11-22
 
 界面整体改版：经四个设计方向（晨光纸白 / 工程密度 / 暮色玻璃 / 纸上账本）的并行探索与对比选型，采用「晨光纸白」重做了整个表现层。**算法内核（`src/core/`）、平台适配层（`src/platform.ts`）与 Rust 保管层零改动**——上一版的 133 + 35 条测试与全部安全性质原样继承。
 
 ### 变更
 
-- `src/styles.css` 全量重写：暖纸白 #faf9f7 + 白卡软阴影 + 单列卡流（≤720px 居中）；深青 #0f766e 是唯一强调色，只落在选中卡 / 当前格 / 主按钮 / 焦点环；字体用 Windows 系统栈（Segoe UI / Cascadia Mono），零外部资源。
+- `src/styles.css` 全量重写：暖纸白 #faf9f7 + 白卡软阴影 + 内容列最宽 1120px（`--col-w`），≥900px 时条目区双列网格（展开详情的卡跨双列，窄视口回落单列居中）；深青 #0f766e 是唯一强调色，只落在选中卡 / 当前格 / 主按钮 / 焦点环；字体用 Windows 系统栈（Segoe UI / Cascadia Mono），零外部资源。
 - `src/app.ts` 全量重写表现层：条目卡上直接放大码，卡底一条「时间轨」随周期排空（末 5 秒转警示红）；点击条目卡内联展开详情抽屉（grid-rows 0fr→1fr 过渡），参数 chips、下一格码与到格时刻、密钥显隐、otpauth:// 复制都在抽屉里；顶栏 tab 切换「条目 / 备份中心」。
 - **新增备份中心视图**：把「复制 vault.lotp 就是备份」讲清楚（导出/导入的 Aegis JSON、GA 迁移二维码、批量导入以「计划中」标注，对应 v1.1 排期，不假装可用）。
 - 新增「夜色纸」深色主题（同一套版式的暖炭变体），设置里的外观三档全部真实可用。
