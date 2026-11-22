@@ -1,0 +1,1194 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LocalOTP · 纸上账本（方向 D）—— 设计稿</title>
+<!--
+  设计稿（非产品代码）：LocalOTP 方向 D「纸上账本」
+  · 与上一版（黄铜金/石墨深色）拉开的不止材质：布局骨架也换了 —— 「账目页-户页」双向翻页
+    翻页式全宽文档流，替代上一版的侧栏 + 详情主从双栏；户页内部再分双栏文档格
+  · 字体分工（评审后调整）：衬线只承担标题与钤印，正文用系统黑体（Windows 下中文
+    不再落宋体细笔画），等宽专用于码与数字
+  · 所有种子均为 RFC 6238 附录 B 公开演示常量（GEZDGNBVGY3TQOJQ… 一族），界面标注「演示数据」
+  · 出码由页面内 WebCrypto 实时计算，完全本地，无任何网络请求
+  · 可调参数集中在 :root 的 CSS 自定义属性
+-->
+<style>
+/* ================= 令牌（可调参数） ================= */
+:root{
+  color-scheme: light;
+  /* 纸面 */
+  --paper:#f7f3ea;
+  --paper-2:#fdfaf2;
+  --paper-3:#efe7d6;
+  /* 墨色 */
+  --ink:#2a2418;
+  --ink-2:#5d5440;
+  --ink-3:#6f644b;
+  /* 线 */
+  --line:#ddd3bc;
+  --line-strong:#b7aa88;
+  /* 印章红 —— 强调色：只落在 选中 / 当前格 / 主按钮 / 危险动作 */
+  --seal:#982e1f;
+  --seal-deep:#7f2417;
+  --seal-soft:rgba(152,46,31,.07);
+  --seal-line:rgba(152,46,31,.5);
+  --seal-rule:rgba(152,46,31,.55);
+  /* 墨金 —— 提醒/警示，与印章红分工 */
+  --gold:#7c5e1a;
+  --gold-soft:rgba(124,94,26,.08);
+  --gold-line:rgba(124,94,26,.45);
+  --ok:#3f6f3e;
+  /* 字体：衬线只承担标题与钤印；正文用系统黑体（13.5px 小字不再落宋体细笔画）；等宽专用于码与数字 */
+  --font-serif:Georgia,"Times New Roman","Songti SC","STSong","SimSun",serif;
+  --font-body:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --font-mono:"Cascadia Mono",Consolas,"Courier New",monospace;
+  /* 形与动 */
+  --radius:2px;
+  --dur:140ms;
+}
+
+/* ================= 基础 ================= */
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  margin:0;color:var(--ink);
+  font:13.5px/1.6 var(--font-body);
+  background-color:var(--paper);
+  -webkit-font-smoothing:antialiased;overflow:hidden;
+}
+/* 标题与钤印用衬线；正文、控件、长文本都在 --font-body 上 */
+.brand-name,.d-title h2,.bk-title h2,.sheet-head h2,.cover-h,.stamp,.row .issuer{font-family:var(--font-serif)}
+::selection{background:rgba(152,46,31,.16)}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;padding:0}
+input,textarea,select{font:inherit;color:inherit}
+::placeholder{color:var(--ink-3)}
+:focus-visible{outline:2px solid var(--seal);outline-offset:2px;border-radius:var(--radius)}
+svg.ic{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.caps{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--ink-2);font-weight:600}
+.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+
+/* ================= 按钮 / 链接 ================= */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  border:1px solid var(--line-strong);background:var(--paper-2);border-radius:var(--radius);
+  padding:7px 14px;font-size:13px;letter-spacing:.05em;font-weight:600;color:var(--ink);
+}
+.btn:hover{border-color:var(--ink-3);background:var(--paper-3)}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:var(--seal);border-color:var(--seal);color:#fbf6ea}
+.btn.primary:hover{background:var(--seal-deep);border-color:var(--seal-deep)}
+.btn.danger{color:var(--seal)}
+.btn.danger:hover{border-color:var(--seal-line);background:var(--seal-soft)}
+.btn.small{padding:4px 10px;font-size:12px}
+.btn.wide{width:100%;padding:9px}
+.btn[disabled]{opacity:.45;cursor:default}
+.linklike{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:12.5px;font-weight:600;letter-spacing:.06em;color:var(--ink);
+  border-bottom:1px solid var(--line-strong);padding:3px 1px 5px;
+}
+.linklike:hover{color:var(--seal);border-color:var(--seal-line)}
+.iconbtn{width:26px;height:26px;display:grid;place-items:center;border-radius:var(--radius);color:var(--ink-2)}
+.iconbtn:hover{background:var(--paper-3);color:var(--ink)}
+
+/* ================= 应用框架 ================= */
+#app{height:100vh;display:flex;flex-direction:column}
+.view{flex:1;min-height:0;display:flex;flex-direction:column}
+
+/* ================= 牌头 ================= */
+.masthead{
+  display:flex;align-items:center;gap:26px;flex:none;
+  padding:16px 32px 13px;
+  border-bottom:3px double var(--seal-rule);   /* 账本红双线 */
+}
+.brand{display:flex;align-items:center;gap:13px;flex:none}
+.brand-seal{width:40px;height:40px;color:var(--seal);flex:none}
+.brand-name{font-size:23px;font-weight:700;letter-spacing:-.01em;line-height:1;color:var(--ink)}
+.brand-sub{font-size:12px;color:var(--ink-2);letter-spacing:.06em;margin-top:5px}
+.mast-time{display:flex;align-items:center;gap:9px;color:var(--ink-2);font-size:12.5px;min-width:0}
+.mast-time .mono{font-size:13px;color:var(--ink);font-weight:600}
+.mast-time .tb{letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mast-tools{margin-left:auto;display:flex;align-items:center;gap:16px;flex:none}
+.date-cn{font-size:12.5px;color:var(--ink-2);letter-spacing:.14em;white-space:nowrap}
+
+/* ================= 账本：「账目页」与「户页」双向翻页（翻页式，替代上一版侧栏主从双栏） ================= */
+.spread{flex:1;min-height:0;display:flex;flex-direction:column}
+.book-scroll{flex:1;min-height:0;overflow-y:auto}
+
+/* ---------- 账目页（目录）：全宽账目表 ---------- */
+.page-index{max-width:1080px;margin:0 auto;padding:22px 40px 36px}
+.ix-head{display:flex;align-items:baseline;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.ix-title{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.lg-count{color:var(--ink-3);font-weight:400}
+.demo-note{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--seal);letter-spacing:.04em;white-space:nowrap}
+.search{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line-strong);padding:2px 2px 6px;color:var(--ink-2);width:min(320px,100%)}
+.search:focus-within{border-color:var(--seal);color:var(--seal)}
+.search input{flex:1;min-width:0;border:none;background:none;font-size:13.5px;outline:none;color:var(--ink);padding:3px 0}
+.search kbd{font:12px var(--font-mono);color:var(--ink-2);border:1px solid var(--line);border-radius:var(--radius);padding:0 5px;background:var(--paper-2)}
+
+/* 账目表：表头一行 caps，行间只留横细线 */
+.ix-tablehead,.row{
+  display:grid;grid-template-columns:44px minmax(220px,1.5fr) 200px auto 150px;
+  gap:14px;align-items:center;
+}
+.ix-tablehead{padding:8px 14px 9px;border-bottom:1px solid var(--line-strong)}
+.ix-tablehead .c-meta{text-align:right}
+.row{
+  width:100%;text-align:left;padding:13px 14px;
+  border-bottom:1px solid var(--line);color:inherit;
+}
+.row:hover{background:rgba(42,36,24,.035)}
+.row.selected{background:var(--seal-soft)}
+.row .no{
+  width:26px;height:26px;line-height:24px;text-align:center;justify-self:center;
+  font-size:12.5px;color:var(--ink-3);border:1px solid transparent;border-radius:50%;
+}
+.row.selected .no{color:var(--seal);border-color:var(--seal-line)}
+.row .who{min-width:0}
+.row .issuer{display:block;font-size:15px;font-weight:700;letter-spacing:.01em;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .issuer svg{width:11px;height:11px;color:var(--gold);margin-left:5px;vertical-align:-1px}
+.row .account{display:block;font-size:12px;color:var(--ink-2);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .params{font-size:12px;color:var(--ink-2);letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .code{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:15px;font-weight:600;letter-spacing:.05em;white-space:nowrap;justify-self:start}
+.row .code.masked{color:var(--ink-3);font-weight:400}
+.row .meta{display:flex;flex-direction:column;align-items:flex-end;gap:5px;justify-self:end}
+.row .secs{font-family:var(--font-mono);font-size:12px;color:var(--ink-2)}
+.row .bar{width:56px;height:2px;background:var(--line);position:relative}
+.row .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--seal)}
+.row .ptag{font-family:var(--font-mono);font-size:12px;color:var(--ink-2);letter-spacing:.06em}
+.row .short-tag{font-size:12px;color:var(--gold);border:1px solid var(--gold-line);border-radius:var(--radius);padding:0 5px;letter-spacing:.1em}
+.row.urgent .secs{color:var(--seal);font-weight:700}
+.row.urgent .bar{background:rgba(152,46,31,.3)}
+
+.register .empty,.register .noresult{padding:44px 24px;text-align:center;color:var(--ink-2);font-size:12.5px;line-height:1.7}
+.register .empty b{display:block;color:var(--ink);font-size:14px;margin-bottom:6px}
+.register .noresult button{color:var(--seal);margin-top:8px;border-bottom:1px solid var(--seal-line)}
+
+/* ---------- 库务栏：账本底栏，两页共用 ---------- */
+.colophon{flex:none;border-top:1px solid var(--line-strong);background:var(--paper-2);padding:11px 32px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.colo-file{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);min-width:0}
+.colo-file .mono{word-break:break-all;line-height:1.5}
+.facts{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.chip{font-size:12px;border:1px solid var(--line);border-radius:var(--radius);padding:1px 8px;color:var(--ink-2);letter-spacing:.05em;background:var(--paper);white-space:nowrap}
+.chip.gold{color:var(--gold);border-color:var(--gold-line);background:var(--gold-soft)}
+
+/* ---------- 户页：当前户的全宽文档页 ---------- */
+.page-entry{max-width:1080px;margin:0 auto;padding:24px 40px 44px}
+/* 红栏线：像账页左边的竖红线（用 border 画，不用定位伪元素） */
+.d-inner{border-left:1px solid rgba(152,46,31,.28);padding-left:18px}
+.d-back{display:inline-flex;margin-bottom:16px}
+.d-head{display:flex;align-items:flex-start;gap:14px}
+.d-title{min-width:0;flex:1}
+.d-title h2{margin:0;font-size:25px;font-weight:700;letter-spacing:-.01em;line-height:1.18}
+.d-title .account{font-size:12.5px;color:var(--ink-2);margin-top:5px;letter-spacing:.03em}
+.d-tools{display:flex;gap:6px;flex:none;margin-top:2px}
+.tool{width:30px;height:30px;display:grid;place-items:center;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--paper-2);color:var(--ink-2)}
+.tool:hover{color:var(--ink);border-color:var(--ink-3)}
+.tool.on{color:var(--seal);border-color:var(--seal-line);background:var(--seal-soft)}
+
+/* 户页内部：左码右档的双栏文档格（≤1040 退单栏） */
+.d-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,400px);gap:8px 52px}
+.d-grid .d-section{margin-top:26px}
+.d-grid .d-section:first-child{margin-top:0}
+
+.d-section{margin-top:26px}
+.d-section .cap{
+  display:flex;align-items:baseline;justify-content:space-between;gap:10px;
+  font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--ink-2);font-weight:600;
+  padding-bottom:7px;border-bottom:1px solid var(--line);
+}
+.d-section .cap .aside{font-weight:400;letter-spacing:.06em}
+
+/* 主码区：不装盒子，直接落在纸面上 */
+.hero{padding:22px 0 2px}
+.hero .code{
+  display:inline-block;font-family:var(--font-mono);font-variant-numeric:tabular-nums;
+  font-size:52px;font-weight:600;letter-spacing:.04em;line-height:1;
+  cursor:pointer;transition:color var(--dur);
+}
+.hero .code:hover{color:var(--seal)}
+.hero .code.flash{color:var(--seal)}
+.hero .copy-hint{display:block;margin-top:9px;font-size:12px;color:var(--ink-2);letter-spacing:.03em}
+
+/* 刻度尺：N 格时间，过去淡、将来实、当前红 */
+.ruler{margin-top:20px;height:18px;display:flex;align-items:flex-end;justify-content:space-between}
+.ruler .tick{width:2px;height:9px;background:var(--ink-2);flex:none}
+.ruler .tick.hi{height:14px}
+.ruler .tick.past{background:var(--line)}
+.ruler .tick.now{height:17px;background:var(--seal)}
+.ruler.urgent .tick{background:var(--seal)}
+.ruler-cap{display:flex;justify-content:space-between;gap:10px;margin-top:8px;font-size:12px;color:var(--ink-2)}
+.ruler-cap b{font-family:var(--font-mono);color:var(--seal);font-weight:700;font-size:12.5px}
+.ruler-cap .mono{font-size:12px}
+.next-line{display:flex;align-items:center;gap:8px;margin-top:13px;font-size:12px;color:var(--ink-2)}
+.next-line .mono{font-size:13px;font-weight:600;color:var(--ink);letter-spacing:.04em}
+.d-actions{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+
+/* 参数栏：点线引导，不画表格框 */
+.ledger-tbl{padding-top:4px}
+.trow{display:flex;align-items:baseline;gap:10px;padding:8px 0}
+.trow .k{flex:none;font-size:12px;letter-spacing:.14em;color:var(--ink-2)}
+.trow .dots{flex:1;border-bottom:1px dotted var(--line-strong);transform:translateY(-4px);min-width:24px}
+.trow .v{flex:none;font-size:13px;font-weight:600;color:var(--ink)}
+.trow .v.mono{font-size:12.5px;letter-spacing:.05em}
+
+.secret{display:flex;align-items:center;gap:10px;padding:10px 0 4px}
+.secret .mono{font-size:12.5px;letter-spacing:.14em;color:var(--ink);word-break:break-all}
+.field-hint{font-size:12px;color:var(--ink-2);margin-top:4px;line-height:1.6}
+
+.margin-note{
+  display:flex;gap:9px;align-items:flex-start;
+  margin-top:12px;padding:10px 14px;border:1px solid var(--line-strong);border-radius:var(--radius);
+  background:var(--paper-2);font-size:12.5px;color:var(--ink-2);line-height:1.65;
+}
+.margin-note svg{flex:none;margin-top:3px}
+.margin-note.red{border-color:var(--seal-line);background:var(--seal-soft);color:var(--seal)}
+.margin-note.gold{border-color:var(--gold-line);background:var(--gold-soft);color:var(--gold)}
+
+/* 页脚小注 + 演示钤印 */
+.d-foot{
+  margin-top:30px;padding-top:12px;border-top:1px solid var(--line);
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+}
+.d-foot .note{font-size:12px;color:var(--ink-2);letter-spacing:.05em}
+.d-foot .note .mono{font-size:12px}
+.stamp{
+  flex:none;display:grid;grid-template-columns:auto auto;gap:2px 11px;
+  color:var(--seal);border:2.5px solid var(--seal);border-radius:4px;
+  padding:8px 10px;transform:rotate(-5deg);opacity:.82;
+  font-size:14px;font-weight:700;line-height:1.2;letter-spacing:0;user-select:none;
+}
+.stamp span{width:1.2em;text-align:center}
+
+/* ================= 附页：备份中心 ================= */
+.bk-top{
+  flex:none;display:flex;align-items:baseline;gap:20px;flex-wrap:wrap;
+  padding:18px 34px 14px;border-bottom:3px double var(--seal-rule);
+}
+.bk-title{display:flex;align-items:baseline;gap:14px}
+.bk-title h2{margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em}
+.bk-sub{margin:0;font-size:12.5px;color:var(--ink-2);letter-spacing:.03em}
+.bk-body{flex:1;min-height:0;overflow-y:auto;padding:28px 34px 44px}
+.bk-inner{max-width:840px;margin:0 auto}
+.sec-cap{margin:26px 0 4px}
+.sec-cap:first-child{margin-top:0}
+.channel{
+  display:grid;grid-template-columns:44px 1fr auto;gap:16px;align-items:center;
+  padding:16px 2px;border-bottom:1px solid var(--line);
+}
+.channel .icbox{width:38px;height:38px;display:grid;place-items:center;border:1px solid var(--line-strong);border-radius:var(--radius);color:var(--ink-2);background:var(--paper-2)}
+.channel .t{font-size:14.5px;font-weight:700;letter-spacing:.01em}
+.channel .d{font-size:12.5px;color:var(--ink-2);margin-top:3px;line-height:1.6}
+.channel .st{flex:none}
+.plan-chip{font-size:12px;letter-spacing:.14em;color:var(--gold);border:1px solid var(--gold-line);border-radius:var(--radius);padding:2px 10px;background:var(--gold-soft);white-space:nowrap}
+
+/* ================= 封面：锁定 ================= */
+.lockstage{flex:1;min-height:0;overflow-y:auto;display:grid;place-items:center;padding:36px 24px}
+.cover{width:min(470px,100%);border:1px solid var(--line-strong);padding:9px;background:var(--paper-2);box-shadow:0 16px 44px rgba(42,36,24,.12)}
+.cover-in{border:1px solid var(--line-strong);padding:34px 42px 26px;text-align:center}
+.cover-brand{display:flex;flex-direction:column;align-items:center;gap:8px}
+.cover-brand .brand-seal{width:46px;height:46px}
+.cover-brand .brand-name{font-size:20px}
+.cover-tag{font-size:12px;letter-spacing:.3em;color:var(--ink-2)}
+.cover-h{margin:20px 0 0;font-size:24px;font-weight:700;letter-spacing:.06em}
+.cover-sub{margin:8px 0 22px;font-size:12.5px;color:var(--ink-2)}
+.cover form{text-align:left}
+.flabel{display:block;font-size:12px;letter-spacing:.18em;color:var(--ink-2);margin-bottom:6px}
+.uinput{
+  width:100%;border:none;border-bottom:1px solid var(--line-strong);background:transparent;
+  padding:8px 2px;font-size:15px;outline:none;border-radius:0;
+}
+.uinput:focus{border-bottom-color:var(--seal)}
+.field-error{color:var(--seal);font-size:12px;margin-top:7px;line-height:1.6;text-align:left}
+/* 软提醒走墨金，与「红=危险/金=提醒」分工一致 */
+.field-warn{color:var(--gold);font-size:12px;margin-top:7px;line-height:1.6;text-align:left}
+.field-error,.field-warn{white-space:pre-wrap}
+.cover form .btn{margin-top:18px}
+.cover-foot{margin-top:22px;padding-top:14px;border-top:1px solid var(--line);text-align:left;font-size:12px;color:var(--ink-2);line-height:1.7}
+.cover-foot p{margin:0 0 6px}
+.cover-foot .path{color:var(--ink-3);word-break:break-all;font-size:12px}
+
+/* ================= 夹页（表单弹层） ================= */
+.scrim{position:fixed;inset:0;background:rgba(42,36,24,.32);display:flex;align-items:center;justify-content:center;z-index:40;padding:24px}
+.sheet{
+  width:min(100%,640px);max-height:88vh;overflow-y:auto;
+  background:var(--paper-2);border:1px solid var(--line-strong);border-radius:var(--radius);
+  padding:22px 26px 24px;box-shadow:0 20px 52px rgba(42,36,24,.18);
+}
+.sheet-head{display:flex;align-items:flex-start;gap:10px;margin-bottom:14px}
+.sheet-head h2{margin:0;font-size:19px;font-weight:700;letter-spacing:-.01em}
+.sheet-head .sub{margin:4px 0 0;font-size:12px;color:var(--ink-2);line-height:1.6}
+.sheet-head .close{margin-left:auto;width:28px;height:28px;display:grid;place-items:center;border-radius:var(--radius);color:var(--ink-2);border:1px solid transparent}
+.sheet-head .close:hover{color:var(--ink);border-color:var(--line-strong)}
+.seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:var(--radius);overflow:hidden}
+.seg button{display:inline-flex;align-items:center;gap:7px;padding:6px 14px;font-size:12.5px;font-weight:600;letter-spacing:.05em;color:var(--ink-2);background:var(--paper-2);border-right:1px solid var(--line)}
+.seg button:last-child{border-right:none}
+.seg button.on{background:var(--ink);color:var(--paper-2)}
+.seg .plan-chip{letter-spacing:.1em}
+.field-block{margin-top:14px}
+.tinput{
+  width:100%;border:1px solid var(--line-strong);background:var(--paper);border-radius:var(--radius);
+  padding:9px 11px;font-size:13.5px;outline:none;
+}
+.tinput:focus{border-color:var(--seal)}
+textarea.tinput{font-family:var(--font-mono);font-size:12.5px;min-height:76px;resize:vertical;line-height:1.6}
+.tinput.invalid{border-color:var(--seal)}
+.pv{border:1px dashed var(--line-strong);border-radius:var(--radius);padding:14px;text-align:center;margin-top:12px}
+.pv .code{font-family:var(--font-mono);font-size:28px;font-weight:600;letter-spacing:.06em;color:var(--ink)}
+.pv .cap{margin-top:6px;font-size:12px;color:var(--ink-2)}
+.qr-drop{border:1.5px dashed var(--line-strong);border-radius:var(--radius);padding:34px 20px;text-align:center;color:var(--ink-2);font-size:12.5px;line-height:1.7}
+.qr-drop svg{width:26px;height:26px;stroke-width:1.2}
+.sheet .actions{display:flex;gap:10px;margin-top:20px}
+.sheet .actions .btn{flex:1;padding:9px}
+details.adv{margin-top:14px}
+details.adv summary{cursor:pointer;font-size:12.5px;color:var(--ink-2);letter-spacing:.05em}
+
+/* ================= 墨条通知 ================= */
+.toast{
+  position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:60;
+  display:flex;align-items:center;gap:9px;max-width:min(86vw,560px);
+  background:var(--ink);color:#f5efe3;border-radius:var(--radius);
+  padding:9px 17px;font-size:12.5px;letter-spacing:.03em;text-align:center;
+  box-shadow:0 10px 28px rgba(42,36,24,.3);
+}
+.toast svg{color:#8fae8d}
+.toast.warn svg{color:#d9b95c}
+
+/* ================= 滚动条 / 动效纪律 ================= */
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--line-strong);border:3px solid var(--paper);border-radius:5px}
+::-webkit-scrollbar-track{background:transparent}
+@media (prefers-reduced-motion: reduce){
+  *{transition:none!important;animation:none!important}
+}
+
+/* ================= 窄宽适配（900 宽仍可用） ================= */
+@media (max-width:1180px){
+  .date-cn{display:none}
+}
+@media (max-width:1040px){
+  .mast-time .tb{display:none}
+  .hero .code{font-size:44px}
+  .page-index{padding:20px 26px 30px}
+  .page-entry{padding:20px 26px 36px}
+  .d-grid{grid-template-columns:1fr;gap:0}
+  .d-col-side{margin-top:26px}
+}
+@media (max-width:940px){
+  .masthead{gap:16px;padding:14px 24px 11px}
+  .ix-tablehead,.row{grid-template-columns:34px minmax(180px,1.5fr) auto 120px;gap:10px}
+  .ix-tablehead .c-params,.row .c-params{display:none}
+  .row .bar{width:44px}
+  .stamp{display:none}
+}
+@media (max-width:760px){
+  .masthead{flex-wrap:wrap;row-gap:10px}
+  .mast-time{display:none}
+  .page-index{padding:16px 16px 26px}
+  .page-entry{padding:16px 16px 28px}
+  .ix-tablehead,.row{grid-template-columns:30px 1fr auto 56px;gap:8px}
+  .row{padding:11px 12px}
+  .row .bar{display:none}        /* 窄屏余格只留秒数，宽度让给户名 */
+  .row .meta{gap:2px}
+  .row .code{font-size:14px}
+  .d-inner{border-left:none;padding-left:0}
+  .hero .code{font-size:38px}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- 图标：一律内联 SVG，1.6px 描边，currentColor -->
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="1.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="m12 3 2.5 5.6 6.1.6-4.6 4.1 1.3 6-5.3-3.1L6.7 19.3l1.3-6L3.4 9.2l6.1-.6z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="1.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M2.5 12S6 5.8 12 5.8c1.7 0 3.2.5 4.5 1.2M21.5 12S18 18.2 12 18.2c-1.7 0-3.2-.5-4.5-1.2"/><path d="m4 20 16-16"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v4h-4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5L19.5 7"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5 21.5 20h-19Z"/><path d="M12 10v4.2M12 17.2v.1"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6Z"/><path d="M14 3v4h4"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 4v11M12 4 8 8M12 4l4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 15V4M12 15l-4-4M12 15l4-4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><path d="M13.5 13.5h2.5v2.5h-2.5zM20 13.5v2.5M17.5 20H20M13.5 18v2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.8a1.3 1.3 0 0 1 1.3-1.3h2.4a1.3 1.3 0 0 1 1.3 1.3v1.7M6.5 6.5 7.4 20a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4l.9-13.5"/><path d="M10 10.5v6.5M14 10.5v6.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="14.5" r="4.5"/><path d="m11.5 11 8.5-8.5M17 5l2.5 2.5M14 8l2.5 2.5"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4.5L20 8.5a2.1 2.1 0 0 0-3-3L5.5 17Z"/><path d="M14.5 6.5 17.5 9.5"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <!-- 铭章：方印「保」，品牌标记 -->
+    <symbol id="i-seal-brand" viewBox="0 0 44 44">
+      <rect x="2" y="2" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <rect x="7" y="7" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1" opacity=".35"/>
+      <text x="22" y="30" text-anchor="middle" font-size="21" fill="currentColor" stroke="none" style="font-family:var(--font-serif);font-weight:700">保</text>
+    </symbol>
+  </defs>
+</svg>
+
+<noscript><div style="position:fixed;inset:0;display:grid;place-items:center;background:var(--paper);color:var(--ink);font-size:14px">此设计稿需要启用 JavaScript 才能实时出码。</div></noscript>
+
+<div id="app">
+
+  <!-- ============ 视图一：主账本（左账目 · 右当前户） ============ -->
+  <section class="view" id="view-main">
+    <header class="masthead">
+      <div class="brand">
+        <svg class="brand-seal" aria-hidden="true"><use href="#i-seal-brand"/></svg>
+        <div>
+          <div class="brand-name">LocalOTP</div>
+          <div class="brand-sub">本地保管库 · 数据不出这台电脑</div>
+        </div>
+      </div>
+      <div class="mast-time">
+        <svg class="ic"><use href="#i-clock"/></svg>
+        <span class="mono" id="mast-clock">--:--:--</span>
+        <span class="tb">时基正常 · 偏差 +0.3 秒 · 12 分钟前校准</span>
+        <button class="iconbtn" id="btn-recal" title="重新对表" aria-label="重新对表"><svg class="ic" style="width:13px;height:13px"><use href="#i-refresh"/></svg></button>
+      </div>
+      <div class="mast-tools">
+        <span class="date-cn" id="date-cn"></span>
+        <button class="linklike" id="open-backup"><svg class="ic" style="width:14px;height:14px"><use href="#i-file"/></svg>备份中心</button>
+        <button class="btn" id="btn-lock"><svg class="ic"><use href="#i-lock"/></svg>上锁</button>
+        <button class="btn primary" id="btn-add"><svg class="ic"><use href="#i-plus"/></svg>新记一笔</button>
+      </div>
+    </header>
+
+    <div class="spread">
+      <div class="book-scroll" id="book-scroll">
+        <!-- 账目页（目录） -->
+        <section class="page-index" id="page-index">
+          <div class="ix-head">
+            <span class="ix-title">
+              <span class="caps">账 目<span class="lg-count" id="lg-count">· 7 笔</span></span>
+              <span class="demo-note"><svg class="ic" style="width:13px;height:13px"><use href="#i-alert"/></svg>演示数据 · RFC 6238 附录 B 公开种子</span>
+            </span>
+            <label class="search">
+              <svg class="ic" style="width:15px;height:15px"><use href="#i-search"/></svg>
+              <input id="search" type="search" placeholder="查户名或账号" aria-label="搜索条目">
+              <kbd>/</kbd>
+            </label>
+          </div>
+          <div class="ix-tablehead">
+            <span class="caps">编 号</span><span class="caps">户 名</span><span class="caps c-params">参 数</span><span class="caps">当前验证码</span><span class="caps c-meta">余 格</span>
+          </div>
+          <div class="register" id="list" aria-label="条目账目"></div>
+        </section>
+
+        <!-- 户页（JS 渲染） -->
+        <section class="page-entry" id="page-entry" hidden>
+          <main id="detail"></main>
+        </section>
+      </div>
+
+      <footer class="colophon">
+        <div class="colo-file">
+          <svg class="ic"><use href="#i-file"/></svg>
+          <span class="mono">%APPDATA%\dev.localotp.desktop\vault.lotp</span>
+        </div>
+        <div class="facts">
+          <span class="chip">AES-256-GCM</span>
+          <span class="chip">scrypt N=2¹⁷</span>
+          <span class="chip" id="chip-count">7 笔</span>
+          <span class="chip gold">3 天未备份</span>
+        </div>
+      </footer>
+    </div>
+  </section>
+
+  <!-- ============ 附页：备份中心 ============ -->
+  <section class="view" id="view-backup" hidden>
+    <div class="bk-top">
+      <button class="linklike" id="bk-back"><svg class="ic" style="width:14px;height:14px"><use href="#i-back"/></svg>返回账本</button>
+      <div class="bk-title">
+        <h2>备份中心</h2>
+        <span class="caps">附 页 · Appendix</span>
+      </div>
+      <p class="bk-sub">库文件本身就是加密的备份单位 —— 复制它就是备份。这里是所有进出库的通道。</p>
+    </div>
+    <div class="bk-body">
+      <div class="bk-inner">
+        <div class="caps sec-cap">导 出 通 道</div>
+        <div class="channel">
+          <span class="icbox"><svg class="ic"><use href="#i-file"/></svg></span>
+          <div>
+            <div class="t">库文件快照（.lotp）</div>
+            <div class="d">把 vault.lotp 复制到自选位置：U 盘、另一块盘。它整份是 AES-256-GCM 密文，口令不换就不用重新加密；上一代快照自动保留一份（vault.lotp.bak）。</div>
+          </div>
+          <button class="btn small" id="bk-export"><svg class="ic" style="width:14px;height:14px"><use href="#i-export"/></svg>立即导出</button>
+        </div>
+        <div class="channel">
+          <span class="icbox"><svg class="ic"><use href="#i-export"/></svg></span>
+          <div>
+            <div class="t">Aegis 加密 JSON</div>
+            <div class="d">导出成手机验证器 Aegis 能认的加密格式，给换设备、给家人留一份应急；导出口令单独设置，与主口令无关。</div>
+          </div>
+          <span class="plan-chip">计划中</span>
+        </div>
+        <div class="channel">
+          <span class="icbox"><svg class="ic"><use href="#i-qr"/></svg></span>
+          <div>
+            <div class="t">Google 迁移二维码</div>
+            <div class="d">生成 otpauth-migration:// 二维码，手机验证器扫一下就完成迁移；渲染全部在本机完成，图片不出这台电脑。</div>
+          </div>
+          <span class="plan-chip">计划中</span>
+        </div>
+
+        <div class="caps sec-cap">导 入 通 道</div>
+        <div class="channel">
+          <span class="icbox"><svg class="ic"><use href="#i-import"/></svg></span>
+          <div>
+            <div class="t">从备份 / 其它验证器导入</div>
+            <div class="d">支持本程序的 .lotp 快照、Aegis JSON、迁移二维码、批量 otpauth:// 文本。导入前逐条预览，由你勾选哪几笔入账。</div>
+          </div>
+          <span class="plan-chip">计划中</span>
+        </div>
+
+        <div class="margin-note gold" style="margin-top:22px">
+          <svg class="ic" style="width:14px;height:14px"><use href="#i-alert"/></svg>
+          <span>备份提醒：距上次备份已 3 天。备份里只有密文 —— 丢了备份文件不会泄密；但忘了主口令，谁也解不开，包括我们自己。</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 封面：锁定 ============ -->
+  <section class="view" id="view-locked" hidden>
+    <div class="lockstage">
+      <div class="cover">
+        <div class="cover-in">
+          <div class="cover-brand">
+            <svg class="brand-seal" aria-hidden="true"><use href="#i-seal-brand"/></svg>
+            <div class="brand-name">LocalOTP</div>
+            <div class="cover-tag">本 地 保 管 库</div>
+          </div>
+          <h2 class="cover-h">账本已合上</h2>
+          <p class="cover-sub">输入主口令，重新翻开这本账。</p>
+          <form id="unlock-form" novalidate>
+            <label class="flabel" for="lk-pw">主 口 令</label>
+            <input class="uinput" id="lk-pw" type="password" autocomplete="current-password" placeholder="主口令">
+            <div class="field-error" id="lk-err" hidden role="alert"></div>
+            <button class="btn primary wide" type="submit" id="lk-btn">解锁</button>
+          </form>
+          <div class="cover-foot">
+            <p>口令只用于在本机派生密钥（<span class="mono">scrypt N=2¹⁷ · AES-256-GCM</span>），不写进任何文件。</p>
+            <p>没有「忘记密码」：口令忘了就是没了 —— 程序这边没有后门，也不替任何人猜。</p>
+            <p>连续输错会先被限速再验证 —— 不是惩罚，是让「有人在你背后连按回车」变难受。</p>
+            <p>演示路径：口令里含「wrong」会走到错误态。</p>
+            <p class="mono path">%APPDATA%\dev.localotp.desktop\vault.lotp</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div id="sheet-host"></div>
+<div id="toast-host" role="status" aria-live="polite"></div>
+<script>
+/* =====================================================================
+   设计稿原型逻辑 —— 真·TOTP（WebCrypto），种子全部为 RFC 6238 附录 B 公开常量
+   注意：这是设计稿，不是产品实现。没有加密保管库、没有落盘。
+===================================================================== */
+(function () {
+  "use strict";
+
+  /* ---------- Base32 / TOTP（页面内真实计算，供演示） ---------- */
+  const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  function b32decode(s) {
+    s = s.replace(/[\s\-_]/g, "").replace(/=+$/, "").toUpperCase();
+    let val = 0, bits = 0; const out = [];
+    for (const ch of s) {
+      const idx = B32.indexOf(ch);
+      if (idx < 0) return null;
+      val = (val << 5) | idx; bits += 5;
+      if (bits >= 8) { out.push((val >>> (bits - 8)) & 0xff); bits -= 8; }
+    }
+    return new Uint8Array(out);
+  }
+  function b32encode(bytes) {
+    let val = 0, bits = 0, out = "";
+    for (const b of bytes) {
+      val = (val << 8) | b; bits += 8;
+      while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; }
+    }
+    if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+    return out;
+  }
+  const HASH = { SHA1: "SHA-1", SHA256: "SHA-256", SHA512: "SHA-512" };
+  async function totpAt(keyBytes, step, algo, digits) {
+    const counter = new ArrayBuffer(8);
+    const dv = new DataView(counter);
+    dv.setUint32(0, Number((step >> 32n) & 0xffffffffn), false);
+    dv.setUint32(4, Number(step & 0xffffffffn), false);
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: HASH[algo] }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, counter));
+    const off = sig[sig.length - 1] & 0xf;
+    const bin = (((sig[off] & 0x7f) << 24) | (sig[off + 1] << 16) | (sig[off + 2] << 8) | sig[off + 3]) >>> 0;
+    return String(bin % 10 ** digits).padStart(digits, "0");
+  }
+  const stepOf = (ms, period) => BigInt(Math.floor(Math.floor(ms / 1000) / period));
+  const remainOf = (ms, period) => period - (Math.floor(ms / 1000) % period);
+  const group = (c) => (c.length === 6 ? c.slice(0, 3) + " " + c.slice(3) : c.length === 8 ? c.slice(0, 4) + " " + c.slice(4) : c);
+
+  /* ---------- 演示数据（RFC 6238 附录 B 公开常量，非真实凭据） ---------- */
+  const RFC_SEED_B32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";   // RFC 6238 App B 表 1
+  const RFC20 = b32decode(RFC_SEED_B32);                      // = ASCII "1234567890" ×2
+  function rfcSeed(n) { const o = new Uint8Array(n); for (let i = 0; i < n; i++) o[i] = RFC20[i % 20]; return o; }
+  const now = Date.now();
+  const ENTRIES = [
+    { id: "e1", issuer: "GitHub", account: "demo@example.com", bytes: rfcSeed(20), algo: "SHA1", digits: 6, period: 30, pinned: true, note: "演示条目：RFC 6238 附录 B 表 1 的公开种子。恢复码打印一份放在抽屉里。", createdAt: now - 86400e3 * 30, lastUsed: now - 3600e3 * 2 },
+    { id: "e2", issuer: "GitLab", account: "demo@example.com", bytes: rfcSeed(32), algo: "SHA256", digits: 6, period: 30, pinned: false, note: "", createdAt: now - 86400e3 * 22, lastUsed: now - 3600e3 * 26 },
+    { id: "e3", issuer: "服务器面板", account: "root@ops-demo", bytes: rfcSeed(64), algo: "SHA512", digits: 8, period: 60, pinned: false, note: "60 秒一格、8 位 —— 少数站点的自定义参数。", createdAt: now - 86400e3 * 19, lastUsed: now - 86400e3 * 2 },
+    { id: "e4", issuer: "云存储", account: "demo@example.com", bytes: rfcSeed(10), algo: "SHA1", digits: 6, period: 30, pinned: false, note: "这枚种子只有 80 位（站点发的就是短的）—— 低于 RFC 4231 推荐的 160 位，能用，但知道它偏短。", createdAt: now - 86400e3 * 12, lastUsed: now - 86400e3 * 5 },
+    { id: "e5", issuer: "银行", account: "demo@example.com", bytes: rfcSeed(20), algo: "SHA1", digits: 6, period: 30, pinned: false, note: "恢复码在保险柜第二层。换手机号前先解绑。", createdAt: now - 86400e3 * 9, lastUsed: now - 86400e3 * 8 },
+    { id: "e6", issuer: "域名面板", account: "adam@example.com", bytes: rfcSeed(20), algo: "SHA1", digits: 6, period: 30, pinned: false, note: "", createdAt: now - 86400e3 * 6, lastUsed: null },
+    { id: "e7", issuer: "邮箱", account: "demo@example.com", bytes: rfcSeed(20), algo: "SHA1", digits: 6, period: 30, pinned: false, note: "邮箱是所有账号的出口，它的 2FA 和恢复码要单独对待。", createdAt: now - 86400e3 * 3, lastUsed: null },
+  ];
+
+  /* ---------- 状态 ---------- */
+  const state = {
+    view: "main",
+    page: "index",           // 账本翻页：index（账目） | entry（当前户）
+    entries: ENTRIES,
+    selectedId: "e1",
+    query: "",
+    codes: new Map(),        // id -> {code, next, step, remain}
+  };
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const fmtTime = (ms) => new Date(ms).toTimeString().slice(0, 8);
+  const CN_NUM = ["壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾"];
+  const cnNum = (i) => (i < 10 ? CN_NUM[i] : String(i + 1));
+  function fmtRel(ms) {
+    if (ms == null) return "从未使用";
+    const d = Date.now() - ms;
+    if (d < 60e3) return "刚刚";
+    if (d < 3600e3) return Math.floor(d / 60e3) + " 分钟前";
+    if (d < 86400e3) return Math.floor(d / 3600e3) + " 小时前";
+    return Math.floor(d / 86400e3) + " 天前";
+  }
+  function cnDate(d) {
+    const D = "〇一二三四五六七八九";
+    const y = [...String(d.getFullYear())].map((c) => D[+c]).join("") + "年";
+    const m = d.getMonth() + 1, day = d.getDate();
+    const mm = m <= 10 ? (m === 10 ? "十" : D[m]) + "月" : "十" + D[m - 10] + "月";
+    const dd = day <= 10 ? (day === 10 ? "十" : D[day]) + "日"
+      : day < 20 ? "十" + D[day - 10] + "日"
+      : day === 20 ? "二十日"
+      : day < 30 ? "二十" + D[day - 20] + "日"
+      : day === 30 ? "三十日" : "三十一日";
+    return y + mm + dd;
+  }
+
+  /* ---------- 视图切换 ---------- */
+  function showView(v) {
+    state.view = v;
+    $("view-main").hidden = v !== "main";
+    $("view-backup").hidden = v !== "backup";
+    $("view-locked").hidden = v !== "locked";
+    if (v === "main") showPage(state.page);
+    if (v === "locked") { $("lk-pw").value = ""; $("lk-err").hidden = true; setTimeout(() => $("lk-pw").focus(), 30); }
+  }
+  /* 账本翻页：「账目页」与「户页」双向翻页 */
+  function showPage(p) {
+    state.page = p;
+    $("page-index").hidden = p !== "index";
+    $("page-entry").hidden = p !== "entry";
+    $("book-scroll").scrollTop = 0;
+    if (p === "index") renderList(); else renderDetail();
+  }
+
+  /* ---------- 账目（列表） ---------- */
+  function visibleEntries() {
+    const q = state.query.trim().toLowerCase();
+    const list = q ? state.entries.filter((e) => (e.issuer + " " + e.account + " " + (e.note || "")).toLowerCase().includes(q)) : state.entries.slice();
+    return list.sort((a, b) => (b.pinned - a.pinned) || ((b.lastUsed || 0) - (a.lastUsed || 0)) || a.issuer.localeCompare(b.issuer));
+  }
+  function renderList() {
+    const host = $("list");
+    const list = visibleEntries();
+    $("lg-count").textContent = "· " + state.entries.length + " 笔";
+    $("chip-count").textContent = state.entries.length + " 笔";
+    host.innerHTML = "";
+    if (state.entries.length === 0) {
+      host.innerHTML = '<div class="empty"><b>这本账是空的</b>出厂空库。点「新记一笔」录下第一枚：粘贴密钥或 otpauth:// 链接。</div>';
+      return;
+    }
+    if (list.length === 0) {
+      host.innerHTML = '<div class="noresult">没有匹配「' + esc(state.query) + '」的条目<br><button data-action="clear-q">清除检索</button></div>';
+      return;
+    }
+    list.forEach((e, i) => {
+      const c = state.codes.get(e.id);
+      const row = document.createElement("button");
+      row.className = "row" + (e.id === state.selectedId ? " selected" : "") + (c && c.remain <= 5 ? " urgent" : "");
+      row.dataset.action = "select";
+      row.dataset.id = e.id;
+      row.setAttribute("role", "listitem");
+      let meta = '<span class="secs">' + (c ? c.remain + "s" : "–") + '</span><span class="bar"><i style="width:' + (c ? (c.remain / e.period * 100).toFixed(1) : 100) + '%"></i></span>';
+      if (e.period !== 30) meta += '<span class="ptag">' + e.period + 's</span>';
+      else if (e.bytes.length < 20) meta += '<span class="short-tag">短</span>';
+      row.innerHTML =
+        '<span class="no">' + cnNum(i) + '</span>' +
+        '<span class="who"><span class="issuer">' + esc(e.issuer) + (e.pinned ? '<svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg>' : '') + '</span>' +
+        '<span class="account">' + esc(e.account) + '</span></span>' +
+        '<span class="params c-params">' + e.algo.replace(/^SHA/, "SHA-") + ' · ' + e.digits + ' 位 · ' + e.period + ' 秒</span>' +
+        '<span class="code' + (c ? '' : ' masked') + '">' + (c ? group(c.code) : "······") + '</span>' +
+        '<span class="meta c-meta">' + meta + '</span>';
+      host.appendChild(row);
+    });
+  }
+  /* 出码循环里只改会变的字，不整列重建（保住滚动位置与悬停态） */
+  function updateListTick(ms) {
+    const host = $("list");
+    if (state.view !== "main") return;
+    for (const e of state.entries) {
+      const row = host.querySelector('.row[data-id="' + e.id + '"]');
+      if (!row) continue;
+      const c = state.codes.get(e.id);
+      const codeEl = row.querySelector(".code");
+      const secsEl = row.querySelector(".secs");
+      const barEl = row.querySelector(".bar i");
+      if (c && codeEl) {
+        const t = group(c.code);
+        if (codeEl.textContent !== t) { codeEl.textContent = t; codeEl.classList.remove("masked"); }
+        if (secsEl) secsEl.textContent = c.remain + "s";
+        if (barEl) barEl.style.width = (c.remain / e.period * 100).toFixed(1) + "%";
+        row.classList.toggle("urgent", c.remain <= 5);
+      }
+    }
+    void ms;
+  }
+
+  /* ---------- 当前户（详情） ---------- */
+  function rulerHtml(e, c) {
+    const remain = c ? c.remain : e.period;
+    const n = e.period;
+    let out = "";
+    for (let i = 0; i < n; i++) {
+      const pos = n - i;   // 从左往右 = 时间流逝
+      const cls = (pos > remain ? "past" : pos === remain ? "now" : "") + (i % 10 === 9 ? " hi" : "");
+      out += '<span class="tick ' + cls.trim() + '"></span>';
+    }
+    return out;
+  }
+  function renderDetail() {
+    const host = $("detail");
+    const e = state.entries.find((x) => x.id === state.selectedId);
+    if (!e) {
+      host.innerHTML =
+        '<div class="d-inner" style="height:100%;display:grid;place-items:center;text-align:center">' +
+        '<div style="max-width:340px">' +
+        '<div style="font-size:19px;font-weight:700;margin-bottom:8px">这笔条目不在账上</div>' +
+        '<div style="font-size:12.5px;color:var(--ink-2);line-height:1.7">它可能已被删除。<button class="linklike" data-action="back-list">返回账目</button></div>' +
+        '</div></div>';
+      return;
+    }
+    const c = state.codes.get(e.id);
+    const list = visibleEntries();
+    const idx = list.findIndex((x) => x.id === e.id);
+    const capAside = e.algo.replace(/^SHA/, "SHA-") + " · " + e.digits + " 位 · " + e.period + " 秒一格";
+    host.innerHTML =
+      '<div class="d-inner">' +
+        '<button class="linklike d-back" data-action="back-list"><svg class="ic" style="width:14px;height:14px"><use href="#i-back"/></svg>返回账目</button>' +
+        '<div class="d-head">' +
+          '<div class="d-title"><h2>' + esc(e.issuer) + '</h2><div class="account">' + esc(e.account || "（未填账号）") + '</div></div>' +
+          '<div class="d-tools">' +
+            '<button class="tool' + (e.pinned ? " on" : "") + '" data-action="pin" data-id="' + e.id + '" title="置顶" aria-label="置顶"><svg class="ic"><use href="#i-pin"/></svg></button>' +
+            '<button class="tool" data-action="edit" data-id="' + e.id + '" title="编辑" aria-label="编辑"><svg class="ic"><use href="#i-edit"/></svg></button>' +
+            '<button class="tool" data-action="del" data-id="' + e.id + '" title="删除" aria-label="删除"><svg class="ic"><use href="#i-trash"/></svg></button>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="d-grid">' +
+          '<div class="d-col-hero">' +
+            '<div class="d-section">' +
+              '<div class="cap"><span>当 前 验 证 码</span><span class="aside">' + capAside + '</span></div>' +
+              '<div class="hero">' +
+                '<span class="code" id="hero-code" data-action="copy" data-id="' + e.id + '" title="点击复制">' + (c ? group(c.code) : "······") + '</span>' +
+                '<span class="copy-hint">点击大码或下方按钮复制 · 15 秒后自动清除剪贴板</span>' +
+                '<div class="ruler" id="ruler">' + rulerHtml(e, c) + '</div>' +
+                '<div class="ruler-cap"><span>本格剩余 <b id="hero-remain">' + (c ? c.remain : "–") + '</b> 秒</span>' +
+                '<span class="mono" id="hero-next-at">下一格 ' + (c ? fmtTime(Date.now() + c.remain * 1000) : "--:--:--") + '</span></div>' +
+                '<div class="next-line"><svg class="ic" style="width:13px;height:13px"><use href="#i-refresh"/></svg>下一格 <span class="mono" id="next-code">' + (c ? group(c.next) : "······") + '</span> · 提前知道下一格，过界那几秒不用盯着屏幕抢时间</div>' +
+                '<div class="d-actions">' +
+                  '<button class="btn primary" data-action="copy" data-id="' + e.id + '"><svg class="ic"><use href="#i-copy"/></svg>复制验证码</button>' +
+                  '<button class="btn" data-action="copy-uri" data-id="' + e.id + '"><svg class="ic"><use href="#i-export"/></svg>复制 otpauth:// 链接</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="d-col-side">' +
+            '<div class="d-section">' +
+              '<div class="cap"><span>本 户 档 案</span></div>' +
+              '<div class="ledger-tbl">' +
+                '<div class="trow"><span class="k">算 法</span><span class="dots"></span><span class="v mono">' + e.algo.replace(/^SHA/, "SHA-") + '</span></div>' +
+                '<div class="trow"><span class="k">位 数</span><span class="dots"></span><span class="v mono">' + e.digits + '</span></div>' +
+                '<div class="trow"><span class="k">周 期</span><span class="dots"></span><span class="v mono">' + e.period + ' 秒</span></div>' +
+                '<div class="trow"><span class="k">密钥强度</span><span class="dots"></span><span class="v mono">' + (e.bytes.length * 8) + ' 位' + (e.bytes.length < 20 ? '（短）' : '') + '</span></div>' +
+                '<div class="trow"><span class="k">录入于</span><span class="dots"></span><span class="v">' + cnDate(new Date(e.createdAt)) + '</span></div>' +
+                '<div class="trow"><span class="k">最近使用</span><span class="dots"></span><span class="v">' + fmtRel(e.lastUsed) + '</span></div>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="d-section">' +
+              '<div class="cap"><span>密 钥 · BASE32</span></div>' +
+              '<div class="secret"><span class="mono" id="secret-slot">•••• •••• •••• •••• ••••</span>' +
+              '<button class="btn small" data-action="reveal"><svg class="ic" style="width:13px;height:13px"><use href="#i-eye"/></svg>显示</button></div>' +
+              '<div class="field-hint">默认遮住。这是这户凭据的本体，复制时注意四周有没有人。</div>' +
+            '</div>' +
+
+            '<div class="d-section">' +
+              '<div class="cap"><span>批 注</span></div>' +
+              '<div style="padding-top:10px;font-size:12.5px;color:var(--ink-2);line-height:1.7">' + (e.note ? esc(e.note) : '<span style="color:var(--ink-3)">（无批注）</span>') + '</div>' +
+            '</div>' +
+
+            (e.bytes.length < 20
+              ? '<div class="margin-note gold"><svg class="ic" style="width:14px;height:14px"><use href="#i-alert"/></svg><span>这枚密钥解码后只有 ' + (e.bytes.length * 8) + ' 位，低于 RFC 4231 建议的 160 位。多数是站点自身限制，照用即可；但如果是手抄进来的，先核对一遍是否抄漏。</span></div>'
+              : '') +
+          '</div>' +
+        '</div>' +
+
+        '<div class="d-foot">' +
+          '<span class="note">账目第 <span class="mono">' + (idx + 1) + '</span> 笔 · 共 <span class="mono">' + list.length + '</span> 笔 · 备份于 3 天前</span>' +
+          '<div class="stamp" aria-hidden="true"><span>数</span><span>演</span><span>据</span><span>示</span></div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  /* ---------- 出码循环 ---------- */
+  async function tick() {
+    const ms = Date.now();
+    const clock = $("mast-clock");
+    if (clock) clock.textContent = fmtTime(ms);
+    let changed = false;
+    for (const e of state.entries) {
+      const step = stepOf(ms, e.period);
+      const cached = state.codes.get(e.id);
+      if (!cached || cached.step !== step) {
+        const code = await totpAt(e.bytes, step, e.algo, e.digits);
+        const next = await totpAt(e.bytes, step + 1n, e.algo, e.digits);
+        state.codes.set(e.id, { code, next, step, remain: remainOf(ms, e.period) });
+        changed = true;
+      } else {
+        cached.remain = remainOf(ms, e.period);
+      }
+    }
+    if (changed && state.view === "main" && state.page === "index") renderList();   // 换格才整列重画（换码要落纸）
+    if (state.view !== "main") return;
+    updateListTick(ms);
+    if (state.page !== "entry") return;
+    const e = state.entries.find((x) => x.id === state.selectedId);
+    if (!e) return;
+    const c = state.codes.get(e.id);
+    const hero = $("hero-code");
+    if (hero && c) {
+      const txt = group(c.code);
+      if (hero.textContent !== txt) {
+        hero.textContent = txt; hero.classList.add("flash");
+        setTimeout(() => hero.classList.remove("flash"), 600);
+      }
+      const rem = $("hero-remain"); if (rem) rem.textContent = c.remain;
+      const ruler = $("ruler");
+      if (ruler) {
+        ruler.className = "ruler" + (c.remain <= 5 ? " urgent" : "");
+        ruler.innerHTML = rulerHtml(e, c);
+      }
+      const na = $("hero-next-at"); if (na) na.textContent = "下一格 " + fmtTime(ms + c.remain * 1000);
+      const nc = $("next-code"); if (nc) nc.textContent = group(c.next);
+    }
+  }
+
+  /* ---------- 复制 ---------- */
+  async function copyText(t) {
+    try { await navigator.clipboard.writeText(t); return true; }
+    catch {
+      const ta = document.createElement("textarea");
+      ta.value = t; ta.style.cssText = "position:fixed;opacity:0;left:-9999px";
+      document.body.appendChild(ta); ta.select();
+      let ok = false; try { ok = document.execCommand("copy"); } catch {}
+      ta.remove(); return ok;
+    }
+  }
+  let clipTimer = null;
+  async function copyEntry(id) {
+    const e = state.entries.find((x) => x.id === id);
+    const c = state.codes.get(id);
+    if (!e || !c) return;
+    const ok = await copyText(c.code);
+    e.lastUsed = Date.now();
+    if (ok) {
+      clearTimeout(clipTimer);
+      clipTimer = setTimeout(() => { copyText(""); }, 15000);   // 兑现文案承诺：15 秒后清空剪贴板
+      toast("已复制 " + group(c.code) + " · 15 秒后自动清除剪贴板");
+    } else {
+      toast("复制失败：剪贴板不可用", true);
+    }
+    if (state.view === "main") {
+      if (state.page === "index") renderList();
+      if (state.page === "entry" && id === state.selectedId) renderDetail();
+    }
+  }
+  async function copyUri(id) {
+    const e = state.entries.find((x) => x.id === id);
+    if (!e) return;
+    const label = encodeURIComponent(e.issuer + ":" + e.account);
+    const p = new URLSearchParams({ secret: b32encode(e.bytes) });
+    if (e.algo !== "SHA1") p.set("algorithm", e.algo);
+    if (e.digits !== 6) p.set("digits", e.digits);
+    if (e.period !== 30) p.set("period", e.period);
+    const ok = await copyText("otpauth://totp/" + label + "?" + p.toString());
+    toast(ok ? "已复制 otpauth:// 链接 —— 粘到任何验证器都能导入" : "复制失败", !ok);
+  }
+
+  /* ---------- 夹页（表单层） ---------- */
+  function closeSheet() {
+    state.sheet = null;
+    $("sheet-host").innerHTML = "";
+  }
+  function sheetShell(title, sub, body) {
+    const host = $("sheet-host");
+    host.innerHTML =
+      '<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<div class="sheet-head"><div><h2>' + esc(title) + '</h2><p class="sub">' + esc(sub) + '</p></div>' +
+      '<button class="close" id="sheet-close" aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button></div>' + body + '</div></div>';
+    $("scrim").onclick = (ev) => { if (ev.target.id === "scrim") closeSheet(); };
+    $("sheet-close").onclick = closeSheet;
+  }
+
+  /* ----- 录入 / 编辑（密钥留空 = 不改） ----- */
+  function openAdd(editId) {
+    state.sheet = editId ? "edit" : "add";
+    const e = editId ? state.entries.find((x) => x.id === editId) : null;
+    sheetShell(e ? "编辑「" + e.issuer + "」" : "新记一笔",
+      e ? "不想动密钥就把它留空 —— 其余字段按需修改。" : "粘贴 otpauth:// 链接或 Base32 密钥；二维码识别是 v1.1 的事（本地跑，绝不上传）。",
+      '<div class="field-block" style="margin-top:0"><div class="seg" id="src-seg">' +
+        '<button class="on" data-src="paste">粘贴密钥</button>' +
+        '<button data-src="qr">扫二维码<span class="plan-chip">计划中</span></button></div></div>' +
+      '<div id="src-paste">' +
+        '<div class="field-block" id="pb-block"><label class="flabel" for="f-secret">密钥或 otpauth:// 链接</label>' +
+        '<textarea class="tinput" id="f-secret" spellcheck="false" placeholder="otpauth://totp/GitHub:you@example.com?secret=…&#10;或只填 GEZDGNBVGY3TQOJQ…">' + (e ? esc(b32encode(e.bytes)) : "") + '</textarea>' +
+        '<div class="field-error" id="f-err" hidden role="alert"></div>' +
+        '<div class="field-warn" id="f-warn" hidden></div></div>' +
+        '<div id="f-preview" class="pv" style="display:none">' +
+          '<div class="code" id="pv-code">······</div>' +
+          '<div class="cap" id="pv-cap"></div></div>' +
+      '</div>' +
+      '<div id="src-qr" hidden><div class="qr-drop" style="margin-top:14px">' +
+        '<svg class="ic"><use href="#i-qr"/></svg><br><br>把二维码截图拖到这里，或点击选择图片<br>识别在本机完成（zxing-wasm），图片不出这台电脑</div></div>' +
+      '<div class="field-block"><label class="flabel" for="f-issuer">户名（如 GitHub）</label><input class="tinput" id="f-issuer" value="' + esc(e ? e.issuer : "") + '" placeholder="GitHub"></div>' +
+      '<div class="field-block"><label class="flabel" for="f-account">账号（可空）</label><input class="tinput" id="f-account" value="' + esc(e ? e.account : "") + '" placeholder="you@example.com"></div>' +
+      '<details class="adv"><summary>高级 · 算法 / 位数 / 周期</summary>' +
+        '<div class="field-block"><label class="flabel" for="f-algo">算法</label><select class="tinput" id="f-algo">' +
+        ["SHA1", "SHA256", "SHA512"].map((a) => '<option' + (e && e.algo === a ? " selected" : "") + '>' + a + '</option>').join("") + '</select></div>' +
+        '<div style="display:flex;gap:10px"><div class="field-block" style="flex:1"><label class="flabel" for="f-digits">位数</label><input class="tinput" id="f-digits" type="number" min="6" max="8" value="' + (e ? e.digits : 6) + '"></div>' +
+        '<div class="field-block" style="flex:1"><label class="flabel" for="f-period">周期（秒）</label><input class="tinput" id="f-period" type="number" min="1" value="' + (e ? e.period : 30) + '"></div></div>' +
+        '<div class="field-hint">粘贴 otpauth:// 链接时这些参数以链接为准。绝大多数站点是 SHA1 · 6 位 · 30 秒。</div></details>' +
+      '<div class="field-block"><label class="flabel" for="f-note">批注（可空）</label><input class="tinput" id="f-note" value="' + esc(e ? e.note || "" : "") + '" placeholder="恢复码放在哪、什么时候换的"></div>' +
+      '<div class="actions"><button class="btn" type="button" id="f-cancel">取消</button><button class="btn primary" id="f-save">' + (e ? "保存修改" : "加入保管库") + '</button></div>');
+
+    $("src-seg").onclick = (ev) => {
+      const b = ev.target.closest("button[data-src]");
+      if (!b) return;
+      for (const x of $("src-seg").children) x.classList.toggle("on", x === b);
+      $("src-paste").hidden = b.dataset.src !== "paste";
+      $("src-qr").hidden = b.dataset.src !== "qr";
+    };
+    let deb = null;
+    $("f-secret").addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(updatePreview, 250); });
+    if (e) updatePreview();
+    $("f-cancel").onclick = closeSheet;
+    $("f-save").onclick = () => saveEntry(e);
+  }
+
+  function parseInput(text) {
+    const t = text.trim();
+    if (!t) return { ok: false, error: "请填写密钥或 otpauth 链接" };
+    const lines = t.split(/[\r\n]+/).filter((x) => x.trim());
+    if (lines.length > 1) return { ok: false, error: "一次只能记一笔（检测到 " + lines.length + " 行）" };
+    let secret = t, issuer, algo = null, digits = null, period = null, fromUri = false;
+    if (/^otpauth:\/\//i.test(t)) {
+      try {
+        const u = new URL(t);
+        if (u.host.toLowerCase() !== "totp") return { ok: false, error: "暂只支持 otpauth://totp/ 类型" };
+        secret = u.searchParams.get("secret") || "";
+        issuer = (u.searchParams.get("issuer") || "").trim() || undefined;
+        algo = (u.searchParams.get("algorithm") || "").toUpperCase().replace(/[-_\s]/g, "") || null;
+        digits = u.searchParams.get("digits") ? Number(u.searchParams.get("digits")) : null;
+        period = u.searchParams.get("period") ? Number(u.searchParams.get("period")) : null;
+        fromUri = true;
+      } catch { return { ok: false, error: "otpauth 链接无法解析" }; }
+    }
+    const bytes = b32decode(secret);
+    if (!bytes) {
+      const bad = [...secret.toUpperCase()].filter((ch) => /[0189]/.test(ch));
+      const hint = bad.length ? "Base32 里不会有 0/1/8/9 —— 疑似把 " + bad.join("、") + " 看成了字母（O/I/B）。" : "Base32 只含 A–Z 与 2–7。";
+      return { ok: false, error: "密钥含非法字符", hint };
+    }
+    const warns = [];
+    if (bytes.length < 10) return { ok: false, error: "密钥太短：解码后仅 " + bytes.length + " 字节（至少 10 字节 / 80 位）", hint: "常见原因是复制被截断，或把恢复码当成了密钥" };
+    if (bytes.length < 20) warns.push("密钥 " + bytes.length * 8 + " 位，短于 RFC 4231 推荐的 160 位 —— 多数是站点限制，照用即可。");
+    return { ok: true, bytes, issuer, algo, digits, period, fromUri, warns };
+  }
+
+  async function updatePreview() {
+    const err = $("f-err"), warn = $("f-warn"), pv = $("f-preview");
+    const r = parseInput($("f-secret").value);
+    err.hidden = true; warn.hidden = true; pv.style.display = "none";
+    $("f-secret").classList.toggle("invalid", !r.ok && $("f-secret").value.trim() !== "");
+    if (!r.ok) {
+      if ($("f-secret").value.trim() !== "") {
+        err.textContent = r.error + (r.hint ? "\n" + r.hint : "");
+        err.hidden = false;
+      }
+      return;
+    }
+    if (r.warns.length) { warn.textContent = r.warns.join(" "); warn.hidden = false; }
+    const algo = r.algo || ($("f-algo") ? $("f-algo").value : "SHA1");
+    const digits = r.digits || ($("f-digits") ? Number($("f-digits").value) : 6);
+    const period = r.period || ($("f-period") ? Number($("f-period").value) : 30);
+    const ms = Date.now(), step = stepOf(ms, period);
+    const code = await totpAt(r.bytes, step, algo, digits);
+    $("pv-code").textContent = group(code);
+    $("pv-cap").textContent = algo + " · " + digits + " 位 · " + period + "s · 剩 " + remainOf(ms, period) + " 秒" + (r.fromUri ? " · 参数取自链接" : "");
+    pv.style.display = "";
+  }
+
+  function saveEntry(existing) {
+    const issuer = $("f-issuer").value.trim(), account = $("f-account").value.trim();
+    const secretRaw = $("f-secret").value.trim();
+    const note = $("f-note").value.trim();
+    if (!existing && !secretRaw) {
+      const err = $("f-err"); err.textContent = "请填写密钥或 otpauth 链接"; err.hidden = false; return;
+    }
+    let bytes, algo, digits, period;
+    if (existing && !secretRaw) {
+      bytes = existing.bytes; algo = existing.algo; digits = existing.digits; period = existing.period;
+    } else {
+      const r = parseInput(secretRaw);
+      if (!r.ok) { const err = $("f-err"); err.textContent = r.error + (r.hint ? "\n" + r.hint : ""); err.hidden = false; return; }
+      bytes = r.bytes;
+      algo = r.algo || $("f-algo").value;
+      digits = r.digits || Number($("f-digits").value) || 6;
+      period = r.period || Number($("f-period").value) || 30;
+    }
+    if (existing) {
+      Object.assign(existing, { issuer: issuer || existing.issuer, account, note, algo, digits, period, bytes });
+      state.codes.delete(existing.id);   // 密钥或参数可能变了：立刻失效缓存，下一拍重算，不留 30 秒旧码
+    } else {
+      state.entries.push({ id: "e" + Date.now(), issuer: issuer || "未命名", account, bytes, algo, digits, period, pinned: false, note, createdAt: Date.now(), lastUsed: null });
+    }
+    closeSheet();
+    if (state.view === "main") { if (state.page === "index") renderList(); else renderDetail(); }
+    toast(existing ? "设计稿：已保存（正式版写回加密库）" : "设计稿：已记入账（正式版写回加密库）");
+  }
+
+  /* ----- 删除确认 ----- */
+  function openDelete(id) {
+    state.sheet = "delete";
+    const e = state.entries.find((x) => x.id === id);
+    sheetShell("删除「" + e.issuer + "」？", "删除只影响本地账。站点那边若还开着双重认证，记得先解绑，否则下次登录会要一个你已经没有的码。",
+      '<div class="actions" style="margin-top:6px"><button class="btn" id="d-keep">留着</button><button class="btn danger" id="d-yes"><svg class="ic"><use href="#i-trash"/></svg>删除</button></div>');
+    $("d-keep").onclick = closeSheet;
+    $("d-yes").onclick = () => {
+      state.entries = state.entries.filter((x) => x.id !== id);
+      state.codes.delete(id);
+      if (state.selectedId === id) state.selectedId = state.entries.length ? state.entries[0].id : null;
+      closeSheet();
+      if (state.view === "main" && state.page === "entry") showPage("index");   // 删的就是当前户：翻回账目页
+      else if (state.view === "main") renderList();
+      toast("设计稿：已删除（正式版写回加密库）");
+    };
+  }
+
+  /* ---------- 墨条通知 ---------- */
+  let toastTimer = null;
+  function toast(text, warn) {
+    const host = $("toast-host");
+    host.innerHTML = '<div class="toast' + (warn ? " warn" : "") + '"><svg class="ic"><use href="#i-' + (warn ? "alert" : "check") + '"/></svg>' + esc(text) + '</div>';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { host.innerHTML = ""; }, 3200);
+  }
+
+  /* ---------- 交互分派（事件委托） ---------- */
+  function selectEntry(id) {
+    state.selectedId = id;
+    showPage("entry");
+  }
+  document.addEventListener("click", (ev) => {
+    const el = ev.target.closest("[data-action]");
+    if (!el) return;
+    const act = el.dataset.action, id = el.dataset.id;
+    if (act === "select") selectEntry(id);
+    else if (act === "pin") { const e = state.entries.find((x) => x.id === id); e.pinned = !e.pinned; renderList(); renderDetail(); }
+    else if (act === "edit") openAdd(id);
+    else if (act === "del") openDelete(id);
+    else if (act === "copy") copyEntry(id);
+    else if (act === "copy-uri") copyUri(id);
+    else if (act === "open-add") openAdd(null);
+    else if (act === "back-list") showPage("index");
+    else if (act === "clear-q") { state.query = ""; $("search").value = ""; renderList(); }
+    else if (act === "reveal") {
+      const e = state.entries.find((x) => x.id === state.selectedId);
+      const slot = $("secret-slot");
+      if (!e || !slot) return;
+      const showing = slot.dataset.on === "1";
+      slot.textContent = showing ? "•••• •••• •••• •••• ••••" : b32encode(e.bytes).replace(/(.{4})/g, "$1 ").trim();
+      slot.dataset.on = showing ? "0" : "1";
+      el.innerHTML = '<svg class="ic" style="width:13px;height:13px"><use href="#i-' + (showing ? "eye" : "eye-off") + '"/></svg>' + (showing ? "显示" : "遮住");
+    }
+  });
+
+  /* ---------- 静态绑定 ---------- */
+  $("open-backup").onclick = () => showView("backup");
+  $("bk-back").onclick = () => showView("main");
+  $("btn-lock").onclick = () => showView("locked");
+  $("btn-add").onclick = () => openAdd(null);
+  $("btn-recal").onclick = () => toast("设计稿：向 SNTP 发一次对表请求，失败只说实话不拦路", true);
+  $("bk-export").onclick = () => toast("设计稿：正式版会弹出保存对话框，把 vault.lotp 写到自选位置", true);
+  $("search").addEventListener("input", (ev) => { state.query = ev.target.value; renderList(); });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.sheet) { closeSheet(); return; }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "l") { ev.preventDefault(); showView("locked"); return; }
+    if (ev.key === "/" && state.view === "main" && state.page === "index" && !state.sheet
+      && !(ev.target instanceof HTMLInputElement) && !(ev.target instanceof HTMLTextAreaElement)) {
+      ev.preventDefault(); $("search").focus();
+    }
+  });
+  $("unlock-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const pw = $("lk-pw").value, err = $("lk-err"), btn = $("lk-btn");
+    err.hidden = true;
+    btn.disabled = true; btn.textContent = "正在派生密钥…";
+    setTimeout(() => {
+      btn.disabled = false; btn.textContent = "解锁";
+      if (pw.includes("wrong")) {
+        err.textContent = "主口令不对。（演示路径：含「wrong」的口令会走到这个状态；连续输错会先被限速再验证）";
+        err.hidden = false;
+        return;
+      }
+      showView("main");
+    }, 700);
+  });
+
+  /* ---------- 启动 ---------- */
+  if (!(window.crypto && window.crypto.subtle)) {
+    $("detail").innerHTML = '<div style="height:100%;display:grid;place-items:center;text-align:center;color:var(--ink-2)">此环境没有 WebCrypto，无法实时出码 —— 请用现代浏览器打开本设计稿。</div>';
+  } else {
+    $("date-cn").textContent = cnDate(new Date());
+    showView("main");
+    tick();
+    setInterval(tick, 500);
+  }
+})();
+</script>
+</body>
+</html>
