@@ -32,6 +32,7 @@ const entry = (over: Partial<TotpEntry> = {}): TotpEntry => ({
   createdAt: 100,
   updatedAt: 100,
   lastUsedAt: null,
+  recoveryHintAckedAt: null,
   ...over,
 })
 

@@ -159,6 +159,7 @@ function makeEntry(over: Partial<TotpEntry> = {}): TotpEntry {
     createdAt: 0,
     updatedAt: 0,
     lastUsedAt: null,
+    recoveryHintAckedAt: null,
     ...over,
   }
 }

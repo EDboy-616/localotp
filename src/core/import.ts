@@ -13,6 +13,9 @@
  *   再回灌会把同一条目误判成新条目（HANDOFF §下一步 1③）。前缀不等于 issuer 的名字是自由
  *   标签，原样保留。
  * - 疑似重复**只标记不决策**：duplicateOf 交给 UI 决定「默认不勾」；core 不替代用户判断。
+ * - 恢复码提醒（v1.1 第 4 项）：命中 RECOVERY_HINT_ISSUERS（src/core/recoveryhint.ts）的候选
+ *   预写 `recoveryHintAckedAt = now` —— 预览即送达，并入后录入表单不再重复轰炸；
+ *   拒收候选没有条目，无 ack 可写。
  *
  * 本文件不 import 任何平台 API；时钟经参数注入（`now`，缺省 Date.now()，与 schema.makeEntry
  * 的注入约定一致），条目 id 由 schema.newEntryId 生成（makeEntry 内部，与录入路径同源）。
@@ -20,6 +23,7 @@
 
 import { encodeBase32, normalizeBase32, TOTP_SECRET_MIN_BYTES } from './base32.js'
 import { makeEntry, type EntryDraft, type TotpEntry } from './schema.js'
+import { needsRecoveryHint } from './recoveryhint.js'
 import { DEFAULT_EPOCH, DEFAULT_PERIOD } from './totp.js'
 import type { HotpAlgo } from './hotp.js'
 import type { ImportCandidate } from './aegis.js'
@@ -56,6 +60,7 @@ export function entryLabel(e: { issuer: string; accountName: string }): string {
  *   duplicateOf = 对方展示名（UI 据此默认不勾）；否则 duplicateOf = null，并把键记入已知表，
  *   让同批再出现的同键条目指向它而不是重复入表。
  * - 现有库同键多条时，键 → 标签的映射以后一条为准（Map.set 覆盖）——保持与原实现一致。
+ * - 恢复码提醒：命中 RECOVERY_HINT_ISSUERS 的候选预写 recoveryHintAckedAt = now（预览即送达）。
  */
 export function planImport(
   candidates: readonly ImportCandidate[],
@@ -70,7 +75,9 @@ export function planImport(
       rows.push({ label: c.label, entry: null, reason: c.reason, duplicateOf: null })
       continue
     }
-    const entry = makeEntry(c.draft, now)
+    // 恢复码提醒送达：判定走 needsRecoveryHint（trim+lowercase 子串口径），预写 ack 后
+    // 由 makeEntry 落到条目上；未命中候选的 draft 原样透传（ack 保持缺省 null）。
+    const entry = makeEntry(needsRecoveryHint(c.draft.issuer ?? '') ? { ...c.draft, recoveryHintAckedAt: now } : c.draft, now)
     const key = dedupeKey(entry.secretBase32, entry.issuer, entry.accountName)
     const dup = known.get(key)
     if (dup !== undefined) rows.push({ label: c.label, entry, reason: null, duplicateOf: dup })

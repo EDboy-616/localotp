@@ -35,7 +35,7 @@
 
 ### 2.1 备份中心：导入与导出
 
-**导入**（备份中心 → 导入…）：三个来源走同一张逐条预览清单 —— 每条单独勾选、疑似重复默认不勾、不认识的条目逐条点名拒绝并给理由，确认后才真正并入。
+**导入**（备份中心 → 导入…）：三个来源走同一张逐条预览清单 —— 每条单独勾选、疑似重复默认不勾、不认识的条目逐条点名拒绝并给理由，确认后才真正并入。命中「通常随 2FA 发放恢复码（备份码）」站点启发式清单（GitHub / GitLab / Google / Microsoft 等常量子串表，判定在本机跑、不联网）的行会附一句非阻塞提醒；**并入即视为已送达**（条目级标记），此后不再重复轰炸。清单是常量不是站点数据库，误报漏报改一行即修。
 
 - **Aegis 备份文件（.json）**：明文直读；加密文件输**导出方设的备份口令**解锁（scrypt + 双层 AES-256-GCM，按 Aegis 官方格式；这条口令属于那份文件，不是本应用的主口令）。比 Aegis 官方导入更严：HOTP / steam / motp / yandex、MD5（官方会静默改判成 SHA1）、缺 type/name/issuer、totp 缺 period/algo/digits 一律点名拒收；收 SHA1/SHA256/SHA512、6–8 位。
 - **Google Authenticator 迁移内容**（`otpauth-migration://offline?data=…`）：完整链接或裸 `data=` Base64 都行，可多行粘贴（多行 = 多个批次）或选 .txt。
@@ -110,7 +110,7 @@ TOTP 是双方各自算同一个数：`T = floor((Unix 秒 − T0) / 30)`。本�
 
 - **AAD = `MAGIC‖version‖hlen‖header`**。
 - 密文解开后是 `{format:"localotp", version:1, entries:[…], settings:{…}}` 的 UTF-8 JSON。条目语义只在前端 `src/core/schema.ts` 定义一处，Rust 侧把它当不透明字节。
-- 每条条目长这样：`{id, issuer, name, secret(Base32 原文), algo, digits, period, pinned?, createdAt, lastUsedAt?, top?}`。
+- 每条条目长这样：`{id, issuer, name, secret(Base32 原文), algo, digits, period, pinned?, createdAt, lastUsedAt?, recoveryHintAckedAt?, top?}`。`recoveryHintAckedAt`（v1.1 起，可选）是恢复码提醒的已送达标记，纯 UX 字段：旧版应用读新库会把它丢弃（提示可能复现），种子与算法参数不受影响。
 - 空库 501 字节；一条条目 813 字节。
 
 ## 6. 自己构建
@@ -188,5 +188,5 @@ allowBuilds:
 
 1. ~~二维码识别~~ 已完成：导入选择器里的「二维码图片」卡，本地 zxing-wasm 解码，识别结果走同一张预览清单（见 §2.1）。
 2. ~~系统托盘 + 开机自启 + 全局热窗~~ 已完成（见 §2.2）：托盘菜单与图标点击、真实重启后的自启拉起仍属真机盲区，留待人肉验收。
-3. 恢复码/备份码的显式管理与提醒（GitHub 这类站点只有种子没有恢复码，是已知的单点）。
+3. 恢复码/备份码的显式管理与提醒 —— **提醒半已落地**（导入预览行内 + 注记、录入/编辑表单 issuer 下方的非阻塞提示行，「知道了，不再提醒」条目级 ack；判定清单与口径见 §2.1）。恢复码本体的显式管理仍未做：本应用不存恢复码，GitHub 这类站点只有种子没有恢复码仍是单点，靠这条提醒把「去存恢复码」提一句。
 4. 手机端（届时用同一套 core，只做"出码器"，不做密码管理器）。

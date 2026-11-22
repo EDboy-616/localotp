@@ -4,6 +4,17 @@
 
 ## [未发布]
 
+### 新增：恢复码缺口提醒（v1.1 第 4 项）
+
+GitHub 这类站点通常随 2FA 发放恢复码（备份码）——库里只有种子、没把恢复码另存一份，丢了种子就会被锁在账号门外。这条提醒把「去存恢复码」在两个入口说一句，非阻塞、可关闭、同一目标不重复轰炸；**出码主路径零改动**，不进 toast/横幅/抽屉/列表。
+
+- **判定内核**：新增 `src/core/recoveryhint.ts`（纯字符串判定，零平台 API 零时钟零随机）。`RECOVERY_HINT_ISSUERS` 是小写 issuer 子串清单（github / gitlab / bitbucket / npm / google / microsoft / apple / amazon / aws / discord / cloudflare / stripe / binance / coinbase / kraken 初版），空 issuer 永不命中。它是**启发式**不是站点数据库：误报代价 = 一行提示，漏报 = 少提醒，改一行常量即修。
+- **导入预览路径**：命中行在参数行尾附一句提示，注记区汇总一条「N 条来自通常随 2FA 发放恢复码的站点」；无新勾选项、无闸门。`planImport` 对命中候选把 `recoveryHintAckedAt` 预写为注入的 now —— **预览即送达**，并入后录入表单不再重复。
+- **录入/编辑表单路径**：issuer 字段正下方渲染非阻塞提示行（匹配源 = issuer 输入框值 ∪ otpauth 链接解析出的 issuer），带「知道了，不再提醒」linklike 按钮；保存时点过才写 ack，未点保持 null —— 提示只会在用户主动打开的编辑表单里复现。已 ack 的条目不再显示。
+- **schema 向后兼容**：`TotpEntry` 增可选字段 `recoveryHintAckedAt`（纯 UX，不碰种子与参数），`VAULT_VERSION` 保持 1 —— 旧库无此字段照读（validatePayload 补 null，`lastUsedAt` 同款写法）、带字段的负载往返保留、脏值回落 null。**已知降级（诚实记入）**：旧版应用读新库再写回会把 ack 丢弃（validatePayload 只认已知字段）→ 提示可能复现，仅 UX 无损。
+- **范围**：抽屉/列表/导出对话框一律不提醒；导出格式（Aegis / 迁移）表达不了该字段，本来就不携带、无新增排除项。
+- **验证**：`tests/recoveryhint.test.ts` 新建（命中/不命中口径、常量卫生、文案口径）；`tests/schema.test.ts` 钉住向后兼容三态；`tests/import.test.ts` 钉住 ack 预写与查重语义不变；`tools/smoke.ps1` 新增第 8 段（真窗口：提示行出现 → 加入保管库未禁用 → 点「知道了」消失 → 入库 → 重开编辑表单无提示）；`tools/io-check.ps1` [2] 段追加负向控制（issuer=IOCHECK 不命中 → 注记无恢复码字样）。提示行的视觉布局（不遮挡、不顶开表单）属真机盲区，文本存在性已由 smoke 断言，可用 `tools/a11y.ps1` dump 树人肉核对。
+
 ### 新增：托盘、开机自启与全局热键（v1.1 第 3 项）
 
 三件壳层事一并落地，设置面板新增「托盘与自启」区（只在桌面壳渲染，浏览器模式没有壳、没有这一区）。开关与热键串住 vault payload（老库无新字段照读、全部取保守默认），Rust 只执行决策、不加条目语义校验。

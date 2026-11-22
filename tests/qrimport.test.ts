@@ -456,6 +456,7 @@ describe('与既有导入流的同语义（planImport 消费）', () => {
         createdAt: 1,
         updatedAt: 1,
         lastUsedAt: null,
+        recoveryHintAckedAt: null,
       },
     ])
     expect(rows).toHaveLength(1)

@@ -9,7 +9,8 @@
  *
  * 覆盖：查重键归一化口径（normalizeBase32 + trim+lowercase）、迁移前缀剥离规则（含 HANDOFF
  * 点名的「GA 导出 → 回灌不误判为新条目」场景）、planImport 关键分支（拒收逐条给理由、
- * 疑似重复标记 duplicateOf —— UI 据此默认不勾，src/app.ts:2024，勾选框本身留在 UI 层）。
+ * 疑似重复标记 duplicateOf —— UI 据此默认不勾，src/app.ts:2024，勾选框本身留在 UI 层）、
+ * 恢复码提醒预写 ack（命中 RECOVERY_HINT_ISSUERS 的候选 recoveryHintAckedAt = 注入的 now）。
  */
 import { describe, expect, it } from 'vitest'
 
@@ -76,6 +77,7 @@ const entry = (over: Partial<TotpEntry> = {}): TotpEntry => ({
   createdAt: 100,
   updatedAt: 100,
   lastUsedAt: null,
+  recoveryHintAckedAt: null,
   ...over,
 })
 
@@ -277,5 +279,41 @@ describe('planImport —— 逐条预览关键分支', () => {
   it('空库 + 全拒收：rows 全为拒收行，理由原样透传', () => {
     const rows = planImport([badCandidate('第 1 条', '算法不受支持：MD5')], [], 1000)
     expect(rows).toEqual([{ label: '第 1 条', entry: null, reason: '算法不受支持：MD5', duplicateOf: null }])
+  })
+})
+
+describe('planImport —— 恢复码提醒预写 ack（v1.1 第 4 项，同一目标不轰炸）', () => {
+  it('命中 issuer 的候选 entry.recoveryHintAckedAt = 注入的 now（预览即送达，并入后不再轰炸）', () => {
+    const now = 1234567890123
+    const rows = planImport([okCandidate({ issuer: 'GitHub', accountName: 'EDboy-616' })], [], now)
+    expect(rows[0]?.entry).not.toBeNull()
+    expect(rows[0]?.entry?.recoveryHintAckedAt).toBe(now)
+  })
+
+  it('大小写/空白变体同样预写（判定走 needsRecoveryHint 同一口径）', () => {
+    const rows = planImport([okCandidate({ issuer: ' github.com ', accountName: 'z' })], [], 1000)
+    expect(rows[0]?.entry?.recoveryHintAckedAt).toBe(1000)
+  })
+
+  it('未命中候选（未知名 / 空 issuer）recoveryHintAckedAt = null', () => {
+    const rows = planImport(
+      [okCandidate({ issuer: 'IOCHECK', accountName: 'x' }), okCandidate({ issuer: '', accountName: 'y' })],
+      [],
+      1234567890123,
+    )
+    expect(rows[0]?.entry?.recoveryHintAckedAt).toBeNull()
+    expect(rows[1]?.entry?.recoveryHintAckedAt).toBeNull()
+  })
+
+  it('拒收候选没有条目，无 ack 可写；命中行的其余 ImportRow 语义（duplicateOf）不变', () => {
+    const rows = planImport(
+      [badCandidate('第 1 条', '算法不受支持：MD5'), okCandidate({ issuer: 'GitHub', accountName: 'EDboy-616' })],
+      [entry()],
+      1000,
+    )
+    expect(rows[0]?.entry).toBeNull()
+    expect(rows[1]?.entry?.recoveryHintAckedAt).toBe(1000)
+    // 库内 GitHub (EDboy-616) 同键：命中行照旧标记疑似重复 —— ack 预写不改变查重语义
+    expect(rows[1]?.duplicateOf).toBe('GitHub (EDboy-616)')
   })
 })

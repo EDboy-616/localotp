@@ -327,6 +327,9 @@ Check '正确口令进到预览' (WaitFor "!!document.querySelector('.dialog inp
 $caps = [string](Eval "(()=>{const p=[...document.querySelectorAll('.dialog p.caps')][0]; return p? p.textContent : ''})()")
 Write-Output "    预览：$caps"
 Check '预览给出 1 条可导入、0 条拒收' (($caps -match '\u53ef\u5bfc\u5165 1 \u6761') -and ($caps -match '\u62d2\u6536 0 \u6761')) $caps
+# 恢复码提醒（v1.1 第 4 项）的负向控制：issuer=IOCHECK 不在恢复码清单里 —— 注记与行内都不得出现提醒
+$notesBox = [string](Eval "(()=>{const n=[...document.querySelectorAll('.dialog .d-card')].find(c=>/\u6ce8\u8bb0/.test(c.textContent)); return n? n.textContent : ''})()")
+Check '注记不含恢复码提醒（issuer=IOCHECK 不命中 —— 负向控制）' ($notesBox -notmatch '\u6062\u590d\u7801') $notesBox
 
 $merge = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
 Write-Output "    $merge"

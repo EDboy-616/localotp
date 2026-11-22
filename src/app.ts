@@ -51,6 +51,7 @@ import {
   type MigrationRawEntry,
 } from './core/migration.js'
 import { migrationCandidates, planImport, type ImportRow } from './core/import.js'
+import { needsRecoveryHint, RECOVERY_HINT_TEXT } from './core/recoveryhint.js'
 import { candidatesFromQrTexts } from './core/qrimport.js'
 import { decodeQrImages, type QrImageOutcome } from './qrdecode.js'
 import { detectPlatform, type Platform, type ProbeResult, type ShellPrefsView } from './platform.js'
@@ -1147,7 +1148,49 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
   const msg = el('p', { class: 'msg' })
   const preview = el('div', { class: 'pv', hidden: true }, el('div', { class: 'pv-code mono', id: 'pv-code' }, '······'), el('div', { class: 'pv-cap', id: 'pv-cap' }, ''))
 
+  // 恢复码缺口提醒（v1.1 第 4 项）：非阻塞一行提示，渲染在 issuer 字段正下方，
+  // 可点「知道了，不再提醒」关闭 —— 不挡表单、不禁用保存、不进 toast/横幅/抽屉。
+  // 匹配源 = issuer 输入框值 ∪ otpauth 链接解析出的 issuer（判定内核 src/core/recoveryhint.ts）。
+  // 已 ack 的条目不再显示；保存时点过「知道了」才写 recoveryHintAckedAt，未点保持 null ——
+  // 提示只会在用户主动打开的编辑表单里复现，轰炸面被结构性限定。
+  let hintAcked = (entry?.recoveryHintAckedAt ?? null) !== null
+  let hintClicked = false
+  const hintRow = el(
+    'p',
+    { class: 'field-hint', hidden: true },
+    el('span', {}, RECOVERY_HINT_TEXT),
+    el(
+      'button',
+      {
+        class: 'linklike',
+        type: 'button',
+        onclick: () => {
+          hintClicked = true
+          hintAcked = true
+          hintRow.hidden = true
+        },
+      },
+      '知道了，不再提醒',
+    ),
+  )
+  const refreshHint = (): void => {
+    if (hintAcked) {
+      hintRow.hidden = true
+      return
+    }
+    // 与 updatePreview 同款 editingKeep 口径：编辑态密钥留空 = 用库内密钥解析（issuer 走 fallback）
+    const raw = f.secret.input.value
+    const editingKeep = entry !== null && raw.trim() === ''
+    const parsed = parseCredentialInput(editingKeep ? (entry?.secretBase32 ?? '') : raw, {
+      issuer: f.issuer.input.value,
+      accountName: f.account.input.value,
+    })
+    const uriIssuer = parsed.ok ? parsed.uri.issuer : undefined
+    hintRow.hidden = !(needsRecoveryHint(f.issuer.input.value) || (uriIssuer !== undefined && needsRecoveryHint(uriIssuer)))
+  }
+
   const updatePreview = (): void => {
+    refreshHint()
     // 编辑态密钥留空 = 沿用库里已有密钥：预览照常出码并标注来源，改名称也能核对码
     const raw = f.secret.input.value
     const editingKeep = entry !== null && raw.trim() === ''
@@ -1193,6 +1236,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
   }
 
   f.secret.input.addEventListener('input', updatePreview)
+  f.issuer.input.addEventListener('input', refreshHint)
   if (entry) updatePreview()
 
   const form = el(
@@ -1253,6 +1297,8 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
               period,
               epoch,
               note: f.note.input.value.trim(),
+              // 恢复码提醒 ack：本次点了「知道了」写当前时刻；没点则保留原值（含 null）
+              recoveryHintAckedAt: hintClicked ? now : entry.recoveryHintAckedAt,
               updatedAt: now,
             }
             const ok = await persist({ ...model.payload, entries: model.payload.entries.map((x) => (x.id === entry.id ? updated : x)) })
@@ -1275,6 +1321,8 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
                 period,
                 epoch,
                 note: f.note.input.value.trim(),
+                // 录入路径：只有点过「知道了」才视为已送达；否则 null，重开编辑表单时复现
+                recoveryHintAckedAt: hintClicked ? now : null,
               },
               now,
             )
@@ -1294,6 +1342,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
     preview,
     msg,
     f.issuer.node,
+    hintRow,
     f.account.node,
     el(
       'details',
@@ -2269,6 +2318,9 @@ function showImportPreview(stage: HTMLElement, parsed: { candidates: ImportCandi
             { class: 'desc' },
             `${row.entry.algo} · ${row.entry.digits} 位 · ${row.entry.period} 秒`,
             row.duplicateOf !== null ? ` · 疑似与「${row.duplicateOf}」重复（默认不勾）` : '',
+            // 恢复码提醒（v1.1 第 4 项）：命中行尾追加一句，非阻塞、无新勾选项 ——
+            // ack 已由 planImport 预写（预览即送达，并入后录入表单不再重复）
+            needsRecoveryHint(row.entry.issuer) ? ` · ${RECOVERY_HINT_TEXT}` : '',
           ),
         ),
       ),
@@ -2278,6 +2330,18 @@ function showImportPreview(stage: HTMLElement, parsed: { candidates: ImportCandi
 
   const notesBox = el('div', { class: 'd-card', style: 'margin-top:10px' }, el('span', { class: 'caps' }, '注记'))
   if (parsed.notes.length > 0) notesBox.appendChild(el('p', {}, parsed.notes.join('；')))
+  // 恢复码提醒汇总（v1.1 第 4 项）：命中行逐行已带提示，这里再给一句总量口径。
+  // 讲事实不吓人、无新勾选项、无闸门；不命中（如未知 issuer）时此行整个不出现。
+  const hintCount = rows.filter((r) => r.entry !== null && needsRecoveryHint(r.entry.issuer)).length
+  if (hintCount > 0) {
+    notesBox.appendChild(
+      el(
+        'p',
+        { class: 'd-hint2' },
+        `${hintCount} 条来自通常随 2FA 发放恢复码（备份码）的站点——把各自的恢复码存好；丢了种子又没存恢复码，可能被锁在门外。`,
+      ),
+    )
+  }
   if (!model.vaultExists) {
     notesBox.appendChild(el('p', { class: 'd-hint2' }, '当前未设防：并入的条目只存在内存，启用加密保管后才会落盘。'))
   }

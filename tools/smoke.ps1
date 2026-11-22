@@ -358,6 +358,39 @@ try {
   } else {
     Check '7.0 临时目录里有 vault.lotp' $false "缺 $f（自动化碰到真库目录以外的路径了吗）"
   }
+
+  # ── 8. 恢复码缺口提醒（v1.1 第 4 项）：非阻塞、可关闭、同一目标不重复轰炸 ──
+  # 提示行用 <p>+<button class=linklike>，不新增任何 input —— 2 段按 .dialog input
+  # 索引取字段的契约（0=issuer、1=account）不受影响。
+  Write-Output ("   点击：" + (ClickFab))
+  $t = Wait-View '加入保管库' 12
+  [void](TypeNth '.dialog input' 0 'GitHub')
+  [void](TypeNth '.dialog input' 1 'recovery@example.com')
+  [void](TypeNth '.dialog textarea' 0 $DemoSecret)
+  Start-Sleep -Milliseconds 900
+  $dlg = [string](Eval "(()=>{const d=document.querySelector('.dialog'); return d? d.innerText : ''})()")
+  Check '8.1 issuer=GitHub 的添加表单出现恢复码提示行' ($dlg -match '\u6062\u590d\u7801') ($dlg.Substring(0, [Math]::Min(120, $dlg.Length)))
+  $submitState = [string](Eval "(()=>{const b=[...document.querySelectorAll('.dialog button')].find(x=>/\u52a0\u5165\u4fdd\u7ba1\u5e93/.test(x.textContent)); return b? String(b.disabled) : 'NOBUTTON'})()")
+  Check '8.2 「加入保管库」未被禁用（提醒不挡主路径）' ($submitState -eq 'False') "disabled=$submitState"
+  Write-Output ("   点击：" + (ClickText '知道了，不再提醒'))
+  Start-Sleep -Milliseconds 300
+  $dlg = [string](Eval "(()=>{const d=document.querySelector('.dialog'); return d? d.innerText : ''})()")
+  Check '8.3 点「知道了，不再提醒」后提示行消失' (($dlg -match '\u52a0\u5165\u4fdd\u7ba1\u5e93') -and ($dlg -notmatch '\u6062\u590d\u7801')) ($dlg.Substring(0, [Math]::Min(120, $dlg.Length)))
+  Write-Output ("   点击：" + (ClickText '加入保管库'))
+  $t = Wait-View '验证码 2 条' 12
+  Check '8.4 GitHub 条目入库（计数 2，新增卡展开）' (($t -match 'GitHub') -and ($t -match '验证码 2 条')) ($t.Substring(0, [Math]::Min(160, $t.Length)))
+  # 新条目保存后即展开（openId 路径）：直接点它的「编辑」iconbtn 重开表单
+  # （CSS 非引号属性值允许非 ASCII 标识符，[title=编辑] 可用；PS 双引号串里 \u 不是转义）
+  $editBtn = [string](Eval "(()=>{const b=document.querySelector('.entry.open button.iconbtn[title=编辑]'); if(b){b.click(); return 'ok'} return 'NOBTN'})()")
+  [void](Wait-View '编辑条目' 12)
+  $dlg = [string](Eval "(()=>{const d=document.querySelector('.dialog'); return d? d.innerText : ''})()")
+  Check '8.5 重开编辑表单存在' (($editBtn -eq 'ok') -and ($dlg -match '\u7f16\u8f91\u6761\u76ee')) "btn=$editBtn"
+  Check '8.6 已 ack 的条目不再提示（同一目标不重复轰炸）' ($dlg -notmatch '\u6062\u590d\u7801') ($dlg.Substring(0, [Math]::Min(160, $dlg.Length)))
+  Write-Output ("   点击：" + (ClickText '取消'))
+  Start-Sleep -Milliseconds 400
+  Check '8.7 对话框收起回到列表' ([string](Text) -match '验证码 2 条') ''
+  Shot '07-recovery-hint'
+  if (-not $Keep) { Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue }
 } finally {
   if ($script:ws) { $script:ws.Dispose() }
   if ($script:launched -and -not $Keep) {

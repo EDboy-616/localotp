@@ -31,6 +31,7 @@ const entry = (over: Partial<TotpEntry> = {}): TotpEntry => ({
   createdAt: 100,
   updatedAt: 100,
   lastUsedAt: null,
+  recoveryHintAckedAt: null,
   ...over,
 })
 
@@ -199,6 +200,41 @@ describe('validatePayload', () => {
     expect(r.ok && r.payload.settings.hotkeyAccelerator).toBe(DEFAULT_HOTKEY_ACCELERATOR)
     const r2 = validatePayload(wrap({ settings: { hotkeyAccelerator: 'Ctrl+Alt+O' } }))
     expect(r2.ok && r2.payload.settings.hotkeyAccelerator).toBe('Ctrl+Alt+O')
+  })
+})
+
+describe('recoveryHintAckedAt —— 恢复码提醒字段（v1.1 第 4 项，向后兼容）', () => {
+  // 与 validatePayload describe 里的 wrap 同款（那里的是块内局部，这里够不着）
+  const wrap = (over: Record<string, unknown>): unknown => ({ ...createEmptyPayload(), ...over })
+
+  it('makeEntry 未传时为 null；EntryDraft 传了则原样保留', () => {
+    expect(makeEntry({ secretBase32: LONG }, 500).recoveryHintAckedAt).toBeNull()
+    expect(makeEntry({ secretBase32: LONG, recoveryHintAckedAt: 1721894038000 }, 500).recoveryHintAckedAt).toBe(1721894038000)
+  })
+
+  it('旧条目负载（无该字段）validatePayload ok 且补 null —— v0.3.0 库照读，种子不受影响', () => {
+    // VAULT_VERSION 保持 1：纯可选附加字段，缺席补 null（lastUsedAt 同款写法）
+    const legacy: Record<string, unknown> = { ...entry() }
+    delete legacy.recoveryHintAckedAt
+    const r = validatePayload(wrap({ entries: [legacy] }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.payload.entries[0]!.recoveryHintAckedAt).toBeNull()
+    expect(r.payload.entries[0]!.secretBase32).toBe(LONG)
+    expect(r.payload.entries[0]!.issuer).toBe('GitHub')
+  })
+
+  it('带字段负载往返保留；脏值（字符串）回落 null 不炸', () => {
+    const p = createEmptyPayload()
+    p.entries = [entry({ recoveryHintAckedAt: 1721894038000 })]
+    const r = validatePayload(JSON.parse(JSON.stringify(p)))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.payload.entries[0]!.recoveryHintAckedAt).toBe(1721894038000)
+
+    const dirty = validatePayload(wrap({ entries: [entry({ recoveryHintAckedAt: 'yes' } as unknown as Partial<TotpEntry>)] }))
+    expect(dirty.ok).toBe(true)
+    if (dirty.ok) expect(dirty.payload.entries[0]!.recoveryHintAckedAt).toBeNull()
   })
 })
 

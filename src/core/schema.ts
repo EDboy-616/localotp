@@ -29,6 +29,13 @@ export interface TotpEntry {
   createdAt: number
   updatedAt: number
   lastUsedAt: number | null
+  /**
+   * 恢复码提醒已送达标记（v1.1 第 4 项，纯 UX 字段）：非 null = 已向用户提示过「该站点
+   * 通常随 2FA 发放恢复码」，不再重复轰炸（导入预览并入即送达 / 录入表单点了「知道了」）。
+   * 判定口径在 src/core/recoveryhint.ts。VAULT_VERSION 不递增：旧库无此字段照读（补 null），
+   * 旧版应用读新库会丢弃此字段（重写时 ack 丢失 → 提示可能复现），种子与参数不受影响。
+   */
+  recoveryHintAckedAt: number | null
 }
 
 export interface VaultSettings {
@@ -114,6 +121,8 @@ export interface EntryDraft {
   period?: number
   epoch?: number
   note?: string
+  /** 恢复码提醒已送达标记；缺省 null = 未送达（录入表单未点「知道了」）。 */
+  recoveryHintAckedAt?: number | null
 }
 
 export function makeEntry(draft: EntryDraft, now = Date.now()): TotpEntry {
@@ -138,6 +147,7 @@ export function makeEntry(draft: EntryDraft, now = Date.now()): TotpEntry {
     createdAt: now,
     updatedAt: now,
     lastUsedAt: null,
+    recoveryHintAckedAt: draft.recoveryHintAckedAt ?? null,
   }
 }
 
@@ -222,6 +232,9 @@ export function validatePayload(input: unknown): ValidateResult {
       createdAt: num(e.createdAt, Date.now()),
       updatedAt: num(e.updatedAt, Date.now()),
       lastUsedAt: typeof e.lastUsedAt === 'number' && Number.isFinite(e.lastUsedAt) ? e.lastUsedAt : null,
+      // 恢复码提醒标记（lastUsedAt 同款写法）：缺席/脏值补 null —— 旧库条目照读不误
+      recoveryHintAckedAt:
+        typeof e.recoveryHintAckedAt === 'number' && Number.isFinite(e.recoveryHintAckedAt) ? e.recoveryHintAckedAt : null,
     })
   })
 
