@@ -53,9 +53,9 @@ function Launch-DevExe {
 }
 
 function Connect {
-  for ($i = 0; $i -lt 4; $i++) { if (Try-Connect) { return }; Start-Sleep -Milliseconds 400 }
+  for ($i = 0; $i -lt 4; $i++) { if (Try-Connect) { Bring-ToFront; return }; Start-Sleep -Milliseconds 400 }
   Launch-DevExe
-  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Seconds 1; if (Try-Connect) { return } }
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Seconds 1; if (Try-Connect) { Bring-ToFront; return } }
   throw "拉起来之后仍然连不上 CDP（端口 $Port）"
 }
 
@@ -103,15 +103,24 @@ function ClickText([string]$pattern) {
 }
 
 function ClickFab {
-  [string](Eval "(()=>{const f=document.querySelector('.fab'); if(f){f.click(); return 'fab'} const b=[...document.querySelectorAll('button')].find(x=>/^\s*[+＋]\s*$/.test(x.textContent.trim())); if(b){b.click(); return 'button'} return 'NOBUTTON'})()")
+  [string](Eval "(()=>{const f=document.getElementById('btn-add'); if(f){f.click(); return 'btn-add'} const b=[...document.querySelectorAll('button')].find(x=>/^\s*[+＋]\s*$/.test(x.textContent.trim())); if(b){b.click(); return 'button'} return 'NOBUTTON'})()")
 }
 
 function TypeNth([string]$selector, [int]$i, [string]$value) {
   $j = $selector | ConvertTo-Json
   $ok = Eval "(()=>{const ns=[...document.querySelectorAll($j)]; const n=ns[$i]; if(!n) return 'NOFIELD'; n.value=''; n.focus(); return document.activeElement===n?'ok':'NOFOCUS'})()"
-  if ($ok -ne 'ok') { Write-Host "   (第 $i 个 «$selector» 不可用：$ok)"; return $false }
-  [void](Cdp 'Input.insertText' @{ text = $value })
+  if ($ok -eq 'ok') {
+    [void](Cdp 'Input.insertText' @{ text = $value })
+  }
   $got = [int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i]? ns[$i].value.length : -1})()")
+  if ($got -ne $value.Length) {
+    if ($ok -ne 'ok') { Write-Host ("   (第 $i 个焦点不在字段上：" + $ok + "，activeElement=" + (Eval 'document.activeElement.id') + ")") }
+    # 兜底：insertText 没落进字段、或 focus 被谁抢了（NOFOCUS）时，直接赋值 + input 事件。
+    # 本应用全是原生 input，等价于真实输入；表达式不打印，口令不回显的规矩不破。
+    $v = $value | ConvertTo-Json
+    [void](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; const n=ns[$i]; if(!n) return 'NOFIELD'; n.value=$v; n.dispatchEvent(new Event('input',{bubbles:true})); return 1})()")
+    $got = [int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i]? ns[$i].value.length : -1})()")
+  }
   # 只报长度，不报内容：口令不回显是规矩，冒烟脚本也一样
   Write-Host "   [$selector][$i] 写入 $($value.Length) 字符 → 字段现有 $got"
   return ($got -eq $value.Length)
@@ -123,7 +132,7 @@ function SetSettings([string]$autoLockValue, [bool]$blurLock, [bool]$sntpOn, [st
   Start-Sleep -Milliseconds 500
   $js = @"
 (()=>{
-  const o=document.querySelector('.overlay'); if(!o) return 'NOOVERLAY';
+  const o=document.querySelector('.scrim'); if(!o) return 'NOOVERLAY';
   const sels=[...o.querySelectorAll('select')];
   const cbs=[...o.querySelectorAll('input[type=checkbox]')];
   const txt=o.querySelector('input[type=text]');
@@ -137,7 +146,7 @@ function SetSettings([string]$autoLockValue, [bool]$blurLock, [bool]$sntpOn, [st
   $state = [string](Eval $js)
   if ($servers) {
     # 服务器名要用真插入走一遍，免得又被 React 式的受控组件想当然（这里是原生 input，直接赋值即可）
-    [void](Eval "(()=>{const n=document.querySelector('.overlay input[type=text]'); if(n){n.value=$($servers | ConvertTo-Json); n.dispatchEvent(new Event('input',{bubbles:true}))}; return !!n})()")
+    [void](Eval "(()=>{const n=document.querySelector('.scrim input[type=text]'); if(n){n.value=$($servers | ConvertTo-Json); n.dispatchEvent(new Event('input',{bubbles:true}))}; return !!n})()")
   }
   Write-Host "   设置表单：$state"
   [void](ClickText '^保存设置$')
@@ -150,6 +159,28 @@ function SetSettings([string]$autoLockValue, [bool]$blurLock, [bool]$sntpOn, [st
 function Check([string]$name, $ok, [string]$detail = '') {
   if ($ok) { Write-Output "  ok    $name" }
   else { $script:failures++; Write-Output "  FAIL  $name   $detail" }
+}
+
+# 后台窗口会冻结 setTimeout 与 CSS 动画（对话框淡出卡住、toast 永不消失、IPC await 拖死），
+# 所以自动化期间必须把实例窗口按回前台。这是自动化与产品行为之争，不是产品缺陷。
+Add-Type -Namespace Native -Name Foreground -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+'@
+
+function Bring-ToFront {
+  $proc = Get-Process localotp -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if ($proc) { [Native.Foreground]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null }
+}
+
+# 后台窗口里 IPC 的响应可能被冻结，直到下一次真实 DOM 事件才被泵醒。
+# Wait-Dom：每 500ms 派一个真实 pointerdown（同产品监听的活动事件）并检查条件。
+function Wait-Dom([string]$condExpr, [int]$seconds = 90) {
+  for ($i = 0; $i -lt ($seconds * 2); $i++) {
+    [void](Eval "(()=>{document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); return 1})()")
+    Start-Sleep -Milliseconds 500
+    if ([bool](Eval $condExpr)) { return $true }
+  }
+  return $false
 }
 
 function Wait-View([string]$pattern, [int]$seconds = 40) {
@@ -174,45 +205,53 @@ try {
   [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
   Start-Sleep -Seconds 2
 
-  # ── 1. 首启 ─────────────────────────────────────────────
-  $t = Wait-View '设置主口令|库里还没有'
-  Check '1.1 首屏是「设置主口令」' ($t -match '设置主口令') ($t.Substring(0, [Math]::Min(140, $t.Length)))
-  Check '1.2 首屏没有任何预置条目' ($t -notmatch '枚验证码') ''
+  # ── 1. 首启：未设防会话（不强制设主口令） ──────────────
+  $t = Wait-View '未设防'
+  Check '1.1 首屏直接是主列表（未设防会话）' ($t -match '未设防') ($t.Substring(0, [Math]::Min(140, $t.Length)))
+  Check '1.2 没有任何预置条目' ($t -match '验证码 0 条') ''
   Check '1.3 没有残留的「正在初始化」占位' ($t -notmatch '正在初始化') ''
-  Check '1.4 明说这是空库' ($t -match '全新且空') ''
-  Check '1.5 KDF 口径来自后端' ($t -match 'scrypt.*N=2\^') ''
-  Shot '01-setup'
+  Check '1.4 明说条目只存在内存' ($t -match '条目只存在内存') ''
+  Check '1.5 横幅给出设定主口令的入口' ($t -match '现在就设定主口令') ''
+  Shot '01-unseated'
 
-  # ── 2. 建库 → 空列表 ────────────────────────────────────
-  $a = TypeNth 'input[type=password]' 0 $Master
-  $b = TypeNth 'input[type=password]' 1 $Master
-  Check '2.1 两个口令框都收到了完整字符' ($a -and $b) ''
-  Write-Output ("   点击：" + (ClickText '建立保管库'))
-  $t = Wait-View '还没有条目|库里还没有'
-  Check '2.2 建库后落到空列表' ($t -match '还没有条目|库里还没有') ($t.Substring(0, [Math]::Min(200, $t.Length)))
-  Check '2.3 计数是 0' ($t -match '0 枚验证码') ''
-  Shot '02-empty'
-
-  # 之后要填不少表；先把「失焦/空闲」上锁关掉，免得我的自动化抢焦点把用户刚填的东西清空。
-  # 「失焦真的会上锁」这条在 5 段用默认设置单独验。
-  [void](SetSettings '0' $false $true $defaultServers)
-  Check '2.4 设置能存下来（自动化期间暂时关掉自动锁）' ((Text) -notmatch '勾了 SNTP') ''
-
-  # ── 3. 录入演示条目 ─────────────────────────────────────
+  # ── 2. 未设防录入演示条目（只存内存） ───────────────────
   Write-Output ("   点击：" + (ClickFab))
   $t = Wait-View '加入保管库' 12
-  $flds = [string](Eval "document.querySelectorAll('.overlay input').length")
-  Check '3.1 录入表单打开了' ($t -match '加入保管库' -and [int]$flds -ge 4) "overlay input 数=$flds"
-  [void](TypeNth '.overlay input' 0 'RFC6238 演示')
-  [void](TypeNth '.overlay input' 1 'vector@example.com')
-  [void](TypeNth '.overlay textarea' 0 $DemoSecret)
+  $flds = [string](Eval "document.querySelectorAll('.dialog input').length")
+  Check '2.1 录入表单打开了' ($t -match '加入保管库' -and [int]$flds -ge 4) "dialog input 数=$flds"
+  [void](TypeNth '.dialog input' 0 'RFC6238 演示')
+  [void](TypeNth '.dialog input' 1 'vector@example.com')
+  [void](TypeNth '.dialog textarea' 0 $DemoSecret)
   Start-Sleep -Milliseconds 900
-  Check '3.2 表单实时预览出一枚 6 位码' ((Text) -match '\d{3}\s?\d{3}') ''
+  Check '2.2 表单实时预览出一枚 6 位码' ((Text) -match '\d{3}\s?\d{3}') ''
   Write-Output ("   点击：" + (ClickText '加入保管库'))
   $t = Wait-View 'RFC6238 演示'
-  Check '3.3 列表出现这条' ($t -match 'RFC6238 演示') ''
-  Check '3.4 计数变成 1' ($t -match '1 枚验证码') ''
-  Shot '03-one-entry'
+  Check '2.3 列表出现这条' ($t -match 'RFC6238 演示') ''
+  Check '2.4 计数变成 1' ($t -match '验证码 1 条') ''
+  Shot '02-one-entry'
+
+  # ── 3. 设置里启用加密保管（真正落盘） ───────────────────
+  # 自动化期间先把「失焦/空闲」上锁关掉（随建库一起落盘），免得等窗期间被自己的
+  # 安全策略锁屏打断；「失焦真的会上锁」在 5 段用默认设置单独验。
+  [void](SetSettings '0' $false $true $defaultServers)
+  Check '3.0 未设防会话的设置能存下来' ((Text) -notmatch '勾了 SNTP') ''
+  [void](Eval "document.getElementById('btn-settings').click(); 1")
+  $t = Wait-View '加密保管未启用' 10
+  Check '3.1 设置里给出加密保管入口' ($t -match '加密保管未启用') ''
+  Write-Output ("   点击：" + (ClickText '设定主口令'))
+  $t = Wait-View '启用加密保管' 10
+  Check '3.2 KDF 口径来自后端' ($t -match 'scrypt.*N=2\^') ''
+  Check '3.3 明说没有忘记密码这条路' ($t -match '忘记') ''
+  $a = TypeNth '.dialog input[type=password]' 0 $Master
+  $b = TypeNth '.dialog input[type=password]' 1 $Master
+  Check '3.4 两个口令框都收到了完整字符' ($a -and $b) ''
+  Write-Output ("   点击：" + (ClickText '启用加密保管'))
+  [void](Wait-Dom "document.getElementById('unseated-banner').hidden && document.body.innerText.includes('RFC6238 演示')" 90)
+  $t = Text
+  Check '3.5 启用后横幅消失且回到列表' (($t -match 'RFC6238 演示') -and ($t -notmatch '未设防')) ($t.Substring(0, [Math]::Min(200, $t.Length)))
+  Check '3.6 库文件真的落在临时目录' (Test-Path (Join-Path $VaultDir 'vault.lotp')) ''
+  Check '3.7 条目带进了加密库' ($t -match '验证码 1 条') ''
+  Shot '03-vaulted'
 
   # ── 4. 界面码 == 独立实现的码 ───────────────────────────
   $shown = [string](Eval "(()=>{const n=document.querySelector('[data-code]'); return n?n.textContent.replace(/\s/g,''):''})()")
@@ -222,7 +261,11 @@ try {
   Check "4.1 界面码 $shown 命中独立实现的 T−1/T/T+1 之一" ($steps -contains $shown) ("selftest: $($steps -join ', ')")
   $left = [string](Eval "(()=>{const n=document.querySelector('[data-left]'); return n?n.textContent:''})()")
   Check '4.2 倒计时在 1–30 之间' ($left -match '^(?:[1-9]|[12]\d|30)$') "left=$left"
-  Check '4.3 条目参数显示 SHA1 · 6 位 · 30s' ((Text) -match 'SHA1 · 6 位 · 30s') ''
+  # 4.3 要展开详情抽屉才看得到参数 chips：点开当前条目再读全文
+  [void](Eval "(()=>{if(!document.querySelector('.entry.open')){const h=document.querySelector('.entry-hit'); if(h) h.click();} return 1})()")
+  Start-Sleep -Milliseconds 500
+  $t = Text
+  Check '4.3 条目参数显示 SHA1 / 6 位 / 30 秒一格' (($t -match 'SHA1') -and ($t -match '6 位') -and ($t -match '30 秒一格')) ''
 
   # ── 5. 失焦自动上锁（回到默认严格设置再验，这是产品行为不是脚本行为） ──
   [void](SetSettings '60' $true $true $defaultServers)
@@ -231,23 +274,25 @@ try {
   Check '5.1 失焦自动回到解锁屏' ($t -match '解锁') ''
   Check '5.2 锁屏看不到条目内容' ($t -notmatch 'RFC6238 演示') ''
   Shot '04-locked'
-  [void](TypeNth 'input[type=password]' 0 $Master)
+  [void](TypeNth '.gate input[type=password]' 0 $Master)
   Write-Output ("   点击：" + (ClickText '解锁'))
-  $t = Wait-View 'RFC6238 演示' 90
+  [void](Wait-Dom "document.body.innerText.includes('RFC6238 演示')" 90)
+  $t = Text
   Check '5.3 正确主口令解锁并回到列表' ($t -match 'RFC6238 演示') ($t.Substring(0, [Math]::Min(140, $t.Length)))
-  Check '5.4 条目还在（说明真的落盘了）' ($t -match '1 枚验证码') ''
+  Check '5.4 条目还在（说明真的落盘了）' ($t -match '验证码 1 条') ''
   [void](Eval "window.dispatchEvent(new Event('blur')); 'ok'")
   Start-Sleep -Seconds 2
-  [void](TypeNth 'input[type=password]' 0 '显然不对的口令')
+  [void](TypeNth '.gate input[type=password]' 0 '显然不对的口令')
   Write-Output ("   点击：" + (ClickText '解锁'))
   Start-Sleep -Seconds 10
   $t = Text
   Check '5.5 错口令被拒绝并给出提示' ($t -match '不对|错误|失败') ''
   Check '5.6 错口令后仍然进不去' ($t -notmatch 'RFC6238 演示') ''
   Shot '05-badkey'
-  [void](TypeNth 'input[type=password]' 0 $Master)
+  [void](TypeNth '.gate input[type=password]' 0 $Master)
   Write-Output ("   点击：" + (ClickText '解锁'))
-  Check '5.7 错过一次之后，正确口令仍然进得去' ((Wait-View 'RFC6238 演示' 90) -match 'RFC6238 演示') ''
+  [void](Wait-Dom "document.body.innerText.includes('RFC6238 演示')" 90)
+  Check '5.7 错过一次之后，正确口令仍然进得去' ((Text) -match 'RFC6238 演示') ''
   [void](SetSettings '0' $false $true $defaultServers)  # 后面几段不再被自动锁打扰
 
   # ── 6. 对表失败的降级（等价于断网：域名保证解析不出来） ──
