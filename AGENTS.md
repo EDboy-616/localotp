@@ -2,7 +2,7 @@
 
 **先读这一页，再读 [`HANDOFF.md`](./HANDOFF.md)**（状态、命令、踩坑表、验收对照）。`README.md` 是给用户看的能力与边界，`DESIGN.md` 是开工前的设计稿（已有两处被实现取代，别照它写代码）。
 
-一句话现状：**v0.2.0 = Windows 桌面端 TOTP 出码器 + 本机加密保管库（界面为「晨光纸白」）；首启是未设防会话，主口令在设置面板里由用户自行启用；无导入导出**。
+一句话现状：**v0.3.0 = Windows 桌面端 TOTP 出码器 + 本机加密保管库（界面为「晨光纸白」）；首启是未设防会话，主口令在设置面板里由用户自行启用；导入导出已落地（备份中心：Aegis 明文/加密 JSON 与 `otpauth-migration://` 双向、GA 迁移二维码渲染；能力与边界见 `README.md` §2.1，遗留缺口见 `HANDOFF.md`「0.3.0 未解决清单」）**。
 
 ## 为什么这个仓库规矩多
 
@@ -20,7 +20,7 @@
 ## 五条铁律（不可协商，前四条会被 pre-commit 拦）
 
 1. **不读、不写、不引用真实凭据。** 本机另有一套加密凭据体系，它的**路径与内容都不属于本仓库**（连"顺手读一下确认字段"也不行）。本 App 与它没有任何程序化通道 —— 这是设计，不是待办。
-2. **测试只用公开常量。** RFC 6238 附录 B 表 1（`GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ` 一族）与 RFC 4226 附录 D。要新种子就自己造随机串放临时目录。
+2. **测试只用公开常量。** RFC 6238 附录 B 表 1（`GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ` 一族）与 RFC 4226 附录 D；RFC 覆盖不到的格式（如 `otpauth-migration://`）允许用**公开仓库的公开演示向量**（scito/extract_otp_secrets 的 `example_export.txt` 一族），出处必须逐条注明在测试文件头 —— `tests/migration.test.ts` / `tests/qr.test.ts` 已是这么用的口径。要新种子就自己造随机串放临时目录。
 3. **口令与种子不回显。** 脚本/日志里只报长度、报"对不对"，永不报内容。`tools/*.ps1` 已经这么做，保持。
 4. **`vault.lotp` / `clock.json` 永不入库**（`.gitignore` 已挡；`scripts/check-no-secret.mjs` 会再拦一道）。
 5. **`tools/` 是开发脚手架**：不进产品、不进 bundle、不进 Rust 依赖图。里面那条 `LOCALOTP_VAULT_DIR` 旁路只在 `#[cfg(debug_assertions)]` 下存在，**别为了测试方便挪到 release**；便宜 KDF 只对临时目录生效，落到真库目录一律满档 scrypt。
@@ -30,7 +30,7 @@
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"   # cargo 一般不在 PATH
 pnpm install          # prepare 会把 core.hooksPath 指到 .githooks
-pnpm verify           # 泄密扫描 + tsc + 前端 133 测试 + Rust 35 测试，一条命令
+pnpm verify           # 泄密扫描 + tsc + 前端测试 + Rust 测试，一条命令（条数随版本走，不写死在文档里，以输出为准）
 ```
 
 **跑 `pnpm verify` 绿了再提交。** 只想跑单项：`pnpm test` / `pnpm test:rust`（注意必须带 `--workspace`，这个脚本已经带）/ `pnpm check:secrets`。
@@ -54,7 +54,7 @@ pnpm verify           # 泄密扫描 + tsc + 前端 133 测试 + Rust 35 测试�
 
 ## v1.1 的既定顺序（要插队先说明理由）
 
-1. **导入导出 + 备份通道**（Aegis 加密 JSON、`otpauth-migration://`）—— 现在"只能录进来、没有出口"是最大的风险面，比任何功能缺失都严重。
+1. **导入导出 + 备份通道**（Aegis 加密 JSON、`otpauth-migration://`）—— **已完成，随 0.3.0 发版**（当初"只能录进来、没有出口"是最大的风险面，比任何功能缺失都严重）。
 2. 二维码识别（`zxing-wasm`，本地跑，绝不上传）。
 3. 托盘 + 自启 + 全局热窗。
 4. 恢复码缺口提醒。

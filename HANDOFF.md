@@ -4,12 +4,12 @@
 
 ## 一句话状态
 
-**v0.3.0（2026-11-22）已发版：v1.1 第 1 项「导入导出 + 备份通道」完成 —— Aegis 明文/加密 JSON 与 `otpauth-migration://` 双向全通（`src/core/aegis.ts` + `migration.ts` + `base64.ts` 明文层、Rust crate `lotp-aegis` 加密层），GA 迁移链接二维码渲染落地（未加密种子、默认遮蔽、知悉闸门），导入纯逻辑（查重键 / planImport / 迁移候选剥离）已从 app.ts 移进 `src/core/import.ts`，`src/app.ts` 只剩 UI 调用层。算法口径由两套完全独立的实现互证，界面路径由真窗口端到端冒烟覆盖（导入导出路径走 `tools\io-check.ps1`）。当前分支 `demo1`，本批已提交；前端与 Rust 测试全绿 —— 条数随版本走，不写死在文档里，以最近一次 `pnpm test` / `pnpm test:rust` 输出为准。细节与边界见 CHANGELOG [0.3.0]。**
+**v0.3.0（2026-11-23）已发版并终审通过：v1.1 第 1 项「导入导出 + 备份通道」完成 —— Aegis 明文/加密 JSON 与 `otpauth-migration://` 双向全通（`src/core/aegis.ts` + `migration.ts` + `base64.ts` 明文层、Rust crate `lotp-aegis` 加密层），GA 迁移链接二维码渲染落地（未加密种子、默认遮蔽、知悉闸门），导入纯逻辑（查重键 / planImport / 迁移候选剥离）已从 app.ts 移进 `src/core/import.ts`，`src/app.ts` 只剩 UI 调用层。算法口径由两套完全独立的实现互证，界面路径由真窗口端到端冒烟覆盖（导入导出路径走 `tools\io-check.ps1`）。终审通过、无阻断问题；合并前终检全面通过并已修两处（`tools/io-check.ps1` devPort 解析借用、CHANGELOG 泄密扫描文件数，提交 10c377b）—— **结论：`b4bfb75..HEAD`（demo1 @ 10c377b）可并入 main**。遗留的非阻断缺口逐条固化在下方「0.3.0 未解决清单」一节。前端与 Rust 测试全绿 —— 条数随版本走，不写死在文档里，以最近一次 `pnpm test` / `pnpm test:rust` 输出为准。细节与边界见 CHANGELOG [0.3.0]。**
 
 ## 铁律（违反其中任何一条，这个项目的存在理由就没了）
 
 1. **不读、不复制、不引用真实凭据。** 本机另有一套加密凭据体系（Obsidian 库里的密文容器 + `$DSH_HOME\secure\` 下的明文正本）——**它的具体地址不属于本仓库，这是有意的，连路径都不要写**。本仓库的任何代码路径都不该去读那个容器或正本，连"顺手看一眼确认字段"也不行。本 App 与密码本之间没有任何程序化通道，这是设计，不是遗漏。
-2. **不要把任何真实种子写进代码、测试、日志、截图、提交信息、对话。** 测试与冒烟只用 RFC 6238/4226 的官方演示种子 `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`（它是公开文档里的常量，谁都能查到）。
+2. **不要把任何真实种子写进代码、测试、日志、截图、提交信息、对话。** 测试与冒烟只用 RFC 6238/4226 的官方演示种子 `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`（它是公开文档里的常量，谁都能查到）。RFC 覆盖不到的格式（如 `otpauth-migration://`）允许用**公开仓库的公开演示向量**（scito/extract_otp_secrets 的 `example_export.txt` 一族），出处必须逐条注明在测试文件头 —— 这是 0.3.0 终审补明的口径，`tests/migration.test.ts` / `tests/qr.test.ts` 已经这么用。
 3. **口令不回显**：`tools/*.ps1` 里连调试信息都只报字符数，不报内容。保持这个习惯。
 4. **`tools/` 是开发脚手架，不进产品、不进 bundle。** 里面那个 `LOCALOTP_VAULT_DIR` 旁路只在 `#[cfg(debug_assertions)]` 下编译，正式构建没有这条通路 —— 不要为了测试方便把它挪到 release。
 5. **debug 构建的便宜 KDF（`dev_default()`，N=2^14）只对"明确指定的临时目录"生效**；落到 `%APPDATA%` 真库目录时一律满档 N=2^17。别放开这个条件，否则一次随手 `tauri dev` 就会把用户真库的 KDF 弱化。
@@ -102,10 +102,24 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 
 将来真要推上去，顺序是：`pnpm check:secrets` 全仓扫一遍 → 人工确认 README/DESIGN 里那几段关于"与密码本脱钩"的表述你愿意公开 → `git remote add origin …` → `git push -u origin main`。`.github/workflows/ci.yml` 已经写好，**推上去那天才开始跑**（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；测试条数随版本走，不写死在文档与 workflow 名里），在那之前它是死文件，别以为 CI 在保护你。
 
+## 0.3.0 未解决清单（终审/终检批输出，2026-11-23 固化）
+
+以下是 0.3.0 终审与合并前终检的逐条结论，原样存档；每条末尾的【状态】是本次文档同步时的处理进展（以本文档所在提交为准），接手者按状态决定要不要再动。前 3 条是能力缺口（多数需用户参与），第 4 条是提交纪律留痕，其余是文档口径问题。
+
+1. **showSaveFilePicker 在真机 WebView2 的可用性未验（Blob 兜底在位）** —— `io-check.ps1` 步骤[1] 的 `typeof` 检查发生在步骤[0] shim 替换之后（shim 无条件覆盖 `window.showSaveFilePicker`），验不出原生可用性；Blob + `a[download]` 兜底在位（`src/app.ts:1595`）。【状态】未解决，需真机手工验一次。
+2. **plugin-dialog 后备通道未实现**。【状态】未解决（showSaveFilePicker 与 Blob 兜底两条通路就位后未触发过，优先级低）。
+3. **与真实 Aegis 导出文件互测、手机 Aegis 人肉对码（需用户参与）**。【状态】未解决，等用户（对照上方验收表 #4 与 v1.1 验收的「未覆盖」行）。
+4. **[medium] 提交 74b71df（tools/io-check.ps1）：提交信息与内容不匹配** —— 标题正文逐字重复 4fd78f6（@returns {never} + 二维码渲染），但 diff 只有 io-check.ps1 的 dev server 等待启动、trap 清理与收尾合并 63 行，信息里只字未提 —— 疑为 rebase 拆分残留，「每条提交说清为什么」对这条不成立。【状态】存档不修：不改写已有历史；教训是 rebase/拆分提交之后，逐条核对提交信息与 diff 对得上。
+5. **[medium] AGENTS.md:5：一句话现状仍写「v0.2.0 … 无导入导出」，0.3.0 发版后已失实** —— 本批更新了 HANDOFF/README/CHANGELOG 三处文档却漏了这份给 agent 的第一页文档，能力边界表述错误。【状态】已修（本次文档同步把 AGENTS.md 一句话现状更新为 0.3.0，顺带去掉其中写死的测试条数、给 v1.1 第 1 项打上已完成标记）。
+6. **[low] tools/io-check.ps1:92：else 分支 `[int]$Match` 引用不存在的自动变量（$Matches 少了 s，恒为 null→0），devUrl 一旦不带端口会去探 0 端口** —— 当前 devUrl 恒为 localhost:5173，属潜伏死代码。【状态】已修：终检批 10c377b 改为 devUrl 无端口当场 throw（`io-check.ps1:92-95`），此条为终审时快照存档，勿重复追。
+7. **[low] CHANGELOG.md:5：版本头标「[0.3.0] — 2026-11-22」，但同节「发版结账」写 2026-11-23 实跑、发版提交 1a87036 时间戳也是 11-23 00:34 (+0800)，日期自相矛盾**。【状态】已修（本次文档同步把 0.3.0 版本头改为 2026-11-23，与发版提交时间戳一致）。
+8. **[low] tests/qr.test.ts:21-22：复用了 scito/extract_otp_secrets 的公开演示向量（raspberrypi 条目），不属于 AGENTS 铁律②明列的 RFC 6238/4226 两个来源** —— 该向量是公开合成演示数据且基线 `tests/migration.test.ts` 文件头已注明出处，非真实凭据、泄密扫描绿，但「允许的种子来源」文字没把这条路写进去，下批照抄仍会踩口径。【状态】已修（本次文档同步把 AGENTS.md 铁律②与 HANDOFF 铁律 2 补上「公开仓库公开演示向量 + 出处注明」这条通道；测试文件本身不动）。
+9. **[low] README.md:48 / CHANGELOG.md:28：声称「可显示二维码供 GA 手机端扫码导入」但未写容量边界** —— 一次渲染整批迁移链接，条目多时必超 QR v40 @ 纠错 M 容量（约 2.3KB，约 10 条量级）→ 显式报错不截断（`tests/qr.test.ts` 钉住、行为诚实），但大库用户预期会落空且文档未交代。【状态】已修（本次文档同步在 README §2.1 与 CHANGELOG 二维码节补上容量边界与「分批导出」指引）。
+
 ## 下一步（v1.1 的顺序，别打乱）
 
-1. **导入导出 + 备份通道 —— 已完成并随 0.3.0 发版**：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；GA 迁移链接二维码渲染落地（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）；导入纯逻辑已进 `src/core/import.ts`（查重键 / planImport / 迁移候选剥离规则，GA 导出→回灌同键语义有测试钉住）；能力与边界见 CHANGELOG [0.3.0]。剩尾巴：① `tools/smoke.ps1` 主冒烟仍未含导入导出路径（真窗口覆盖走 `tools/io-check.ps1`）；② 原生保存对话框的「指定目录 / 感知取消」未验（`showSaveFilePicker` 在真机 WebView2 的可用性已由 `io-check.ps1` 验过，自动化用内存 shim 顶替，Blob + `a[download]` 兜底已就位）；③ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；④ 与真实 Aegis 应用导出文件的互测未做。
-2. 二维码识别（`zxing-wasm`，本地跑，不上传）—— **未动工**。
+1. **导入导出 + 备份通道 —— 已完成并随 0.3.0 发版**：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；GA 迁移链接二维码渲染落地（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）；导入纯逻辑已进 `src/core/import.ts`（查重键 / planImport / 迁移候选剥离规则，GA 导出→回灌同键语义有测试钉住）；能力与边界见 CHANGELOG [0.3.0]。剩尾巴：① `tools/smoke.ps1` 主冒烟仍未含导入导出路径（真窗口覆盖走 `tools/io-check.ps1`）；② `showSaveFilePicker` 在真机 WebView2 的原生可用性未验 —— `io-check.ps1` 的 typeof 检查发生在 shim 替换之后，验不出原生（原生对话框的「指定目录 / 感知取消」同样未验，自动化用内存 shim 顶替；Blob + `a[download]` 兜底在位）；③ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；④ 与真实 Aegis 导出文件互测、手机 Aegis 人肉对码未做（需用户参与）。逐条最新状态以「0.3.0 未解决清单」一节为准。
+2. 二维码识别（`zxing-wasm`，本地跑，不上传）—— **未动工**（0.3.0 做的是迁移导出的二维码**渲染**，与识别是两件事，别混）。
 3. 托盘 + 自启 + 全局热窗。
 4. 恢复码缺口的显式提醒（GitHub 这类站点只有种子没有恢复码 = 单点）。
 5. 手机端：复用 `src/core/`（这正是它不 import 平台 API 的回报），只做"出码器"，不做密码管理器。
