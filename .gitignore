@@ -12,3 +12,9 @@ clock.json
 
 .DS_Store
 Thumbs.db
+
+# 开发期脚手架产物（tools/ 下的截图与冒烟日志），不入库
+shot-*.png
+dev-run.log
+
+smoke-*.png

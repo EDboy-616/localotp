@@ -142,7 +142,3 @@ describe('buildOtpauthUri 往返', () => {
     expect(parsed.uri.secretBase32).toBe(LONG)
   })
 })
-
-function long20(): string {
-  return LONG
-}

@@ -20,6 +20,8 @@ export type UnlockError =
 
 export interface VaultStatus {
   exists: boolean
+  /** Rust 后端会给三态；内存后端也给。缺省时按 exists 推。 */
+  state?: 'locked' | 'unlocked' | 'absent'
   formatVersion: number | null
 }
 
@@ -59,7 +61,12 @@ export function createMemoryBackend(seed?: VaultPayload): VaultBackend & { dump(
 
   return {
     async status() {
-      return { exists: data !== null, formatVersion: data?.version ?? null }
+      // 与 Rust 后端的 Status 同形：exists 说明盘上有没有库，state 说明会话状态。
+      return {
+        exists: data !== null,
+        state: (data === null ? 'absent' : unlocked ? 'unlocked' : 'locked') as VaultStatus['state'],
+        formatVersion: data?.version ?? null,
+      }
     },
     async init(master, payload) {
       if (data !== null) throw Object.assign(new Error('vault already exists'), { unlockKind: 'failed' as const })

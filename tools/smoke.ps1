@@ -1,0 +1,306 @@
+<#
+  P4+P5 端到端冒烟：驱动真实 WebView2 窗口，把「只有打开界面才能验」的路径变成断言。
+
+  它会：没有调试端口时自己拉起 src-tauri\target\debug\localotp.exe（带
+  LOCALOTP_VAULT_DIR=<临时目录>，只有 debug 构建认这个变量，正式构建没有这条通路），
+  跑完自己收掉；已有 dev 实例在跑就复用它。开头会把临时目录清空并刷新页面，
+  所以可以反复跑。**只会动临时目录，绝不碰 %APPDATA% 里的真库。**
+
+  关于自动上锁：产品默认「失焦即锁」，而我每敲一条 pwsh 都会从窗口手里抢走焦点，
+  于是表单会被自己的安全策略清掉。所以脚本在验完失焦上锁之后，暂时把这两条关掉，
+  跑完后面的段落；这样测的是同一套代码路径，只是不被我的自动化手势打断。
+
+  用法： pwsh -NoProfile -File tools/smoke.ps1 [-Keep]
+#>
+param(
+  [int]$Port = 9223,
+  [string]$Match = '5173',
+  [string]$Master = 'smoke-主口令-1234',
+  [string]$DemoSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', # RFC 6238 官方向量里的种子，不是任何真实站点的
+  [string]$VaultDir = (Join-Path $env:TEMP 'lotp-smoke'),
+  [switch]$Keep
+)
+
+$ErrorActionPreference = 'Stop'
+$script:failures = 0
+$script:ws = $null
+$script:id = 0
+$script:launched = $null # 自己拉起来的进程才由自己收掉
+$root = (Resolve-Path "$PSScriptRoot\..").Path
+$defaultServers = 'pool.ntp.org, ntp.aliyun.com, cn.pool.ntp.org'
+
+# ---------------------------------------------------------------- CDP 通路
+
+function Try-Connect {
+  try {
+    $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -TimeoutSec 3
+    $page = $targets | Where-Object { $_.type -eq 'page' -and $_.url -like "*$Match*" } | Select-Object -First 1
+    if (-not $page) { return $false }
+    $script:ws = New-Object System.Net.WebSockets.ClientWebSocket
+    $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+    return $true
+  } catch { return $false }
+}
+
+function Launch-DevExe {
+  $exe = Join-Path $root 'src-tauri\target\debug\localotp.exe'
+  if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
+  Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
+  $env:LOCALOTP_VAULT_DIR = $VaultDir
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+  $script:launched = Start-Process -FilePath $exe -PassThru
+  Write-Output "自己拉起 localotp.exe (pid $($script:launched.Id))，库目录 $VaultDir"
+}
+
+function Connect {
+  for ($i = 0; $i -lt 4; $i++) { if (Try-Connect) { return }; Start-Sleep -Milliseconds 400 }
+  Launch-DevExe
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Seconds 1; if (Try-Connect) { return } }
+  throw "拉起来之后仍然连不上 CDP（端口 $Port）"
+}
+
+function Cdp([string]$method, [hashtable]$params = @{}) {
+  $script:id++
+  $mine = $script:id
+  $obj = [ordered]@{ id = $mine; method = $method; params = $params }
+  $bytes = [Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress -Depth 10))
+  $seg = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$bytes)
+  $script:ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).Wait()
+  $buf = New-Object byte[] 8MB
+  for ($i = 0; $i -lt 800; $i++) {
+    $sb = New-Object Text.StringBuilder
+    do {
+      $s2 = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$buf)
+      $res = $script:ws.ReceiveAsync($s2, [Threading.CancellationToken]::None).Result
+      [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $res.Count))
+    } while (-not $res.EndOfMessage)
+    $msg = $sb.ToString() | ConvertFrom-Json
+    if ($msg.id -eq $mine) { return $msg }
+  }
+  throw "等不到 $method 的响应"
+}
+
+function Eval([string]$expr) {
+  $msg = Cdp 'Runtime.evaluate' @{ expression = $expr; returnByValue = $true; awaitPromise = $true }
+  if ($msg.result.exceptionDetails) { throw "页面求值抛错：$($msg.result.exceptionDetails.text) — $expr" }
+  return $msg.result.result.value
+}
+
+function Text { [string](Eval 'document.body.innerText') }
+
+function Shot([string]$name) {
+  $msg = Cdp 'Page.captureScreenshot' @{ format = 'png' }
+  $p = Join-Path $root "smoke-$name.png"
+  [IO.File]::WriteAllBytes($p, [Convert]::FromBase64String($msg.result.data))
+  Write-Host "   截图 smoke-$name.png"
+}
+
+# ---------------------------------------------------------------- 交互小工具
+
+function ClickText([string]$pattern) {
+  $js = $pattern | ConvertTo-Json   # 必须 JSON 化，否则 new RegExp(建立保管库) 是语法错误
+  [string](Eval "(()=>{const b=[...document.querySelectorAll('button')].find(x=>new RegExp($js).test(x.textContent.trim())); if(!b) return 'NOBUTTON'; b.click(); return b.textContent.trim()})()")
+}
+
+function ClickFab {
+  [string](Eval "(()=>{const f=document.querySelector('.fab'); if(f){f.click(); return 'fab'} const b=[...document.querySelectorAll('button')].find(x=>/^\s*[+＋]\s*$/.test(x.textContent.trim())); if(b){b.click(); return 'button'} return 'NOBUTTON'})()")
+}
+
+function TypeNth([string]$selector, [int]$i, [string]$value) {
+  $j = $selector | ConvertTo-Json
+  $ok = Eval "(()=>{const ns=[...document.querySelectorAll($j)]; const n=ns[$i]; if(!n) return 'NOFIELD'; n.value=''; n.focus(); return document.activeElement===n?'ok':'NOFOCUS'})()"
+  if ($ok -ne 'ok') { Write-Host "   (第 $i 个 «$selector» 不可用：$ok)"; return $false }
+  [void](Cdp 'Input.insertText' @{ text = $value })
+  $got = [int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i]? ns[$i].value.length : -1})()")
+  # 只报长度，不报内容：口令不回显是规矩，冒烟脚本也一样
+  Write-Host "   [$selector][$i] 写入 $($value.Length) 字符 → 字段现有 $got"
+  return ($got -eq $value.Length)
+}
+
+# 直接改设置表单里的控件（保存按钮点下去才落盘），用来在自动化期间暂时关掉「失焦上锁」
+function SetSettings([string]$autoLockValue, [bool]$blurLock, [bool]$sntpOn, [string]$servers) {
+  [void](Eval "(()=>{const b=[...document.querySelectorAll('header button')].find(x=>(x.title||'').includes('设置')); b&&b.click()})()")
+  Start-Sleep -Milliseconds 500
+  $js = @"
+(()=>{
+  const o=document.querySelector('.overlay'); if(!o) return 'NOOVERLAY';
+  const sels=[...o.querySelectorAll('select')];
+  const cbs=[...o.querySelectorAll('input[type=checkbox]')];
+  const txt=o.querySelector('input[type=text]');
+  if('$autoLockValue' !== '' && sels[0]) sels[0].value='$autoLockValue';
+  if(cbs[0]) cbs[0].checked=$($blurLock.ToString().ToLower());
+  if(cbs[1]) cbs[1].checked=$($sntpOn.ToString().ToLower());
+  if(txt){ txt.value=''; }
+  return JSON.stringify({sel:sels.length, cb:cbs.length, hasTxt:!!txt, auto:sels[0]?.value});
+})()
+"@
+  $state = [string](Eval $js)
+  if ($servers) {
+    # 服务器名要用真插入走一遍，免得又被 React 式的受控组件想当然（这里是原生 input，直接赋值即可）
+    [void](Eval "(()=>{const n=document.querySelector('.overlay input[type=text]'); if(n){n.value=$($servers | ConvertTo-Json); n.dispatchEvent(new Event('input',{bubbles:true}))}; return !!n})()")
+  }
+  Write-Host "   设置表单：$state"
+  [void](ClickText '^保存设置$')
+  Start-Sleep -Milliseconds 400
+  [void](ClickText '^关闭$')
+  Start-Sleep -Milliseconds 300
+  return $state -ne 'NOOVERLAY'
+}
+
+function Check([string]$name, $ok, [string]$detail = '') {
+  if ($ok) { Write-Output "  ok    $name" }
+  else { $script:failures++; Write-Output "  FAIL  $name   $detail" }
+}
+
+function Wait-View([string]$pattern, [int]$seconds = 40) {
+  for ($i = 0; $i -lt $seconds; $i++) {
+    $t = Text
+    if ($t -match $pattern) { return $t }
+    Start-Sleep -Seconds 1
+  }
+  return (Text)
+}
+
+# ---------------------------------------------------------------- 跑
+
+Write-Output ''
+Write-Output '═══ LocalOTP 端到端冒烟（真实窗口 + 真实落盘）═══'
+Connect
+Write-Output ("页面：" + (Eval 'location.href'))
+try {
+  # ── 0. 复位：临时目录清空 + 刷新，让每一轮都从「首启」开始 ──
+  [void](Eval "window.localStorage.clear(); 'ok'")
+  Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
+  [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
+  Start-Sleep -Seconds 2
+
+  # ── 1. 首启 ─────────────────────────────────────────────
+  $t = Wait-View '设置主口令|库里还没有'
+  Check '1.1 首屏是「设置主口令」' ($t -match '设置主口令') ($t.Substring(0, [Math]::Min(140, $t.Length)))
+  Check '1.2 首屏没有任何预置条目' ($t -notmatch '枚验证码') ''
+  Check '1.3 没有残留的「正在初始化」占位' ($t -notmatch '正在初始化') ''
+  Check '1.4 明说这是空库' ($t -match '全新且空') ''
+  Check '1.5 KDF 口径来自后端' ($t -match 'scrypt.*N=2\^') ''
+  Shot '01-setup'
+
+  # ── 2. 建库 → 空列表 ────────────────────────────────────
+  $a = TypeNth 'input[type=password]' 0 $Master
+  $b = TypeNth 'input[type=password]' 1 $Master
+  Check '2.1 两个口令框都收到了完整字符' ($a -and $b) ''
+  Write-Output ("   点击：" + (ClickText '建立保管库'))
+  $t = Wait-View '还没有条目|库里还没有'
+  Check '2.2 建库后落到空列表' ($t -match '还没有条目|库里还没有') ($t.Substring(0, [Math]::Min(200, $t.Length)))
+  Check '2.3 计数是 0' ($t -match '0 枚验证码') ''
+  Shot '02-empty'
+
+  # 之后要填不少表；先把「失焦/空闲」上锁关掉，免得我的自动化抢焦点把用户刚填的东西清空。
+  # 「失焦真的会上锁」这条在 5 段用默认设置单独验。
+  [void](SetSettings '0' $false $true $defaultServers)
+  Check '2.4 设置能存下来（自动化期间暂时关掉自动锁）' ((Text) -notmatch '勾了 SNTP') ''
+
+  # ── 3. 录入演示条目 ─────────────────────────────────────
+  Write-Output ("   点击：" + (ClickFab))
+  $t = Wait-View '加入保管库' 12
+  $flds = [string](Eval "document.querySelectorAll('.overlay input').length")
+  Check '3.1 录入表单打开了' ($t -match '加入保管库' -and [int]$flds -ge 4) "overlay input 数=$flds"
+  [void](TypeNth '.overlay input' 0 'RFC6238 演示')
+  [void](TypeNth '.overlay input' 1 'vector@example.com')
+  [void](TypeNth '.overlay textarea' 0 $DemoSecret)
+  Start-Sleep -Milliseconds 900
+  Check '3.2 表单实时预览出一枚 6 位码' ((Text) -match '\d{3}\s?\d{3}') ''
+  Write-Output ("   点击：" + (ClickText '加入保管库'))
+  $t = Wait-View 'RFC6238 演示'
+  Check '3.3 列表出现这条' ($t -match 'RFC6238 演示') ''
+  Check '3.4 计数变成 1' ($t -match '1 枚验证码') ''
+  Shot '03-one-entry'
+
+  # ── 4. 界面码 == 独立实现的码 ───────────────────────────
+  $shown = [string](Eval "(()=>{const n=document.querySelector('[data-code]'); return n?n.textContent.replace(/\s/g,''):''})()")
+  $node = (& node (Join-Path $root 'scripts\selftest.mjs') $DemoSecret 2>$null) -join "`n"
+  # 对码表长这样：「  T−1  029434」「  T    295139      <- 当前这一格」「  T+1  135910」
+  $steps = @([regex]::Matches($node, '^\s+T\S*\s+(\d{6})', 'Multiline') | ForEach-Object { $_.Groups[1].Value })
+  Check "4.1 界面码 $shown 命中独立实现的 T−1/T/T+1 之一" ($steps -contains $shown) ("selftest: $($steps -join ', ')")
+  $left = [string](Eval "(()=>{const n=document.querySelector('[data-left]'); return n?n.textContent:''})()")
+  Check '4.2 倒计时在 1–30 之间' ($left -match '^(?:[1-9]|[12]\d|30)$') "left=$left"
+  Check '4.3 条目参数显示 SHA1 · 6 位 · 30s' ((Text) -match 'SHA1 · 6 位 · 30s') ''
+
+  # ── 5. 失焦自动上锁（回到默认严格设置再验，这是产品行为不是脚本行为） ──
+  [void](SetSettings '60' $true $true $defaultServers)
+  [void](Eval "window.dispatchEvent(new Event('blur')); 'ok'")
+  $t = Wait-View '解锁' 20
+  Check '5.1 失焦自动回到解锁屏' ($t -match '解锁') ''
+  Check '5.2 锁屏看不到条目内容' ($t -notmatch 'RFC6238 演示') ''
+  Shot '04-locked'
+  [void](TypeNth 'input[type=password]' 0 $Master)
+  Write-Output ("   点击：" + (ClickText '解锁'))
+  $t = Wait-View 'RFC6238 演示' 90
+  Check '5.3 正确主口令解锁并回到列表' ($t -match 'RFC6238 演示') ($t.Substring(0, [Math]::Min(140, $t.Length)))
+  Check '5.4 条目还在（说明真的落盘了）' ($t -match '1 枚验证码') ''
+  [void](Eval "window.dispatchEvent(new Event('blur')); 'ok'")
+  Start-Sleep -Seconds 2
+  [void](TypeNth 'input[type=password]' 0 '显然不对的口令')
+  Write-Output ("   点击：" + (ClickText '解锁'))
+  Start-Sleep -Seconds 10
+  $t = Text
+  Check '5.5 错口令被拒绝并给出提示' ($t -match '不对|错误|失败') ''
+  Check '5.6 错口令后仍然进不去' ($t -notmatch 'RFC6238 演示') ''
+  Shot '05-badkey'
+  [void](TypeNth 'input[type=password]' 0 $Master)
+  Write-Output ("   点击：" + (ClickText '解锁'))
+  Check '5.7 错过一次之后，正确口令仍然进得去' ((Wait-View 'RFC6238 演示' 90) -match 'RFC6238 演示') ''
+  [void](SetSettings '0' $false $true $defaultServers)  # 后面几段不再被自动锁打扰
+
+  # ── 6. 对表失败的降级（等价于断网：域名保证解析不出来） ──
+  [void](SetSettings '' $false $true 'localotp.invalid.test')
+  $t = Text
+  Check '6.1 能把 NTP 服务器改成必然失败的域名' ($t -match 'RFC6238 演示') ''
+  Write-Output ("   点击：" + (ClickText '对表'))
+  # 解析超时 + 网络超时，最坏要等一会儿；轮询到出现失败提示为止
+  $failed = $false
+  for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Seconds 1
+    if ((Text) -match '对表失败') { $failed = $true; break }
+  }
+  $t = Text
+  Check '6.2 明说对表失败（不假装成功）' $failed ($t.Substring(0, [Math]::Min(200, $t.Length)))
+  $shown2 = [string](Eval "(()=>{const n=document.querySelector('[data-code]'); return n?n.textContent.replace(/\s/g,''):''})()")
+  Check '6.3 对表失败后仍然在出码' ($shown2 -match '^\d{6}$') "code=$shown2"
+  $node2 = (& node (Join-Path $root 'scripts\selftest.mjs') $DemoSecret 2>$null) -join "`n"
+  $steps2 = @([regex]::Matches($node2, '^\s+T\S*\s+(\d{6})', 'Multiline') | ForEach-Object { $_.Groups[1].Value })
+  Check "6.4 降级状态下的码 $shown2 仍与独立实现一致" ($steps2 -contains $shown2) ("selftest: $($steps2 -join ', ')")
+  Check '6.5 状态条带上偏差/来源，不是空白' ($t -match '偏差|偏移|未校时') ''
+  Shot '06-degraded'
+  [void](SetSettings '' $false $true $defaultServers)  # 改回默认
+
+  # ── 7. 落盘的东西 ───────────────────────────────────────
+  $f = Join-Path $VaultDir 'vault.lotp'
+  if (Test-Path $f) {
+    $bytes = [IO.File]::ReadAllBytes($f)
+    Check '7.1 文件头是 LOTP1 魔数' ([Text.Encoding]::ASCII.GetString($bytes[0..4]) -eq 'LOTP1') ''
+    $raw = [Text.Encoding]::GetEncoding(28591).GetString($bytes)   # latin1 逐字节映射，搜明文才不漏
+    Check '7.2 文件里搜不到演示种子明文' ($raw -notmatch 'GEZDGNBVGY3TQOJQ') ''
+    Check '7.3 文件里搜不到明文 issuer' ($raw -notmatch 'RFC6238') ''
+    Check '7.4 文件里搜不到主口令' ($raw -notmatch ([regex]::Escape($Master))) ''
+    $cj = Join-Path $VaultDir 'clock.json'
+    if (Test-Path $cj) {
+      $txt = Get-Content $cj -Raw
+      Check '7.5 clock.json 里没有密钥类字段' ($txt -notmatch '(?i)secret|base32') $txt
+      Write-Output "   clock.json = $($txt -replace '\s+', ' ')"
+    } else { Write-Output '   （没有 clock.json：本轮没校时成功？）' }
+    Check '7.6 改过设置后留下 .bak 且没有 .tmp 残留' ((Test-Path "$f.bak") -and -not (Test-Path "$f.tmp")) "bak=$(Test-Path "$f.bak") tmp=$(Test-Path "$f.tmp")"
+    Write-Output "   vault.lotp = $($bytes.Length) 字节 @ $f"
+    if (-not $Keep) { Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue }
+  } else {
+    Check '7.0 临时目录里有 vault.lotp' $false "缺 $f（自动化碰到真库目录以外的路径了吗）"
+  }
+} finally {
+  if ($script:ws) { $script:ws.Dispose() }
+  if ($script:launched -and -not $Keep) {
+    Stop-Process -Id $script:launched.Id -Force -ErrorAction SilentlyContinue
+    Write-Output '（已收掉自己拉起的实例）'
+  }
+}
+
+Write-Output ''
+if ($script:failures -eq 0) { Write-Output '═══ 冒烟全部通过 ═══' } else { Write-Output "═══ 冒烟失败 $($script:failures) 项 ═══" }
+exit $script:failures

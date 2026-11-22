@@ -16,7 +16,7 @@ const kindOf = async (p: Promise<unknown>): Promise<string> =>
 
 describe('首启（用户要求：里面不包含任何东西）', () => {
   it('空目录状态下 status.exists = false', async () => {
-    expect(await makeBackend().status()).toEqual({ exists: false, formatVersion: null })
+    expect(await makeBackend().status()).toEqual({ exists: false, state: 'absent', formatVersion: null })
   })
 
   it('init 之后是零条目库', async () => {
@@ -31,7 +31,9 @@ describe('首启（用户要求：里面不包含任何东西）', () => {
     const b = makeBackend()
     await b.init('pw1')
     await expect(b.init('pw2')).rejects.toThrow(/already exists/)
-    expect(await b.status()).toEqual({ exists: true, formatVersion: 1 })
+    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1 })
+    await b.lock()
+    expect(await b.status()).toEqual({ exists: true, state: 'locked', formatVersion: 1 })
   })
 
   it('空主口令被拒（不给「无口令库」留后门）', async () => {
