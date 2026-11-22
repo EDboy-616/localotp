@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+### 新增：托盘、开机自启与全局热键（v1.1 第 3 项）
+
+三件壳层事一并落地，设置面板新增「托盘与自启」区（只在桌面壳渲染，浏览器模式没有壳、没有这一区）。开关与热键串住 vault payload（老库无新字段照读、全部取保守默认），Rust 只执行决策、不加条目语义校验。
+
+- **托盘（默认开，唯一可见变化）**：tauri 官方 tray-icon + muda（`tray-icon` feature，两只 crate 本就在依赖解析图里，无新增版本）。左键唤出主窗口；右键菜单「显示主窗口 / 立即上锁 / 退出」——「立即上锁」走 `emit → 前端 listen → doLock`，与 `Ctrl+L` 同一条路径，未设防会话与锁定屏下空操作。托盘图标与菜单点击是真机自动化盲区，留人肉验收（见 README §2.2 / HANDOFF）。
+- **关窗到托盘（默认关）**：X 的既有语义（退出）逐字节不变；开了之后 X=隐藏到托盘，隐藏触发真实 `blur` → 失焦锁照旧生效，唤出落在解锁屏（`tray-check` H 段有加密会话实锤断言）。机制口径（评审探针实证，版本钉死）：tao-0.37.3 的 hide 只 `ShowWindow(SW_HIDE)`，不动 WebView2 controller 的 IsVisible（wry-0.57.3 只有 `webview.set_visible` 才调），所以 `visibilityState` 保持 `'visible'`、`visibilitychange` 永不触发——锁走的是 `window.addEventListener('blur')`，不走 visibilitychange。托盘关掉时这项被强制关（前端 `normalizeSettings` 归一化 + Rust 双保险）——没有图标时把窗口藏起来等于窗口凭空消失。三件里其余开关默认全关是刻意的：出厂值不改变任何现有窗口行为与冒烟脚本断言路径。
+- **开机自启（默认关）**：tauri-plugin-autostart，写**当前用户** `HKCU\...\Run`（值名 `LocalOTP` = productName，值是当前 exe 路径），免管理员，取消勾选即删。注意在哪个 exe 上勾的记的就是哪个 exe 的路径（debug 实例上勾的，重启拉起的是 debug 版）。
+- **全局热键（默认关）**：tauri-plugin-global-shortcut，默认 `Ctrl+Alt+O` 可改，窗口隐藏时也能系统级唤出。注册失败（组合串非法/被占用）在保存时当场报错并保持原热键状态——先注册新键、成功才释放旧键——**绝不假装注册成功**。
+- **新增 single-instance 插件**：双开从「两个实例抢 WebView2 用户数据目录的未定义行为」（HANDOFF 踩坑表）变成确定的「聚焦既有实例后退出」，注册顺序放第一位（官方要求）。多实例脚本纪律不变（开工先杀实例）。
+- **capabilities 只加 `core:event:default`**（前端 `listen` 托盘上锁事件用）：自启/热键/托盘可见性/关窗拦截全部在 Rust 侧执行，前端只经自研 `shell_apply_settings` / `shell_set_autostart` 推决策结果，插件命令权限一个没开。
+- 锁定态启动时库里设置读不到，托盘/热键先按出厂默认跑，解锁后补推——如实降级，非静默。
+- 新增 `tools/tray-check.ps1`（真窗口验收，30 项断言，详见其文件头）；`tools/smoke.ps1` 零改动照绿——设置面板新控件只追加在既有控件之后，`SetSettings` 按索引定位的假设未移位。
+
 ### 新增：二维码识别（v1.1 第 2 项）
 
 导入选择器追加第三张卡「二维码图片（.png / .jpg）」：从截图或相册导出的本地图片里识别 `otpauth://` 与 `otpauth-migration://` 链接，可一次多选。识别出的内容走与 Aegis / 迁移粘贴**同一张**逐条预览清单（查重键、逐条拒绝、知悉语义全部复用，链接原文不回显），不另起一套。
@@ -19,9 +32,14 @@
 - 3.3/5.1 的口令字段选择器未带 `.dialog` / `.gate` 作用域：解锁屏字段 boot 时就 hidden 常驻 DOM，裸选择器的 `ns[0]` 命中隐藏框，`focus()` 恒 NOFOCUS，口令根本没输进去（smoke.ps1 的同类调用早就是作用域写法）。
 - 3.4 的等待条件是「文本里出现库里还没有条目」—— 那是对话框背后条目页的空态文案，派生期间就可见，等于不等完成就 break，把中间态当完成态（连锁 4.1 加码对话框打不开、4b 计数错位、5.2 匹配不到条目）。改为等真实完成信号：对话框关闭 + 未设防横幅消失。
 
-### 验证
+### 验证（托盘/自启/热键批，2026-11-23 补，评审还账后更新）
 
-- `pnpm test` 329 条通过（新增 `tests/qrimport.test.ts` 22 条：qrcode→zxing 编解码往返（RFC 6238 向量 / scito 公开迁移向量 / 同图多码 / ImageData 鸭子类型，wasm 在 node 里经注入自托管）、decodeQrImages 失败语义与 SHA-256 校验拒绝工作、路由与 parseOtpauthUri/migrationCandidates 同口径、迁移批次按 batch_id 聚合对账（缺张点名 / 收齐不打扰）、planImport 同语义）。种子口径：RFC 6238 附录 B 官方常量 + scito/extract_otp_secrets 公开演示向量（出处逐条注明在测试文件头），fixture `tests/fixtures/otpauth-rfc-demo.public.png` 由 RFC 向量种子生成（生成口径见文件头）。
+- `pnpm test` 333 条通过：新增 4 条壳层设置用例（旧负载无新字段照读取保守默认、五字段往返保留、`trayEnabled=false ⇒ closeToTray` 归一化纯函数、热键串留空回落默认常量）。种子口径同前：RFC 6238/4226 官方向量。
+- `pnpm test:rust` 62 条全绿；`pnpm build`（tsc + vite）绿。
+- `tools/smoke.ps1` 38 项零改动全绿（既有控件索引回归 + 失焦锁语义回归）；`tools/io-check.ps1` 37 项全绿（导入导出与识别链路不受 capabilities 变化影响）。
+- `tools/tray-check.ps1` 30 项全绿：关窗到托盘（WM_CLOSE → `IsWindowVisible=false` 且进程存活）、`SendInput` Ctrl+Alt+O 全局热键唤出且前台进程是 localotp、注册表 Run 键写/删、非法热键串 `Fake+Key` 保存诚实报错且对话框不自动收起、加密会话 WM_CLOSE 藏托盘落在解锁屏（隐藏态探针：`visibilityState` 保持 `'visible'`，锁走 blur）+ 热键唤出仍在解锁屏 + 解锁回列表、还原后 X=退出语义回归。调试中挖出并修掉一个产品 bug：设置保存是 async，await 期间壳层推送原依赖 `model.payload`（锁屏会把它清空）——推送改为携带刚构造的 next（`pushShellSettings(prefsOverride)`），保存不再因锁屏静默短路成「已保存」而壳层停在旧值。
+
+### 验证（二维码识别批）
 - `tools/io-check.ps1` 新增 [5] 段：fixture PNG → 识别 → 预览「可导入 1 条 · 拒收 0 条」→ 并入落库 → 无 QR 图显式报「没有识别到二维码」且预览行不出现 → fetch 记录只有同源 wasm。
 - `tools/release-check.ps1` 新增 4b 段：正式 CSP（meta 实测含 `'wasm-unsafe-eval'`）下识别 → 预览 → 并入全链路落库；`dist/assets/` 里 `zxing_reader-*.wasm` 本地资源在位。
 - 口径勘误（独立评审指出）：bundle `dist/assets/index-*.js` 里**含有** zxing-wasm 默认 `locateFile` 的 jsDelivr CDN 字符串——那是包内置的兜底死代码，运行时不可达（readBarcodes 前恒有 wasmBinary 注入短路它，CSP connect-src 也只有 `'self' ipc: http://ipc.localhost`，io-check fetch 护栏实测全程仅 1 次同源 wasm 请求）。「永不联网」这条不变量成立，但此前一句「release exe 内零 jsdelivr 引用」是拿明文 grep exe 当验证手段得出的——tauri-codegen 是压缩嵌入前端资源（tauri-codegen 2.7.6 lib.rs:5「Embed, hash, and compress assets」），对 exe 明文 grep 恒为假阴性，该验证手段无效，此经验已进 HANDOFF 踩坑表。

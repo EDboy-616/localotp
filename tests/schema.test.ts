@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 
 import {
   createEmptyPayload,
+  DEFAULT_HOTKEY_ACCELERATOR,
   DEFAULT_SETTINGS,
   makeEntry,
   matchEntry,
+  normalizeSettings,
   sortEntries,
   validatePayload,
   VAULT_VERSION,
@@ -142,6 +144,61 @@ describe('validatePayload', () => {
   it('负数自动锁被夹到 0（= 不自动锁，但绝不解释成「立刻锁」）', () => {
     const r = validatePayload(wrap({ settings: { autoLockSeconds: -5 } }))
     expect(r.ok && r.payload.settings.autoLockSeconds).toBe(0)
+  })
+
+  it('旧负载（无托盘/自启/热键字段）照读不误，五个新字段全部取保守默认', () => {
+    // v0.3.0 的真实库 payload：settings 里没有托盘这一族字段 —— 这就是向后兼容的判据
+    const legacy = wrap({ settings: { autoLockSeconds: 120, lockOnBlur: false, sntpEnabled: true, sntpServers: ['a.example'], theme: 'dark', clipboardClearMs: 0 } })
+    const r = validatePayload(legacy)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.payload.settings.trayEnabled).toBe(true) // 唯一默认开的：只多一个图标，不改窗口行为
+    expect(r.payload.settings.closeToTray).toBe(false) // X = 退出，与旧版逐字节一致
+    expect(r.payload.settings.autostartEnabled).toBe(false)
+    expect(r.payload.settings.hotkeyEnabled).toBe(false)
+    expect(r.payload.settings.hotkeyAccelerator).toBe(DEFAULT_HOTKEY_ACCELERATOR)
+    expect(r.payload.settings.autoLockSeconds).toBe(120) // 旧字段原值保留
+  })
+
+  it('五个新字段完整往返保留', () => {
+    const p = createEmptyPayload()
+    p.settings.trayEnabled = true
+    p.settings.closeToTray = true
+    p.settings.autostartEnabled = true
+    p.settings.hotkeyEnabled = true
+    p.settings.hotkeyAccelerator = 'Ctrl+Shift+L'
+    const r = validatePayload(JSON.parse(JSON.stringify(p)))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.payload.settings).toMatchObject({
+      trayEnabled: true,
+      closeToTray: true,
+      autostartEnabled: true,
+      hotkeyEnabled: true,
+      hotkeyAccelerator: 'Ctrl+Shift+L',
+    })
+  })
+
+  it('trayEnabled=false ⇒ closeToTray 被归一化强制为 false（读写两侧都要拦）', () => {
+    const s = normalizeSettings({ ...DEFAULT_SETTINGS, trayEnabled: false, closeToTray: true })
+    expect(s.trayEnabled).toBe(false)
+    expect(s.closeToTray).toBe(false) // 没有图标的「隐藏」等于窗口凭空消失
+    // 纯函数：不改入参
+    const input = { ...DEFAULT_SETTINGS, trayEnabled: false, closeToTray: true }
+    normalizeSettings(input)
+    expect(input.closeToTray).toBe(true)
+    // 开着托盘时不添乱
+    expect(normalizeSettings({ ...DEFAULT_SETTINGS, closeToTray: true }).closeToTray).toBe(true)
+    // 落到 validatePayload 一样生效：磁盘上永远存不出矛盾组合
+    const r = validatePayload(wrap({ settings: { trayEnabled: false, closeToTray: true } }))
+    expect(r.ok && r.payload.settings.closeToTray).toBe(false)
+  })
+
+  it('热键串留空回落默认常量；非空按原样保留（合法性由注册时的壳层判，注册失败必须显性报错）', () => {
+    const r = validatePayload(wrap({ settings: { hotkeyAccelerator: '   ' } }))
+    expect(r.ok && r.payload.settings.hotkeyAccelerator).toBe(DEFAULT_HOTKEY_ACCELERATOR)
+    const r2 = validatePayload(wrap({ settings: { hotkeyAccelerator: 'Ctrl+Alt+O' } }))
+    expect(r2.ok && r2.payload.settings.hotkeyAccelerator).toBe('Ctrl+Alt+O')
   })
 })
 

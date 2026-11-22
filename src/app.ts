@@ -25,6 +25,7 @@ import { HOTP_ALGOS, MAX_DIGITS, MIN_DIGITS, type HotpAlgo } from './core/hotp.j
 import { buildOtpauthUri, parseCredentialInput } from './core/otpauth.js'
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_HOTKEY_ACCELERATOR,
   createEmptyPayload,
   makeEntry,
   matchEntry,
@@ -52,7 +53,7 @@ import {
 import { migrationCandidates, planImport, type ImportRow } from './core/import.js'
 import { candidatesFromQrTexts } from './core/qrimport.js'
 import { decodeQrImages, type QrImageOutcome } from './qrdecode.js'
-import { detectPlatform, type Platform, type ProbeResult } from './platform.js'
+import { detectPlatform, type Platform, type ProbeResult, type ShellPrefsView } from './platform.js'
 import { qrToDataUrl } from './qr.js'
 
 const platform: Platform = detectPlatform()
@@ -344,6 +345,8 @@ function buildShell(): void {
                 showView('app')
                 renderAll()
                 void calibrate('auto')
+                // 库里的壳层设置此刻才可读：锁定态启动时托盘/热键先按出厂默认跑，解锁后补推
+                pushShellSettingsLoud()
               } catch (err) {
                 model.unlockError = describeUnlockError(err)
                 renderLocked()
@@ -898,6 +901,72 @@ async function persist(next: VaultPayload, opts: { silent?: boolean; rerender?: 
   }
 }
 
+// ---------------------------------------------------------------- 壳层设置（托盘 / 关窗到托盘 / 全局热键）
+
+/**
+ * 最近一次成功推给桌面壳的壳层设置。payload 会随上锁清空（doLock 置 null），但壳层此刻
+ * 仍按这份缓存执行 —— 缓存不清，解锁/回到列表时靠它判断要不要重推。autostart 不在这条
+ * 通道里：注册表只在用户明确保存设置时写一次，不随解锁反复落笔。
+ */
+let shellPrefsApplied: ShellPrefsView | null = null
+
+function currentShellPrefs(): ShellPrefsView | null {
+  const s = model.payload?.settings
+  if (!s) return null
+  return {
+    trayEnabled: s.trayEnabled,
+    closeToTray: s.closeToTray,
+    hotkeyEnabled: s.hotkeyEnabled,
+    hotkeyAccelerator: s.hotkeyAccelerator,
+  }
+}
+
+type ShellPushResult = { status: 'applied' | 'same' | 'no-payload' } | { status: 'failed'; error: string }
+
+/**
+ * 把库设置里的壳层部分推给桌面壳。与缓存一致就不重复推；失败（热键串非法或被占用、
+ * 托盘不可用等）如实返回错误 —— 壳层只让失败的那个子项保持原状态，绝不假装注册成功。
+ * 调用方负责把错误展示给人看：设置保存路径用面板内联文案，启动/解锁路径一律
+ * pushShellSettingsLoud()（toast）—— 面板与壳层的现实不许长期失语。
+ *
+ * prefsOverride：设置保存路径必须传刚构造的 next。保存是 async，await persist 期间
+ * 失焦锁可能触发（doLock 置 payload=null）——不传 override 就会走 'no-payload' 静默
+ * 短路，壳层停在旧状态而面板报「已保存」，伪装成功（tray-check I 段实证过这条链）。
+ * 启动/解锁路径不传：那时没有 payload 是正常场景（锁定态启动），返回 'no-payload' 即可。
+ */
+async function pushShellSettings(prefsOverride?: ShellPrefsView): Promise<ShellPushResult> {
+  const prefs = prefsOverride ?? currentShellPrefs()
+  if (!prefs) return { status: 'no-payload' }
+  if (
+    shellPrefsApplied &&
+    shellPrefsApplied.trayEnabled === prefs.trayEnabled &&
+    shellPrefsApplied.closeToTray === prefs.closeToTray &&
+    shellPrefsApplied.hotkeyEnabled === prefs.hotkeyEnabled &&
+    shellPrefsApplied.hotkeyAccelerator === prefs.hotkeyAccelerator
+  ) {
+    return { status: 'same' }
+  }
+  try {
+    await platform.shell.apply(prefs)
+    shellPrefsApplied = prefs
+    return { status: 'applied' }
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * 启动/解锁路径的重推：失败用 toast 说出来。没有这一层，设置面板保存时报过一次错、
+ * 之后每次重启/解锁的重试都静默失败，面板会长期显示「热键已开」而壳层从未注册
+ * —— 面板与现实失语，违背「不许假装注册成功」。toast-host 常驻，锁定屏外这些
+ * 调用点都在 showView('app') 之后，必然可见。
+ */
+function pushShellSettingsLoud(): void {
+  void pushShellSettings().then((r) => {
+    if (r.status === 'failed') toast(`壳层设置未能生效：${r.error}`, 'err')
+  })
+}
+
 // ---------------------------------------------------------------- 遮码
 
 function toggleMask(): void {
@@ -1327,6 +1396,21 @@ function sheetSettings(): HTMLElement {
   const blur = checkboxRow('窗口失焦立即上锁', '切到别的窗口就锁', s.lockOnBlur)
   const sntp = checkboxRow('启用 SNTP 校时', '唯一外联：发时间查询包，读不到保管库', s.sntpEnabled)
   const servers = field('NTP 服务器（逗号分隔，按顺序试）', s.sntpServers.join(', '), { placeholder: 'pool.ntp.org, ntp.aliyun.com, cn.pool.ntp.org' })
+
+  // 壳层一族的控件只能追加在 servers 之后：自动化脚本按「首个 input[type=text]」定位
+  // servers（tools/smoke.ps1 SetSettings），顺序错位会让冒烟断言打到热键框上。
+  const tray = checkboxRow('系统托盘图标', '常驻通知区；菜单提供唤出主窗口、立即上锁与退出', s.trayEnabled)
+  const closeTray = checkboxRow('关闭按钮隐藏到托盘', '点 X 不再退出，窗口藏进托盘（失焦/空闲锁定照旧生效）', s.closeToTray)
+  const autostart = checkboxRow('开机自启', '写入当前用户的开机启动项（Windows 注册表 Run 键），随时可取消', s.autostartEnabled)
+  const hotkey = checkboxRow('全局热键唤起主窗口', '系统级注册，窗口隐藏时也能按出主窗口', s.hotkeyEnabled)
+  const hotkeyAcc = field('热键组合（如 Ctrl+Alt+O）', s.hotkeyAccelerator, { placeholder: DEFAULT_HOTKEY_ACCELERATOR })
+  tray.node.addEventListener('change', () => {
+    // 没有托盘就没有「藏进托盘」：UI 侧先行强制，落库时 normalizeSettings 再拦一道
+    if (!tray.checked()) {
+      const cb = closeTray.node.querySelector('input') as HTMLInputElement | null
+      if (cb) cb.checked = false
+    }
+  })
   const msg = el('p', { class: 'msg' })
 
   const save = el(
@@ -1353,18 +1437,45 @@ function sheetSettings(): HTMLElement {
             sntpServers: list,
             theme: (theme.input as HTMLSelectElement).value as VaultSettings['theme'],
             clipboardClearMs: Number((clip.input as HTMLSelectElement).value),
+            trayEnabled: tray.checked(),
+            closeToTray: tray.checked() && closeTray.checked(),
+            autostartEnabled: autostart.checked(),
+            hotkeyEnabled: hotkey.checked(),
+            hotkeyAccelerator: hotkeyAcc.input.value.trim() || DEFAULT_HOTKEY_ACCELERATOR,
           }
           const ok = await persist({ ...model.payload, settings: next })
-          if (ok) {
-            msg.className = 'msg ok'
-            msg.textContent = '已保存。'
-            applyTheme()
-            renderTimebase()
-            // 存一次不必再点关闭：600ms 后自动收起（若用户已转去别的对话框则不抢）
-            window.setTimeout(() => {
-              if (model.sheet?.kind === 'settings') closeDialog()
-            }, 600)
+          if (!ok) return
+          const showErr = (text: string): void => {
+            msg.className = 'msg err'
+            msg.textContent = text
+            // 报错时停在面板里不自动收起 —— 失败必须被看见，不能一条「已保存」糊弄过去
           }
+          const pushed = await pushShellSettings({
+            trayEnabled: next.trayEnabled,
+            closeToTray: next.closeToTray,
+            hotkeyEnabled: next.hotkeyEnabled,
+            hotkeyAccelerator: next.hotkeyAccelerator,
+          })
+          if (pushed.status === 'failed') {
+            showErr(`设置已写入保管库，但壳层未能生效：${pushed.error}（热键串写错或被别的程序占用？改回再存一次。）`)
+            return
+          }
+          if (next.autostartEnabled !== s.autostartEnabled) {
+            try {
+              await platform.shell.setAutostart(next.autostartEnabled)
+            } catch (err) {
+              showErr(`设置已写入保管库，但开机自启项未能更新：${err instanceof Error ? err.message : String(err)}`)
+              return
+            }
+          }
+          msg.className = 'msg ok'
+          msg.textContent = '已保存。'
+          applyTheme()
+          renderTimebase()
+          // 存一次不必再点关闭：600ms 后自动收起（若用户已转去别的对话框则不抢）
+          window.setTimeout(() => {
+            if (model.sheet?.kind === 'settings') closeDialog()
+          }, 600)
         })(),
     },
     '保存设置',
@@ -1395,6 +1506,21 @@ function sheetSettings(): HTMLElement {
         ),
       ]
 
+  // 壳层区只在桌面壳里渲染：浏览器模式没有托盘/注册表/全局热键，摆出来就是说谎
+  const shellSection =
+    platform.kind === 'tauri'
+      ? [
+          el('hr', { class: 'divider' }),
+          el('div', { class: 'section-caps caps', style: 'margin-top:0' }, '托盘与自启'),
+          tray.node,
+          closeTray.node,
+          autostart.node,
+          hotkey.node,
+          hotkeyAcc.node,
+          el('p', { class: 'field-hint' }, '热键在保存时注册；串写错或被占用会当场报错，不会假装成功。'),
+        ]
+      : []
+
   return dialogShell(
     '设置',
     '',
@@ -1406,6 +1532,7 @@ function sheetSettings(): HTMLElement {
     sntp.node,
     servers.node,
     el('p', { class: 'field-hint' }, '对表失败不影响出码。'),
+    ...shellSection,
     msg,
     el('hr', { class: 'divider' }),
     el('div', { class: 'section-caps caps', style: 'margin-top:0' }, '加密保管'),
@@ -2641,6 +2768,9 @@ async function tick(): Promise<void> {
 async function boot(): Promise<void> {
   buildShell()
   showView('boot')
+  // 托盘菜单「立即上锁」的通路：壳层 emit → 这里 doLock()。
+  // doLock 对未设防会话与锁定屏本就 no-op，收到多余请求不会误动作。
+  void platform.shell.onLock(() => void doLock())
   void platform.vaultPath().then((p) => {
     const node = $('foot-path')
     if (node) {
@@ -2662,6 +2792,7 @@ async function boot(): Promise<void> {
       model.payload = createEmptyPayload()
       showView('app')
       renderAll()
+      pushShellSettingsLoud()
     } else if (state === 'unlocked') {
       // Rust 进程还活着、密钥还在内存里（例如网页被重新加载）：直接进列表，
       // 不要假装锁上了让用户再输一次口令。
@@ -2669,7 +2800,10 @@ async function boot(): Promise<void> {
       model.payload = await platform.vault.read()
       showView('app')
       renderAll()
+      pushShellSettingsLoud()
     } else {
+      // 锁定态启动：库里的壳层设置还读不到，托盘/热键按出厂默认跑，
+      // 解锁成功后再补推（pushShellSettings 在解锁路径上）。这是如实降级，不是静默。
       model.vaultExists = true
       showView('locked')
     }

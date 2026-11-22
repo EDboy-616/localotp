@@ -1,0 +1,474 @@
+<#
+  托盘/自启/全局热键的真窗口验收：v1.1 第 3 项里「只有真机才知道」的路径。
+
+  它验（沿用 smoke.ps1 的 CDP 通路与临时库目录，只会动临时目录，绝不碰 %APPDATA% 真库）：
+    A. 设置面板「托盘与自启」区渲染，且既有 SetSettings 控件索引未移位
+       （sels[0]=autoLock、cbs[0]=blur、cbs[1]=sntp、首个 input[type=text]=servers）；
+    B. 开「托盘+关窗到托盘+全局热键」保存成功（壳层 apply 不报错）；
+    C. WM_CLOSE（UIA WindowPattern.Close 的同物：都走 WM_CLOSE → Rust CloseRequested）
+       → 进程存活且窗口 IsWindowVisible=false（关窗到托盘生效）；
+    D. pwsh SendInput 发 Ctrl+Alt+O（全局热键是系统级注册，无需窗口在前台）
+       → 窗口重新可见且前台进程是 localotp；
+    E. 填非法热键串保存 → 面板出现明确报错、对话框不自动收起、注册表未被改动（诚实失败）；
+    F. 改回合法串 → 保存成功；
+    G. 勾「开机自启」保存 → HKCU\...\Run 出现名称含 localotp 的值 → 取消 → 值消失；
+    H. 加密会话：设主口令 → WM_CLOSE 藏托盘 → 隐藏态探针确认落在解锁屏（锁走 blur，
+       实测 visibilityState 保持 'visible'、visibilitychange 永不触发——tao 的 hide 不动
+       WebView2 controller）→ 热键唤出仍在解锁屏 → 输口令回列表；
+    I. 全部还原后关窗 → 进程退出（X=退出的既有语义还在；仅限脚本自己拉起的实例）。
+
+  前置：debug 产物要存在（先跑一次 pnpm tauri dev 或 cargo build），vite dev 服务器
+  要在 5173 端口上（debug 二进制按 devUrl 加载页面，与 smoke.ps1 同一前提）。
+  脚本自己拉起实例时带 LOCALOTP_VAULT_DIR=<临时目录>（只有 debug 构建认这个变量），
+  跑完自己收掉。
+
+  用法： pwsh -NoProfile -File tools/tray-check.ps1 [-Keep]
+#>
+param(
+  [int]$Port = 9223,
+  [string]$Match = '5173',
+  [string]$VaultDir = (Join-Path $env:TEMP 'lotp-tray-check'),
+  [switch]$Keep
+)
+
+$ErrorActionPreference = 'Stop'
+$script:failures = 0
+$script:ws = $null
+$script:id = 0
+$script:launched = $null
+$script:hwnd = [IntPtr]::Zero
+$root = (Resolve-Path "$PSScriptRoot\..").Path
+
+# ---------------------------------------------------------------- CDP 通路（与 smoke.ps1 同款）
+
+function Try-Connect {
+  try {
+    $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -TimeoutSec 3
+    $page = $targets | Where-Object { $_.type -eq 'page' -and $_.url -like "*$Match*" } | Select-Object -First 1
+    if (-not $page) { return $false }
+    $script:ws = New-Object System.Net.WebSockets.ClientWebSocket
+    $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+    return $true
+  } catch { return $false }
+}
+
+function Launch-DevExe {
+  $exe = Join-Path $root 'src-tauri\target\debug\localotp.exe'
+  if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
+  Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
+  $env:LOCALOTP_VAULT_DIR = $VaultDir
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+  $script:launched = Start-Process -FilePath $exe -PassThru
+  Write-Output "自己拉起 localotp.exe (pid $($script:launched.Id))，库目录 $VaultDir"
+}
+
+function Connect {
+  for ($i = 0; $i -lt 4; $i++) { if (Try-Connect) { Bring-ToFront; return }; Start-Sleep -Milliseconds 400 }
+  Launch-DevExe
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Seconds 1; if (Try-Connect) { Bring-ToFront; return } }
+  throw "拉起来之后仍然连不上 CDP（端口 $Port）"
+}
+
+# 与 smoke.ps1 同一前提：dev 二进制按 devUrl(localhost:5173) 加载页面。vite 没跑时窗口
+# 停在 chrome-error 错误页，后续 Eval 全是莫名错误——轮询重导航直到页面真就绪，超时
+# 给一句指向根因的报错。
+function Wait-DevPage {
+  $url = ''
+  for ($i = 0; $i -lt 30; $i++) {
+    try { $url = [string](Eval 'location.href') } catch { $url = '' }
+    if ($url -like '*localhost:5173*' -or $url -like '*127.0.0.1:5173*') {
+      try {
+        if ((Eval "(()=>{try{window.localStorage.length; return 'ok'}catch(e){return 'no'}})()") -eq 'ok') { return }
+      } catch { }
+    }
+    [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
+    Start-Sleep -Seconds 1
+  }
+  throw "vite dev 服务器未在 5173 端口运行（页面停在 '$url' 的错误页）——先 pnpm dev 再跑本脚本"
+}
+
+function Cdp([string]$method, [hashtable]$params = @{}) {
+  $script:id++
+  $mine = $script:id
+  $obj = [ordered]@{ id = $mine; method = $method; params = $params }
+  $bytes = [Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress -Depth 10))
+  $seg = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$bytes)
+  $script:ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).Wait()
+  $buf = New-Object byte[] 8MB
+  for ($i = 0; $i -lt 800; $i++) {
+    $sb = New-Object Text.StringBuilder
+    do {
+      $s2 = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$buf)
+      $res = $script:ws.ReceiveAsync($s2, [Threading.CancellationToken]::None).Result
+      [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $res.Count))
+    } while (-not $res.EndOfMessage)
+    $msg = $sb.ToString() | ConvertFrom-Json
+    if ($msg.id -eq $mine) { return $msg }
+  }
+  throw "等不到 $method 的响应"
+}
+
+function Eval([string]$expr) {
+  $msg = Cdp 'Runtime.evaluate' @{ expression = $expr; returnByValue = $true; awaitPromise = $true }
+  if ($msg.result.exceptionDetails) { throw "页面求值抛错：$($msg.result.exceptionDetails.text) — $expr" }
+  return $msg.result.result.value
+}
+
+function Text { [string](Eval 'document.body.innerText') }
+
+function ClickText([string]$pattern) {
+  $js = $pattern | ConvertTo-Json
+  [string](Eval "(()=>{const b=[...document.querySelectorAll('button')].find(x=>new RegExp($js).test(x.textContent.trim())); if(!b) return 'NOBUTTON'; b.click(); return b.textContent.trim()})()")
+}
+
+function TypeNth([string]$selector, [int]$i, [string]$value) {
+  $j = $selector | ConvertTo-Json
+  $ok = Eval "(()=>{const ns=[...document.querySelectorAll($j)]; const n=ns[$i]; if(!n) return 'NOFIELD'; n.value=''; n.focus(); return document.activeElement===n?'ok':'NOFOCUS'})()"
+  if ($ok -eq 'ok') { [void](Cdp 'Input.insertText' @{ text = $value }) }
+  $got = [int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i]? ns[$i].value.length : -1})()")
+  if ($got -ne $value.Length) {
+    # 兜底：焦点被抢时直接赋值 + input 事件（原生 input 等价于真实输入；表达式不打印，口令不回显）
+    $v = $value | ConvertTo-Json
+    [void](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; const n=ns[$i]; if(!n) return 'NOFIELD'; n.value=$v; n.dispatchEvent(new Event('input',{bubbles:true})); return 1})()")
+    $got = [int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i]? ns[$i].value.length : -1})()")
+  }
+  Write-Host "   [$selector][$i] 写入 $($value.Length) 字符 → 字段现有 $got"
+  return ($got -eq $value.Length)
+}
+
+function OpenSettings {
+  [void](Eval "(()=>{const b=document.getElementById('btn-settings'); if(b){b.click(); return 'ok'} return 'NOBUTTON'})()")
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $deadline) {
+    if ([bool](Eval "!!document.querySelector('.scrim')")) { return $true }
+    Start-Sleep -Milliseconds 300
+  }
+  return $false
+}
+
+function Wait-Dom([string]$condExpr, [int]$seconds = 90) {
+  for ($i = 0; $i -lt ($seconds * 2); $i++) {
+    [void](Eval "(()=>{document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); return 1})()")
+    Start-Sleep -Milliseconds 500
+    if ([bool](Eval $condExpr)) { return $true }
+  }
+  return $false
+}
+
+# 合成 click / insertText 不会触发产品监听的 pointerdown（空闲锁的 lastActivity 口径），
+# 长流程段之间必须派一个真实活动事件保活，否则空闲 60 秒锁会在保存的 await 中打断——
+# 这与 smoke.ps1 的 Wait-Dom 是同一哲学：喂自动化活动，不改产品安全语义
+function Poke {
+  [void](Eval "(()=>{document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); return 1})()")
+}
+
+function Check([string]$name, $ok, [string]$detail = '') {
+  if ($ok) { Write-Output "  ok    $name" }
+  else { $script:failures++; Write-Output "  FAIL  $name   $detail" }
+}
+
+Add-Type -Namespace Native -Name Foreground -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+'@
+
+function Bring-ToFront {
+  $p = Get-Process localotp -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if ($p) { [void][Native.Foreground]::SetForegroundWindow($p.MainWindowHandle) }
+}
+
+Add-Type -Namespace Native -Name ShellKeys -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+[StructLayout(LayoutKind.Sequential)]
+public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+[StructLayout(LayoutKind.Sequential)]
+public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+[StructLayout(LayoutKind.Explicit)]
+public struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+[StructLayout(LayoutKind.Sequential)]
+public struct INPUT { public uint type; public InputUnion U; }
+[DllImport("user32.dll", SetLastError = true)]
+public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+// Ctrl+Alt+O 一整套按下/抬起（全局热键是系统级注册，pwsh 有焦点也照样触发）
+public static void SendCtrlAltO() {
+  const ushort VK_CONTROL = 0x11, VK_MENU = 0x12, VK_O = 0x4F;
+  const uint KEYUP = 0x0002, KEYBOARD = 1;
+  INPUT[] inp = new INPUT[6];
+  ushort[] vks = { VK_CONTROL, VK_MENU, VK_O, VK_O, VK_MENU, VK_CONTROL };
+  for (int i = 0; i < 6; i++) {
+    inp[i].type = KEYBOARD;
+    inp[i].U.ki.wVk = vks[i];
+    if (i >= 3) inp[i].U.ki.dwFlags = KEYUP;
+  }
+  SendInput((uint)inp.Length, inp, Marshal.SizeOf(typeof(INPUT)));
+}
+'@
+
+function Close-MainWindow {
+  # WM_CLOSE → Rust CloseRequested：与 UIA WindowPattern.Close 同一条通路
+  [void][Native.ShellKeys]::PostMessage($script:hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+}
+
+function Test-Visible { [bool][Native.ShellKeys]::IsWindowVisible($script:hwnd) }
+
+function Get-RunKeyEntries {
+  $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+  if (-not (Test-Path $key)) { return @() }
+  $props = (Get-ItemProperty -Path $key).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' }
+  return @($props | Where-Object { $_.Name -match 'localotp' })
+}
+
+# 设置面板里的壳层控件按「标签文字」定位（新控件只许追加在 servers 之后，绝不挪既有索引）
+function Set-ShellControls([bool]$tray, [bool]$closeTray, [bool]$autostart, [bool]$hotkey, [string]$hotkeyAcc, [bool]$save) {
+  $state = [string](Eval @"
+(()=>{
+  const o=document.querySelector('.scrim'); if(!o) return 'NOOVERLAY';
+  const sels=[...o.querySelectorAll('select')];
+  const cbs=[...o.querySelectorAll('input[type=checkbox]')];
+  const txts=[...o.querySelectorAll('input[type=text]')];
+  const byLabel=(t)=>{const l=[...o.querySelectorAll('label.check-row')].find(x=>x.textContent.includes(t)); return l?l.querySelector('input'):null};
+  const trayI=byLabel('系统托盘图标'), closeI=byLabel('关闭按钮隐藏到托盘'), autoI=byLabel('开机自启'), hotI=byLabel('全局热键唤起主窗口');
+  if(closeI) closeI.checked=$($closeTray.ToString().ToLower());
+  if(trayI){ trayI.checked=$($tray.ToString().ToLower()); trayI.dispatchEvent(new Event('change',{bubbles:true})); }
+  if(autoI) autoI.checked=$($autostart.ToString().ToLower());
+  if(hotI) hotI.checked=$($hotkey.ToString().ToLower());
+  const acc=txts[1];
+  if(acc && '$hotkeyAcc' !== ''){ acc.value='$hotkeyAcc'; acc.dispatchEvent(new Event('input',{bubbles:true})); }
+  // 既有索引回归：sels[0]=autoLock、cbs[0]=blur、cbs[1]=sntp、txts[0]=servers
+  return JSON.stringify({sel:sels.length, cb:cbs.length, txt:txts.length,
+    auto:sels[0]?sels[0].value:null, blur:!!cbs[0], sntp:!!cbs[1], servers:!!txts[0], acc:acc?acc.value:null,
+    closeAfter: closeI ? closeI.checked : null});
+})()
+"@)
+  Write-Host "   控件状态：$state"
+  if ($save) {
+    $script:lockBefore = [bool](Eval "document.getElementById('view-locked')?.hidden === false")
+    [void](ClickText '^保存设置$')
+    # 条件等待 + pointerdown 泵（smoke.ps1 Wait-Dom 同款）：加密会话的保存走写库 IPC +
+    # 托盘/热键 apply，后台窗口里 IPC await 会冻结直到下一次真实 DOM 事件被泵醒；固定
+    # sleep 在这里会「msg 没写就读、apply 没跑就关窗」（两处都实翻过车）
+    $script:lastSaveMsg = ''
+    for ($i = 0; $i -lt 16; $i++) {
+      [void](Eval "(()=>{document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); return 1})()")
+      Start-Sleep -Milliseconds 250
+      $m = [string](Eval "(()=>{const n=document.querySelector('.scrim .msg'); return n?n.textContent:''})()")
+      if ("$m" -ne '') { $script:lastSaveMsg = $m; break }
+    }
+    # scrim 消失 = 保存 handler 跑完（600ms 自动收起只在成功路径末尾挂）——apply 必然已送达
+    for ($i = 0; $i -lt 16; $i++) {
+      [void](Eval "(()=>{document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); return 1})()")
+      Start-Sleep -Milliseconds 250
+      if (-not [bool](Eval "!!document.querySelector('.scrim')")) { break }
+    }
+  }
+  return $state
+}
+
+# ---------------------------------------------------------------- 跑
+
+Write-Output ''
+Write-Output '═══ LocalOTP 托盘/自启/热键 真窗口验收 ═══'
+Connect
+
+# 记住主窗口句柄（隐藏后 Get-Process 的 MainWindowHandle 会变 0，必须提前抓）
+$proc = Get-Process localotp -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if ($proc) { $script:hwnd = $proc.MainWindowHandle }
+Check '0.1 抓到主窗口句柄' ($script:hwnd -ne [IntPtr]::Zero) ''
+
+try {
+  # 必须在 try 内：dev 服务器没跑时这里会 throw，finally 才能收掉自己拉起的实例
+  Wait-DevPage
+  # ── 0. 复位：localStorage 清空 + 刷新（未设防会话足够测壳层；不需要主口令）──
+  [void](Eval "window.localStorage.clear(); 'ok'")
+  [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
+  Start-Sleep -Seconds 2
+  $t = Text
+  Check '0.2 未设防首屏就绪' ($t -match '未设防') ($t.Substring(0, [Math]::Min(140, $t.Length)))
+  Bring-ToFront
+
+  # ── A. 设置面板渲染 + 既有控件索引回归 ──
+  [void](OpenSettings)
+  $state = Set-ShellControls $false $false $false $false '' $false
+  Check 'A.1 设置面板打开了' ($state -ne 'NOOVERLAY' -and $state -ne '') $state
+  $o = $state | ConvertFrom-Json
+  Check 'A.2 「托盘与自启」区渲染出 4 个新开关（cbs 2→6）' ($o.cb -eq 6) "cbs=$($o.cb)"
+  Check 'A.3 热键输入框是第 2 个 text（servers 仍是第 1 个）' ($o.txt -eq 2) "txt=$($o.txt)"
+  Check 'A.4 SetSettings 既有索引未移位（sels[0]/cbs[0]/cbs[1]/txts[0] 都在）' (($o.sel -ge 3) -and $o.blur -and $o.sntp -and $o.servers) $state
+  $t = Text
+  Check 'A.5 区块标题与四个开关文案都在' (($t -match '托盘与自启') -and ($t -match '系统托盘图标') -and ($t -match '开机自启') -and ($t -match '全局热键唤起主窗口')) ''
+  # UI 侧联动：勾着「关窗到托盘」去关托盘图标，关窗到托盘必须被当场取消（normalizeSettings 的 UI 前置）
+  $state = Set-ShellControls $false $true $false $false '' $false
+  $o = $state | ConvertFrom-Json
+  Check 'A.6 关掉托盘图标时 UI 当场强制取消「关窗到托盘」' ($o.closeAfter -eq $false) "closeAfter=$($o.closeAfter)"
+
+  # ── B. 开托盘 + 关窗到托盘 + 热键（默认 Ctrl+Alt+O），保存成功 ──
+  $state = Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true
+  $t = Text
+  Check 'B.1 保存后无壳层报错' ($t -notmatch '壳层未能生效|注册失败') ($t.Substring(0, [Math]::Min(160, $t.Length)))
+  Check 'B.2 托盘开 + 关窗到托盘的组合能共存（保存成功路径）' ($t -notmatch '未能生效') ''
+
+  # ── C. WM_CLOSE → 隐藏到托盘，进程存活 ──
+  Close-MainWindow
+  Start-Sleep -Seconds 2
+  Check 'C.1 窗口已隐藏（IsWindowVisible=false）' (-not (Test-Visible)) ''
+  # 复用分支（脚本没自己拉实例）launched 为 null，探测退化为按进程名查
+  $alive = if ($script:launched) { Get-Process -Id $script:launched.Id -ErrorAction SilentlyContinue } else { Get-Process localotp -ErrorAction SilentlyContinue | Select-Object -First 1 }
+  Check 'C.2 进程还活着（X 没有退出）' ($null -ne $alive) ''
+
+  # ── D. 全局热键唤起（系统级，窗口隐藏时也能按出来）──
+  [Native.ShellKeys]::SendCtrlAltO()
+  Start-Sleep -Seconds 2
+  Check 'D.1 窗口重新可见' (Test-Visible) ''
+  $fg = [Native.ShellKeys]::GetForegroundWindow()
+  $fgpid = 0
+  [void][Native.ShellKeys]::GetWindowThreadProcessId($fg, [ref]$fgpid)
+  $pidOk = $false
+  if ($alive) { $pidOk = ($fgpid -eq $alive.Id) }
+  Check 'D.2 前台窗口属于 localotp 进程' $pidOk "fgpid=$fgpid pid=$($alive.Id)"
+
+  # ── E. 非法热键串：保存后必须显性报错，注册表/热键状态不变 ──
+  Bring-ToFront
+  Start-Sleep -Milliseconds 400
+  [void](OpenSettings)
+  $state = Set-ShellControls $true $true $false $true 'Fake+Key' $true
+  $errShown = $false
+  for ($i = 0; $i -lt 10; $i++) {
+    $m = [string](Eval "(()=>{const n=document.querySelector('.scrim .msg.err'); return n?n.textContent:''})()")
+    if ($m.Length -gt 0) { $errShown = $true; Write-Host "   报错文案：$m"; break }
+    Start-Sleep -Milliseconds 500
+  }
+  Check 'E.1 非法热键串保存后面板出现明确报错（不静默吞）' $errShown ''
+  Check 'E.2 对话框没有自动收起（错误必须被看见）' ([bool](Eval "!!document.querySelector('.scrim')")) ''
+  Check 'E.3 注册表仍无自启键（失败路径不碰注册表）' ((Get-RunKeyEntries).Count -eq 0) ''
+
+  # ── F. 改回合法串，恢复成功 ──
+  $state = Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true
+  $t = Text
+  Check 'F.1 改回 Ctrl+Alt+O 保存成功' ($t -notmatch '壳层未能生效') ''
+
+  # ── G. 开机自启：注册表写 → 删 ──
+  [void](OpenSettings)
+  [void](Set-ShellControls $true $true $true $true 'Ctrl+Alt+O' $true)
+  $entry = $null
+  for ($i = 0; $i -lt 10; $i++) {
+    $e = Get-RunKeyEntries
+    if ($e.Count -gt 0) { $entry = $e[0]; break }
+    Start-Sleep -Milliseconds 500
+  }
+  Check 'G.1 HKCU Run 出现名称含 localotp 的自启值' ($null -ne $entry) ''
+  if ($entry) { Write-Output "   自启值名：$($entry.Name)（值内容是当前 exe 路径，不打印）" }
+
+  [void](OpenSettings)
+  [void](Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true)
+  $gone = $false
+  for ($i = 0; $i -lt 10; $i++) {
+    if ((Get-RunKeyEntries).Count -eq 0) { $gone = $true; break }
+    Start-Sleep -Milliseconds 500
+  }
+  Check 'G.2 取消勾选后自启值消失' $gone ''
+
+  # ── H. 加密会话：WM_CLOSE 藏托盘必须落在解锁屏（blur 路径的实锤断言）──
+  # 评审探针实证：tao 的 hide 只 ShowWindow(SW_HIDE)，不动 WebView2 controller，
+  # visibilityState 保持 'visible'、visibilitychange 永不触发；锁屏走 app.ts 的
+  # window blur 路径。本段把「托盘隐藏再唤出落在解锁屏」变成脚本断言，不依赖
+  # visibilitychange 机制——WebView2 若改掉 hide 时的 blur 行为，这里会红。
+  $testPass = 'tray-check-主口令-6161'
+  Bring-ToFront
+  Poke
+  Start-Sleep -Milliseconds 300
+  [void](OpenSettings)
+  Poke
+  [void](ClickText '设定主口令')
+  $opened = $false
+  for ($i = 0; $i -lt 20; $i++) {
+    if ([bool](Eval "!!document.querySelector('.dialog input[type=password]')")) { $opened = $true; break }
+    Poke
+    Start-Sleep -Milliseconds 300
+  }
+  Check 'H.1 设主口令对话框打开' $opened ''
+  if ($opened) {
+    [void](TypeNth '.dialog input[type=password]' 0 $testPass)
+    [void](TypeNth '.dialog input[type=password]' 1 $testPass)
+    Poke
+    [void](ClickText '启用加密保管')
+    $vaulted = $false
+    for ($i = 0; $i -lt 60; $i++) {
+      if ([bool](Eval "!document.querySelector('.dialog') && document.getElementById('unseated-banner')?.hidden")) { $vaulted = $true; break }
+      Poke
+      Start-Sleep -Milliseconds 500
+    }
+    Check 'H.2 加密保管启用（横幅消失 + 库落临时目录）' ($vaulted -and (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
+  }
+
+  Close-MainWindow
+  Start-Sleep -Seconds 2
+  Check 'H.3 加密会话窗口已隐藏' (-not (Test-Visible)) ''
+  # 隐藏态探针（CDP 同步求值在隐藏窗口下可用，评审已实证）：vis 预期 'visible'
+  # （visibilitychange 机制不存在），locked 预期解锁屏已顶上（blur→doLock 生效）。
+  # 注意 view-main 是 stage 的子节点，锁定时靠父级 stage.hidden 隐藏，自身 hidden 恒 false。
+  $hiddenState = [string](Eval "JSON.stringify({vis: document.visibilityState, locked: document.getElementById('view-locked')?.hidden === false, stageHidden: document.getElementById('stage')?.hidden === true})")
+  Write-Host "   隐藏态探针：$hiddenState"
+  $hs = $hiddenState | ConvertFrom-Json
+  Check 'H.4 隐藏即落在解锁屏（blur→doLock，不靠 visibilitychange）' ($hs.locked -and $hs.stageHidden) $hiddenState
+
+  [Native.ShellKeys]::SendCtrlAltO()
+  Start-Sleep -Seconds 2
+  Check 'H.5 热键唤出后窗口可见' (Test-Visible) ''
+  $afterShow = [string](Eval "JSON.stringify({vis: document.visibilityState, locked: document.getElementById('view-locked')?.hidden === false})")
+  Check 'H.6 托盘隐藏再唤出仍落在解锁屏' (($afterShow | ConvertFrom-Json).locked) $afterShow
+  Poke
+  [void](TypeNth '.gate input[type=password]' 0 $testPass)
+  [void](ClickText '^解锁$')
+  # 判据必须用 stage（view-main 是 stage 的子节点，自身 hidden 恒 false——H.4 探针实证，
+  # 之前用 view-main.hidden 判「解锁成功」第一轮就假 break，导致后续在锁定屏上保存被
+  # 保存 handler 的 if (!model.payload) 静默吞掉）
+  $back = $false
+  for ($i = 0; $i -lt 60; $i++) {
+    if ([bool](Eval "document.getElementById('stage')?.hidden === false && document.getElementById('view-locked')?.hidden === true")) { $back = $true; break }
+    Poke
+    Start-Sleep -Milliseconds 500
+  }
+  Check 'H.7 正确主口令解锁回到列表' $back ''
+
+  # ── I. 全部还原：关窗到托盘/热键关闭（托盘保持出厂默认开），X=退出语义回归 ──
+  Bring-ToFront
+  Poke
+  [void](OpenSettings)
+  Poke
+  # 锁屏触发源探针：hook blur/focus/visibilitychange 的时序，保存前后读日志
+  [void](Eval "(()=>{window.__lockLog=[]; window.addEventListener('blur',()=>window.__lockLog.push('blur@'+Date.now())); window.addEventListener('focus',()=>window.__lockLog.push('focus@'+Date.now())); document.addEventListener('visibilitychange',()=>window.__lockLog.push('vis:'+document.visibilityState+'@'+Date.now())); return 1})()")
+  [void](Set-ShellControls $true $false $false $false 'Ctrl+Alt+O' $true)
+  $lockLog = [string](Eval "JSON.stringify(window.__lockLog)")
+  Write-Host "   还原保存反馈：$($script:lastSaveMsg) | 保存点击前已锁屏：$($script:lockBefore) | 事件日志：$lockLog"
+  Check 'I.1 还原后注册表无残留' ((Get-RunKeyEntries).Count -eq 0) ''
+  Check 'I.1b 还原保存报「已保存。」且壳层已按还原值执行' ($script:lastSaveMsg -eq '已保存。') $script:lastSaveMsg
+
+  Bring-ToFront
+  Start-Sleep -Milliseconds 400
+  Close-MainWindow
+  if ($script:launched) {
+    for ($i = 0; $i -lt 10; $i++) {
+      Start-Sleep -Seconds 1
+      $still = Get-Process -Id $script:launched.Id -ErrorAction SilentlyContinue
+      if ($null -eq $still) { break }
+      Write-Host ("   退出等待：t+{0}s 进程在，窗口可见={1}" -f ($i + 1), (Test-Visible))
+    }
+    Check 'I.2 还原后 WM_CLOSE = 退出（既有语义逐字节回归）' ($null -eq $still) ''
+  } else {
+    Write-Output '   （复用的实例不是本脚本拉起的，跳过退出检查，不收别人的窗口）'
+  }
+} finally {
+  if ($script:ws) { $script:ws.Dispose() }
+  if ($script:launched -and -not $Keep) {
+    Stop-Process -Id $script:launched.Id -Force -ErrorAction SilentlyContinue
+    Write-Output '（已收掉自己拉起的实例）'
+  }
+  if (-not $Keep) { Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+Write-Output ''
+if ($script:failures -eq 0) { Write-Output '═══ 托盘/自启/热键验收全部通过 ═══' } else { Write-Output "═══ 验收失败 $($script:failures) 项 ═══" }
+exit $script:failures

@@ -17,9 +17,15 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# tray-icon：托盘图标/菜单（tray-icon 与 muda 两只 crate 本就在 Cargo.lock 的解析图里，开 feature 不引入新版本）
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 三个官方插件全部只在 Rust 侧调用（不开 JS guest 绑定权限）：自启写 HKCU Run、
+# 全局热键系统级注册、单实例聚焦既有窗口。均无任何网络行为。
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
 lotp-store = { path = "crates/lotp-store" }
 lotp-aegis = { path = "crates/lotp-aegis" }
 

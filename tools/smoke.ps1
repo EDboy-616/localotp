@@ -59,6 +59,24 @@ function Connect {
   throw "拉起来之后仍然连不上 CDP（端口 $Port）"
 }
 
+# dev 二进制按 devUrl(localhost:5173) 加载页面；vite 没跑时窗口停在 chrome-error 错误页，
+# 后续一切 Eval（连 localStorage 都没有）都会抛莫名其妙的错。这里轮询重导航直到页面
+# 真就绪，超时给一句指向根因的报错——dev 服务器是本脚本的运行前提，不是脚本能自起的。
+function Wait-DevPage {
+  $url = ''
+  for ($i = 0; $i -lt 30; $i++) {
+    try { $url = [string](Eval 'location.href') } catch { $url = '' }
+    if ($url -like '*localhost:5173*' -or $url -like '*127.0.0.1:5173*') {
+      try {
+        if ((Eval "(()=>{try{window.localStorage.length; return 'ok'}catch(e){return 'no'}})()") -eq 'ok') { return }
+      } catch { }
+    }
+    [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
+    Start-Sleep -Seconds 1
+  }
+  throw "vite dev 服务器未在 5173 端口运行（页面停在 '$url' 的错误页）——先 pnpm dev 再跑本脚本"
+}
+
 function Cdp([string]$method, [hashtable]$params = @{}) {
   $script:id++
   $mine = $script:id
@@ -197,8 +215,10 @@ function Wait-View([string]$pattern, [int]$seconds = 40) {
 Write-Output ''
 Write-Output '═══ LocalOTP 端到端冒烟（真实窗口 + 真实落盘）═══'
 Connect
-Write-Output ("页面：" + (Eval 'location.href'))
 try {
+  # 必须在 try 内：dev 服务器没跑时这里会 throw，finally 才能收掉自己拉起的实例
+  Wait-DevPage
+  Write-Output ("页面：" + (Eval 'location.href'))
   # ── 0. 复位：临时目录清空 + 刷新，让每一轮都从「首启」开始 ──
   [void](Eval "window.localStorage.clear(); 'ok'")
   Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue

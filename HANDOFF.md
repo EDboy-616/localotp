@@ -8,6 +8,8 @@
 
 **v1.1 第 2 项「二维码识别」已完成（[未发布]，demo2 分支）：导入选择器第三卡「二维码图片（.png / .jpg）」，zxing-wasm 3.1.7 本地解码、wasm 自托管（`?url` 资源 + SHA-256 校验 + `wasm-unsafe-eval` CSP，两处：tauri.conf.json 与 index.html 的 meta —— dev 页面的 CSP 实际来自后者），识别结果走与 Aegis/迁移同一张预览清单（`src/core/qrimport.ts` 纯函数路由，查重/逐条拒绝/知悉全复用）。io-check [5] 段与 release-check 4b 段真窗口全绿（含「没有识别到二维码」诚实报错与 fetch 外联护栏）；release-check 顺带修掉两个潜伏 bug（口令字段选择器作用域、3.4 等待条件匹配背景文本）。真机盲区：实拍图识别率未量化（见 CHANGELOG [未发布]）。**
 
+**v1.1 第 3 项「托盘 + 自启 + 全局热键」已完成（[未发布]，demo2 分支）：托盘/关窗到托盘/自启/热键全部保守默认（关窗到托盘默认关 = X 语义逐字节不变，托盘默认开是唯一可见变化），决策住 vault payload、Rust 只执行；capabilities 只加 `core:event:default`；single-instance 双开改为聚焦既有实例。「藏进托盘即锁屏」走 window blur 路径（评审探针实证 visibilityState 保持 'visible'、visibilitychange 不触发，口径与实锤断言见 CHANGELOG [未发布] 与 tray-check H 段）。`tools/smoke.ps1` 38 项零改动照绿、`tools/io-check.ps1` 37 项照绿、新增 `tools/tray-check.ps1` 30 项全绿（调试中还挖出并修掉「保存期间锁屏会静默短路壳层推送」的产品 bug，见 CHANGELOG [未发布] 验证段）。剩余真机盲区（托盘菜单点击、真实重启自启、热键被占用）见下方「托盘/自启/热键 真机盲区」一节，等用户人肉验收。**
+
 ## 铁律（违反其中任何一条，这个项目的存在理由就没了）
 
 1. **不读、不复制、不引用真实凭据。** 本机另有一套加密凭据体系（Obsidian 库里的密文容器 + `$DSH_HOME\secure\` 下的明文正本）——**它的具体地址不属于本仓库，这是有意的，连路径都不要写**。本仓库的任何代码路径都不该去读那个容器或正本，连"顺手看一眼确认字段"也不行。本 App 与密码本之间没有任何程序化通道，这是设计，不是遗漏。
@@ -121,11 +123,20 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 8. **[low] tests/qr.test.ts:21-22：复用了 scito/extract_otp_secrets 的公开演示向量（raspberrypi 条目），不属于 AGENTS 铁律②明列的 RFC 6238/4226 两个来源** —— 该向量是公开合成演示数据且基线 `tests/migration.test.ts` 文件头已注明出处，非真实凭据、泄密扫描绿，但「允许的种子来源」文字没把这条路写进去，下批照抄仍会踩口径。【状态】已修（本次文档同步把 AGENTS.md 铁律②与 HANDOFF 铁律 2 补上「公开仓库公开演示向量 + 出处注明」这条通道；测试文件本身不动）。
 9. **[low] README.md:48 / CHANGELOG.md:28：声称「可显示二维码供 GA 手机端扫码导入」但未写容量边界** —— 一次渲染整批迁移链接，条目多时必超 QR v40 @ 纠错 M 容量（约 2.3KB，约 10 条量级）→ 显式报错不截断（`tests/qr.test.ts` 钉住、行为诚实），但大库用户预期会落空且文档未交代。【状态】已修（本次文档同步在 README §2.1 与 CHANGELOG 二维码节补上容量边界与「分批导出」指引）。
 
+## 托盘/自启/热键 真机盲区（v1.1 第 3 项，2026-11-23 落地，等用户人肉验收）
+
+`tools/tray-check.ps1`（30 项断言全绿）覆盖了 WM_CLOSE 到托盘、SendInput 全局热键、注册表写删、非法热键串报错与**加密会话的「隐藏即锁屏」实锤断言**（H 段：隐藏态探针实测 `visibilityState` 保持 `'visible'`——锁走 `window` blur 路径，`visibilitychange` 机制不存在，见第 4 条与 lib.rs 窗口事件注释）；以下是脚本真验不了的，逐条留给人肉：
+
+1. **托盘图标与菜单**：图标显示/tooltip/左键唤出、右键菜单「显示主窗口 / 立即上锁 / 退出」三项的真实点击。菜单「立即上锁」的 `emit → listen → doLock` 链路没有端到端自动断言——未设防会话点它应无动作，加密会话应回解锁屏，人肉各点一次即可确认。
+2. **真实开机自启**：注册表键的写入与删除已验（值名 `LocalOTP`），但「真重启后被拉起」没验过。且注册表记的是勾选时那个 exe 的路径——**debug 实例上勾的，重启拉起的是 debug 版**；正式用要在 release exe 上重新勾一次。
+3. **热键被占用**：非法组合串（`Fake+Key`）的诚实报错已验；「Ctrl+Alt+O 已被其他程序占用」的真实报错与观感未验（同一条失败路径，但占用场景的文案真实观感值得看一眼）。
+4. **隐藏窗口的 timer 行为**：评审探针实证（本机真窗口）——托盘隐藏期间**无节流**（`setTimeout(3000)` 实耗 3010ms、`setInterval(1000)` tick 间隔 999–1011ms），因为 tao 的 hide 不动 WebView2 controller 的 IsVisible，Chromium 不认为页面进了后台。倒计时照走、唤出即见正确值；「重新对表」发生在解锁路径（app.ts 解锁成功段 `calibrate('auto')`），不是 visibilitychange（该事件在隐藏态从不触发）。若未来 WebView2 改掉这条行为（隐藏即节流/失焦），tray-check H 段会红。
+
 ## 下一步（v1.1 的顺序，别打乱）
 
 1. **导入导出 + 备份通道 —— 已完成并随 0.3.0 发版**：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；GA 迁移链接二维码渲染落地（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）；导入纯逻辑已进 `src/core/import.ts`（查重键 / planImport / 迁移候选剥离规则，GA 导出→回灌同键语义有测试钉住）；能力与边界见 CHANGELOG [0.3.0]。剩尾巴：① `tools/smoke.ps1` 主冒烟仍未含导入导出路径（真窗口覆盖走 `tools/io-check.ps1`）；② `showSaveFilePicker` 在真机 WebView2 的原生可用性未验 —— `io-check.ps1` 的 typeof 检查发生在 shim 替换之后，验不出原生（原生对话框的「指定目录 / 感知取消」同样未验，自动化用内存 shim 顶替；Blob + `a[download]` 兜底在位）；③ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；④ 与真实 Aegis 导出文件互测、手机 Aegis 人肉对码未做（需用户参与）。逐条最新状态以「0.3.0 未解决清单」一节为准。
 2. 二维码识别（`zxing-wasm`，本地跑，不上传）—— **已完成（[未发布]）**：导入选择器第三卡「二维码图片（.png / .jpg）」，本地 wasm 解码（自托管 + SHA-256 校验，CSP 加 `'wasm-unsafe-eval'`，dev/release 两处），识别结果走同一张预览清单（查重 / 逐条拒绝 / 知悉全复用，链接原文不回显）。分层：路由在 `src/core/qrimport.ts`（纯函数）、wasm 装配与多图解码在 `src/qrdecode.ts`（UI 层，与 `src/qr.ts` 同位）、app.ts 只加选图 helper 与第三卡；Rust 零改动。真窗口覆盖：io-check [5] 段 + release-check 4b 段。真机盲区：倾斜/反光/低对比度实拍图识别率未量化，WebP 不支持（内置解码器格式边界，选择器只放行 PNG/JPG）。
-3. 托盘 + 自启 + 全局热窗。
+3. **托盘 + 自启 + 全局热窗 —— 已完成（[未发布]，分支 demo2）**：设置面板「托盘与自启」区（只桌面壳渲染）；托盘/热键/自启全部 Rust 侧执行，capabilities 只加 `core:event:default`；关窗到托盘默认关（X=退出语义逐字节不变）、托盘默认开（唯一可见变化）、自启与热键默认关。决策住 vault payload（schema.ts `VaultSettings` 加 5 字段 + `normalizeSettings` 归一化，老库照读），Rust `ShellPrefs` 只存最近推送状态、不加语义校验。锁定态启动先按出厂默认跑、解锁后补推（如实降级）。single-instance 双开改「聚焦既有实例」。真窗口覆盖 `tools/tray-check.ps1`；剩余真机盲区见上方「托盘/自启/热键 真机盲区」一节。
 4. 恢复码缺口的显式提醒（GitHub 这类站点只有种子没有恢复码 = 单点）。
 5. 手机端：复用 `src/core/`（这正是它不 import 平台 API 的回报），只做"出码器"，不做密码管理器。
 

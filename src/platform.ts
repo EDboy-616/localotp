@@ -13,6 +13,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { type AegisVaultPort } from './core/aegis.js'
 import { parseClock, serializeClock, EMPTY_CLOCK, type ClockState, type SnipProbe } from './core/clock.js'
 import { createEmptyPayload, validatePayload, type VaultPayload } from './core/schema.js'
@@ -39,12 +40,36 @@ export interface ClockNative {
   save(state: ClockState): Promise<void>
 }
 
+/** 推给桌面壳立即执行的壳层设置。权威值住 vault payload（前端是决策方），壳只负责执行。 */
+export interface ShellPrefsView {
+  trayEnabled: boolean
+  closeToTray: boolean
+  hotkeyEnabled: boolean
+  hotkeyAccelerator: string
+}
+
+/** 桌面壳能力：托盘可见性 / 关闭语义 / 全局热键 / 自启注册表 / 锁定请求事件。 */
+export interface ShellPort {
+/**
+ * 推送托盘可见性、关闭到托盘标志与热键注册。失败（热键串非法或被占用等）会 reject，
+ * 调用方必须把错误显性展示 —— 注册失败绝不允许假装成功。失败只限于失败的那个子项：
+ * 托盘与关窗标志先于热键生效并落记账（Rust 侧顺序如此），热键失败时它们已生效且账实一致。
+ */
+  apply(prefs: ShellPrefsView): Promise<void>
+  /** 开机自启的写/删。失败同样 reject 并由调用方展示。 */
+  setAutostart(enabled: boolean): Promise<void>
+  /** 订阅壳层发来的「立即上锁」请求（托盘菜单）。页面生命周期内常驻。 */
+  onLock(handler: () => void): Promise<void>
+}
+
 export interface Platform {
   readonly kind: 'tauri' | 'browser'
   readonly vault: VaultBackend
   readonly clock: ClockNative
   /** Aegis 备份容器的加解密端口（桌面 = Rust lotp-aegis；浏览器 = 显式不可用）。 */
   readonly aegis: AegisVaultPort
+  /** 托盘 / 自启 / 全局热键（桌面 = Rust 壳层命令；浏览器 = 无壳，全部空转）。 */
+  readonly shell: ShellPort
   /** 库文件在哪；只有桌面壳答得出。 */
   vaultPath(): Promise<string | null>
   /** 「主口令只用于派生密钥（…）」这句文案的括号内容。必须由后端给，前端不许猜参数。 */
@@ -226,6 +251,46 @@ function browserAegis(): AegisVaultPort {
   }
 }
 
+/**
+ * 壳层通道（Rust shell_* 命令 + 托盘锁定事件）。只收决策结果，不收条目语义 —— 与 vault_*
+ * 同一条不变量：热键串的合法性由注册时的壳层当场判定，失败原样抛回给 UI 展示。
+ */
+function tauriShell(): ShellPort {
+  return {
+    async apply(prefs: ShellPrefsView): Promise<void> {
+      await ipc(() =>
+        invoke('shell_apply_settings', {
+          trayEnabled: prefs.trayEnabled,
+          closeToTray: prefs.closeToTray,
+          hotkeyEnabled: prefs.hotkeyEnabled,
+          hotkeyAccelerator: prefs.hotkeyAccelerator,
+        }),
+      )
+    },
+    async setAutostart(enabled: boolean): Promise<void> {
+      await ipc(() => invoke('shell_set_autostart', { enabled }))
+    },
+    async onLock(handler: () => void): Promise<void> {
+      // 页面生命周期内常驻；doLock 对锁定态/未设防会话本就安全无操作
+      await listen('localotp://lock', () => handler())
+    },
+  }
+}
+
+function browserShell(): ShellPort {
+  return {
+    async apply(): Promise<void> {
+      /* 浏览器模式没有桌面壳：没有托盘、没有全局热键，设置面板也不渲染这个区 */
+    },
+    async setAutostart(): Promise<void> {
+      /* 浏览器模式没有桌面壳：没有注册表可写 */
+    },
+    async onLock(): Promise<void> {
+      /* 浏览器模式没有托盘，锁定请求不会来 */
+    },
+  }
+}
+
 function tauriClock(): ClockNative {
   return {
     available: true,
@@ -261,6 +326,7 @@ export function detectPlatform(): Platform {
       vault: tauriVault(),
       clock: tauriClock(),
       aegis: tauriAegis(),
+      shell: tauriShell(),
       async vaultPath() {
         return ipc(() => invoke<string>('vault_path'))
       },
@@ -274,6 +340,7 @@ export function detectPlatform(): Platform {
     vault: browserVault(),
     clock: browserClock(createMemorySidecar()),
     aegis: browserAegis(),
+    shell: browserShell(),
     async vaultPath() {
       return null
     },

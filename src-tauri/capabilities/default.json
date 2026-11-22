@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口能力。刻意不给任何 command:* 权限 —— 前端界面不调用 invoke，所有敏感动作都由打包进二进制的 TS 在 webview 内完成，跨边界的只有 vault_* / clock_* 这几个由本项目自研、且不向其它窗口开放的命令。窗口标签限定为 main，避免未来若加入子窗口/webview 时自动继承。",
+  "description": "主窗口能力。自研命令（vault_* / clock_* / aegis_* / shell_*）不需要 command:* 权限 —— capabilities 只闸插件命令与 core 命令。刻意只给 core:event:default：前端 @tauri-apps/api/event 的 listen 用来接收托盘菜单「立即上锁」的 emit（localotp://lock），仅此一件。自启、全局热键、托盘与关窗到托盘的窗口操作全部在 Rust 侧执行，前端只经自研 shell_* 命令推决策结果，不开任何插件命令权限。窗口标签限定为 main，避免未来若加入子窗口/webview 时自动继承。",
   "windows": ["main"],
-  "permissions": []
+  "permissions": ["core:event:default"]
 }

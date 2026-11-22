@@ -40,7 +40,20 @@ export interface VaultSettings {
   theme: 'system' | 'light' | 'dark'
   /** 复制到剪贴板后多少毫秒自动清除。0 = 不清除。 */
   clipboardClearMs: number
+  /** 系统托盘图标。关掉时「关闭即隐藏」一并强制关闭（没有图标的隐藏等于窗口凭空消失）。 */
+  trayEnabled: boolean
+  /** 点关闭按钮 = 隐藏到托盘。默认关：X 就是退出，与既有语义一致。 */
+  closeToTray: boolean
+  /** 开机自启（Windows 写 HKCU 当前用户的 Run 键，无需管理员）。默认关。 */
+  autostartEnabled: boolean
+  /** 全局热键唤起主窗口。默认关。 */
+  hotkeyEnabled: boolean
+  /** 热键组合串（global-shortcut 口径，如 Ctrl+Alt+O）。留空回落默认常量。 */
+  hotkeyAccelerator: string
 }
+
+/** 全局热键的出厂组合。常量放这里便于将来整体改；用户改完仍以 vault 里的值为准。 */
+export const DEFAULT_HOTKEY_ACCELERATOR = 'Ctrl+Alt+O'
 
 export interface VaultPayload {
   format: typeof VAULT_FORMAT
@@ -58,6 +71,22 @@ export const DEFAULT_SETTINGS: VaultSettings = {
   sntpServers: ['pool.ntp.org', 'ntp.aliyun.com', 'cn.pool.ntp.org'],
   theme: 'system',
   clipboardClearMs: 15_000,
+  // 托盘与自启：托盘默认开（只多一个图标，不改任何窗口行为），其余三项全部默认关 ——
+  // 出厂时 X 还是退出、不写注册表、不占全局热键，既有窗口语义与脚本路径逐字节不变。
+  trayEnabled: true,
+  closeToTray: false,
+  autostartEnabled: false,
+  hotkeyEnabled: false,
+  hotkeyAccelerator: DEFAULT_HOTKEY_ACCELERATOR,
+}
+
+/**
+ * 壳层设置的纯归一化规则：没有托盘就不许有「关闭即隐藏」。
+ * 读写两侧都过这道（validatePayload 在读时调，UI 保存时也调），库里永远存不出矛盾组合。
+ */
+export function normalizeSettings(s: VaultSettings): VaultSettings {
+  if (s.trayEnabled) return s
+  return { ...s, closeToTray: false }
 }
 
 /** 出厂空库：零条目、不含任何示例数据。 */
@@ -201,14 +230,20 @@ export function validatePayload(input: unknown): ValidateResult {
     ? s.sntpServers.map((v) => str(v).trim()).filter((v) => v !== '')
     : [...DEFAULT_SETTINGS.sntpServers]
   const themeRaw = str(s.theme)
-  const settings: VaultSettings = {
+  const accelerator = str(s.hotkeyAccelerator).trim()
+  const settings: VaultSettings = normalizeSettings({
     autoLockSeconds: Math.max(0, Math.round(num(s.autoLockSeconds, DEFAULT_SETTINGS.autoLockSeconds))),
     lockOnBlur: bool(s.lockOnBlur, DEFAULT_SETTINGS.lockOnBlur),
     sntpEnabled: bool(s.sntpEnabled, DEFAULT_SETTINGS.sntpEnabled),
     sntpServers: servers.length > 0 ? servers : [...DEFAULT_SETTINGS.sntpServers],
     theme: themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'system' ? themeRaw : 'system',
     clipboardClearMs: Math.max(0, Math.round(num(s.clipboardClearMs, DEFAULT_SETTINGS.clipboardClearMs))),
-  }
+    trayEnabled: bool(s.trayEnabled, DEFAULT_SETTINGS.trayEnabled),
+    closeToTray: bool(s.closeToTray, DEFAULT_SETTINGS.closeToTray),
+    autostartEnabled: bool(s.autostartEnabled, DEFAULT_SETTINGS.autostartEnabled),
+    hotkeyEnabled: bool(s.hotkeyEnabled, DEFAULT_SETTINGS.hotkeyEnabled),
+    hotkeyAccelerator: accelerator === '' ? DEFAULT_HOTKEY_ACCELERATOR : accelerator,
+  })
 
   if (errors.length > 0) return { ok: false, errors }
 
