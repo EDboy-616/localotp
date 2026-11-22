@@ -1,0 +1,49 @@
+name: verify
+
+# 别的 agent 提了改动就有个客观红绿灯，不靠自觉。
+# 注意：这个仓库目前**还没有远端**（2026-11-22 本人拍板先不推 GitHub），
+# 所以这份 workflow 是**推上去那天才会开始生效**的东西，本地跑不到。
+# 本地等价的门是：pnpm verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # 前端内核 + 泄密闸门：跨平台，ubuntu 上跑得最快，也不碰 Rust
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: 装依赖（构建脚本已在 pnpm-workspace.yaml 里裁决过，只有 esbuild）
+        run: pnpm install --frozen-lockfile
+      - name: 泄密 / 不可移植扫描
+        run: pnpm check:secrets
+      - name: 类型检查 + 打包
+        run: pnpm build
+      - name: 单元测试（含 RFC 6238 表 1 全 18 组、RFC 4226 附录 D 全 10 条、独立实现对拍）
+        run: pnpm test
+
+  # 保管层与时钟：这是 Windows 应用，就在 windows 上跑，省得为 tauri 装一堆 Linux 系统库
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Rust 测试（lotp-store 12 + 契约 19 + 应用侧 4，含 --workspace，别再漏）
+        run: cargo test --workspace --manifest-path src-tauri/Cargo.toml

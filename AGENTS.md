@@ -46,7 +46,8 @@ pnpm verify           # 泄密扫描 + tsc + 前端 133 测试 + Rust 35 测试�
 
 ## 提交与分支
 
-- 直推 `main` 可以（单人项目）；要开分支就短命，一个功能一个。
+- **本仓库当前没有远端**（2026-11-22 本人拍板先不推 GitHub），协同靠同一个工作目录 / `git worktree` / `git bundle`。三条硬规矩与具体搬法见 `HANDOFF.md` 的「多 agent 协同」节。
+- 直推 `main` 可以（单人项目）；要并行就开短命分支 + worktree，一个功能一个。
 - 提交信息写清**为什么**，不写"update code"。修掉自己写的 bug 时，把它归到 CHANGELOG 的「修复」段 —— 这个仓库的 CHANGELOG 是诚实清单，不是营销稿。
 - 版本号在 `package.json` + `src-tauri/tauri.conf.json` + `Cargo.toml` **三处**，发版时一起改（v1.0 前会加同步校验）。
 - 不要跑 `cargo build --release` 当产物 —— 只认 `pnpm tauri build`（原因见 HANDOFF 的踩坑表）。

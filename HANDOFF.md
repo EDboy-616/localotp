@@ -65,6 +65,28 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 | 4 | 同一假种子同一 30 秒格与手机 Aegis 出同一个码 | 已做机器版（4.1/6.4/`release-check` 4.1：界面码 == `selftest.mjs` 的 T−1/T/T+1）；人肉对 Aegis 尚未执行，等用户 |
 | 5 | 空闲 60 秒或失焦必须重新解锁 | `smoke.ps1` 5.1/5.2（失焦回解锁屏、锁屏看不到条目），默认值在 `DEFAULT_SETTINGS` |
 
+## 多 agent 协同（当前**没有远端**，2026-11-22 本人拍板先不推 GitHub）
+
+规矩只有三条，都是为了不让两个 agent 互相踩掉没提交的活：
+
+1. **动前先定基线**：`git status --short` 必须干净、`git log --oneline -1` 记下来。工作区里"改了没提交"的东西对另一个 agent 不可见，而且会被格式化/构建脚本无冲突覆盖。
+2. **小步快提**：一个可编译可测的改动就是一次提交，提交前 `pnpm verify`。别攒半天。
+3. **同一时刻只许一个实例在跑界面**：debug 与 release 抢同一个 WebView2 用户数据目录（见上面踩坑表）。跑 `tools/*.ps1` 之前先 `Get-Process localotp | Stop-Process -Force`。
+
+要真并行，用 worktree 而不是共享目录：
+
+```powershell
+git worktree add ..\2FA-feat-import -b feat/import-export
+```
+
+换机器 / 离线传给别的 agent（不需要远端）：
+
+```powershell
+git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bundle 2FA
+```
+
+将来真要推上去，顺序是：`pnpm check:secrets` 全仓扫一遍 → 人工确认 README/DESIGN 里那几段关于"与密码本脱钩"的表述你愿意公开 → `git remote add origin …` → `git push -u origin main`。`.github/workflows/ci.yml` 已经写好，**推上去那天才开始跑**（windows 跑 Rust 35 条、ubuntu 跑前端 133 条 + 泄密扫描），在那之前它是死文件，别以为 CI 在保护你。
+
 ## 下一步（v1.1 的顺序，别打乱）
 
 1. **导入导出 + 备份通道**（Aegis 加密 JSON、`otpauth-migration://`）。现在"只能一条条录进来、没有出口"是最大的风险面，比任何功能缺失都严重。
