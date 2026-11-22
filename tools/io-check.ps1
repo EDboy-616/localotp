@@ -70,7 +70,48 @@ function Launch-DevExe {
   Write-Output "自己拉起 localotp.exe (pid $($script:launched.Id))，库目录 $VaultDir"
 }
 
+# debug 产物的前端来自 devUrl（tauri.conf.json build.devUrl = http://localhost:5173，
+# vite strictPort 固定端口不漂移）。此前只拉 exe 不等 dev server：WebView2 先到一步，
+# 就把「localhost 拒绝连接」错误页当成应用 —— 表现为 [0] btn-add 25s 超时、
+# isSecureContext=False（错误页不是安全上下文）、步骤[2] __TAURI_INTERNALS__ 不存在
+# 直接抛 Uncaught (in promise)。所以先探 devUrl 端口，没起来就自己拉 pnpm dev，
+# 等 HTTP 就绪再继续；自己拉的（devOwned）跑完连进程树一起收掉。
+$script:devProc = $null
+$script:devOwned = $false
+
+function Test-DevUrlUp {
+  param([int]$DevPort)
+  try {
+    $r = Invoke-WebRequest -Uri "http://127.0.0.1:$DevPort/" -UseBasicParsing -TimeoutSec 2
+    return ($r.StatusCode -ge 200 -and $r.StatusCode -lt 500)
+  } catch { return $false }
+}
+
+function Ensure-DevServer {
+  $conf = Get-Content (Join-Path $root 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+  $devPort = if ($conf.build.devUrl -match ':(\d+)') { [int]$Matches[1] } else { [int]$Match }
+  if (Test-DevUrlUp $devPort) {
+    Write-Output "dev server 已在 http://127.0.0.1:$devPort/ 就绪（复用，不另起）"
+    return
+  }
+  $devLog = Join-Path $env:TEMP 'lotp-io-check-dev.log'
+  $script:devProc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'pnpm dev' `
+    -WorkingDirectory $root -WindowStyle Hidden -PassThru `
+    -RedirectStandardOutput $devLog -RedirectStandardError "$devLog.err"
+  $script:devOwned = $true
+  Write-Output "自己拉起 dev server (pid $($script:devProc.Id))，日志 $devLog"
+  for ($i = 0; $i -lt 60; $i++) {
+    Start-Sleep -Seconds 1
+    if (Test-DevUrlUp $devPort) { Write-Output "dev server 就绪（http://127.0.0.1:$devPort/）"; return }
+    if ($script:devProc.HasExited) {
+      throw "pnpm dev 启动即退出（日志 $devLog.err：$([string](Get-Content "$devLog.err" -Raw -ErrorAction SilentlyContinue))）"
+    }
+  }
+  throw "devUrl 端口 $devPort 等 60s 仍未就绪（dev server 日志 $devLog）"
+}
+
 function Connect {
+  Ensure-DevServer
   if (Try-Connect) { return }
   Launch-DevExe
   for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Seconds 1; if (Try-Connect) { return } }
@@ -141,6 +182,23 @@ function SetVal([string]$selector, [int]$i, [string]$value) {
 }
 
 function CardCount { return [int](Eval "document.querySelectorAll('article.entry').length") }
+
+# ---------------------------------------------------------------- 收尾与兜底
+
+# 正常路径与异常路径共用一套现场清理：trap 兜住任何 throw（比如 [2] 页面求值抛错），
+# 先收掉自己拉起的 exe 与 dev server 再终止 —— 别把停在错误页的破窗留在用户屏幕上。
+# break 让异常继续传播、脚本以非零码退出；不写 continue，免得从抛错处的下一句继续跑。
+function Cleanup-AfterRun {
+  if ($script:launched -and -not $Keep) {
+    try { Stop-Process -Id $script:launched.Id -Force -ErrorAction SilentlyContinue } catch { }
+    Write-Output "已收掉自己拉起的实例"
+  }
+  if ($script:devOwned -and $script:devProc) {
+    if (-not $script:devProc.HasExited) { & taskkill /T /F /PID $script:devProc.Id 2>&1 | Out-Null }
+    Write-Output "已收掉自己拉起的 dev server"
+  }
+}
+trap { Write-Output ''; Write-Output '==== 异常中断：已清理现场 ===='; Cleanup-AfterRun; break }
 
 # ---------------------------------------------------------------- 主流程
 
@@ -296,10 +354,7 @@ Check '参数不变（SHA1 / 6 位 / 30 秒）' (($dec -match '"algo":"SHA1"') -
 
 # ---------------------------------------------------------------- 收尾
 
-if ($script:launched -and -not $Keep) {
-  try { Stop-Process -Id $script:launched.Id -Force -ErrorAction SilentlyContinue } catch { }
-  Write-Output "已收掉自己拉起的实例"
-}
+Cleanup-AfterRun
 
 Write-Output ''
 Write-Output "==== 失败 $($script:failures) 项 ===="
