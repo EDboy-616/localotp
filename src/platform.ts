@@ -13,6 +13,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core'
+import { type AegisVaultPort } from './core/aegis.js'
 import { parseClock, serializeClock, EMPTY_CLOCK, type ClockState, type SnipProbe } from './core/clock.js'
 import { createEmptyPayload, validatePayload, type VaultPayload } from './core/schema.js'
 import {
@@ -42,6 +43,8 @@ export interface Platform {
   readonly kind: 'tauri' | 'browser'
   readonly vault: VaultBackend
   readonly clock: ClockNative
+  /** Aegis 备份容器的加解密端口（桌面 = Rust lotp-aegis；浏览器 = 显式不可用）。 */
+  readonly aegis: AegisVaultPort
   /** 库文件在哪；只有桌面壳答得出。 */
   vaultPath(): Promise<string | null>
   /** 「主口令只用于派生密钥（…）」这句文案的括号内容。必须由后端给，前端不许猜参数。 */
@@ -75,9 +78,13 @@ function toJsError(err: unknown): Error {
   const message = typeof shape.message === 'string' ? shape.message : String(err)
   const map: Record<string, 'bad-key' | 'corrupt' | 'missing' | 'version' | 'failed'> = {
     'bad-key': 'bad-key',
+    // Aegis 备份口令（lotp-aegis）：与主口令同一语义族，但 UI 层展示走 err.message 原文
+    'bad-passphrase': 'bad-key',
     corrupt: 'corrupt',
     missing: 'missing',
     version: 'version',
+    // lotp-aegis 的「版本比本程序新」
+    unsupported: 'version',
     invalid: 'failed',
     io: 'failed',
     clock: 'failed',
@@ -186,6 +193,39 @@ function browserClock(sidecar: SidecarBackend): ClockNative {
   }
 }
 
+/**
+ * Aegis 备份容器的加解密（Rust lotp-aegis 的两个 IPC 命令）。文件级操作，不依赖库解锁、
+ * 不读库文件；密钥只在 Rust 内派生与使用，过界的只有容器文本与口令（口令以 String 过 IPC
+ * 是与 vault_unlock 同款的 Tauri 已知边界，platform.ts 头注释）。
+ */
+function tauriAegis(): AegisVaultPort {
+  return {
+    available: true,
+    async decryptVault(fileText: string, passphrase: string): Promise<string> {
+      return ipc(() => invoke<string>('aegis_decrypt', { fileText, passphrase }))
+    },
+    async encryptVault(dbText: string, passphrase: string): Promise<string> {
+      return ipc(() => invoke<string>('aegis_encrypt', { dbText, passphrase }))
+    },
+  }
+}
+
+function browserAegis(): AegisVaultPort {
+  return {
+    available: false,
+    async decryptVault(): Promise<string> {
+      throw new Error(
+        '浏览器模式没有 Aegis 加解密通道（scrypt + 双层 AES-256-GCM 在桌面壳的 Rust 侧）。请用桌面版做加密备份。',
+      )
+    },
+    async encryptVault(): Promise<string> {
+      throw new Error(
+        '浏览器模式没有 Aegis 加解密通道（scrypt + 双层 AES-256-GCM 在桌面壳的 Rust 侧）。请用桌面版做加密备份。',
+      )
+    },
+  }
+}
+
 function tauriClock(): ClockNative {
   return {
     available: true,
@@ -220,6 +260,7 @@ export function detectPlatform(): Platform {
       kind: 'tauri',
       vault: tauriVault(),
       clock: tauriClock(),
+      aegis: tauriAegis(),
       async vaultPath() {
         return ipc(() => invoke<string>('vault_path'))
       },
@@ -232,6 +273,7 @@ export function detectPlatform(): Platform {
     kind: 'browser',
     vault: browserVault(),
     clock: browserClock(createMemorySidecar()),
+    aegis: browserAegis(),
     async vaultPath() {
       return null
     },

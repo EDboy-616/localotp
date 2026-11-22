@@ -30,12 +30,26 @@ import {
   matchEntry,
   sortEntries,
   validatePayload,
+  type EntryDraft,
   type TotpEntry,
   type VaultPayload,
   type VaultSettings,
 } from './core/schema.js'
-import { groupCode, periodProgress, secondsRemaining, timeStep, totpAtStep } from './core/totp.js'
-import { decodeTotpSecret } from './core/base32.js'
+import { groupCode, periodProgress, secondsRemaining, timeStep, totpAtStep, DEFAULT_EPOCH, DEFAULT_PERIOD } from './core/totp.js'
+import { decodeTotpSecret, encodeBase32, normalizeBase32 } from './core/base32.js'
+import {
+  buildAegisDbJson,
+  buildAegisPlainFile,
+  classifyAegis,
+  parseAegisEntries,
+  type ImportCandidate,
+} from './core/aegis.js'
+import {
+  decodeMigrationData,
+  decodeMigrationUri,
+  encodeMigrationUri,
+  type MigrationRawEntry,
+} from './core/migration.js'
 import { detectPlatform, type Platform, type ProbeResult } from './platform.js'
 
 const platform: Platform = detectPlatform()
@@ -101,6 +115,10 @@ type Sheet =
   | { kind: 'master' }
   | { kind: 'setMaster' }
   | { kind: 'delete'; id: string }
+  | { kind: 'import' }
+  | { kind: 'exportAegis' }
+  | { kind: 'exportMigration' }
+  | { kind: 'exportPlain' }
 
 interface CodeCache {
   code: string
@@ -836,8 +854,17 @@ async function copyOtpauth(e: TotpEntry): Promise<void> {
     period: e.period,
     epoch: e.epoch,
   })
-  const res = await copyOneTimeCode(uri, { clearAfterMs: 0 })
-  toast(res.ok ? '已复制 otpauth:// 链接 —— 粘到任何验证器都能导入' : `复制失败：${res.error ?? '未知原因'}`, res.ok ? 'ok' : 'err')
+  // 清除策略与出码复制对齐（不再永不清除）：链接里就是种子本体，遵守全局剪贴板清除设置
+  const clearMs = model.payload?.settings.clipboardClearMs ?? 15_000
+  const res = await copyOneTimeCode(uri, { clearAfterMs: clearMs })
+  toast(
+    res.ok
+      ? res.cleared
+        ? `已复制 otpauth:// 链接 —— 粘到任何验证器都能导入；${(clearMs / 1000).toFixed(0)} 秒后自动清除剪贴板`
+        : '已复制 otpauth:// 链接 —— 粘到任何验证器都能导入（剪贴板不会自动清除）'
+      : `复制失败：${res.error ?? '未知原因'}`,
+    res.ok ? 'ok' : 'err',
+  )
 }
 
 // ---------------------------------------------------------------- 保管层写入
@@ -940,7 +967,15 @@ function openSheet(sheet: Sheet): void {
             ? sheetMaster()
             : sheet.kind === 'setMaster'
               ? sheetSetMaster()
-              : sheetDelete(sheet.id)
+              : sheet.kind === 'import'
+                ? sheetImport()
+                : sheet.kind === 'exportAegis'
+                  ? sheetExportAegis()
+                  : sheet.kind === 'exportMigration'
+                    ? sheetExportMigration()
+                    : sheet.kind === 'exportPlain'
+                      ? sheetExportPlain()
+                      : sheetDelete(sheet.id)
   const scrim = el(
     'div',
     { class: 'scrim', onclick: (ev: MouseEvent) => { if (ev.target === ev.currentTarget) closeDialog() } },
@@ -1506,6 +1541,204 @@ function sheetSetMaster(): HTMLElement {
 
 // ---------------------------------------------------------------- 备份中心
 
+/**
+ * 备份中心：导出/导入两区对**未设防会话同样可见可用**（条目在内存，persist 已支持内存写）。
+ * 「库文件快照」与设主口令提醒按 vaultExists 条件渲染。导出排除的条目逐条点名，
+ * 保存/复制必须勾选知悉才放行 —— 绝不静默丢参数。
+ */
+
+/** app 层注入点：core 内核零随机（铁律④），batch_id 与 uuid 都在这层生成。 */
+function newBatchId(): number {
+  const buf = new Int32Array(1)
+  crypto.getRandomValues(buf)
+  return buf[0] as number
+}
+
+function newUuid(): string {
+  return crypto.randomUUID()
+}
+
+function todayStamp(): string {
+  const d = new Date()
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+type PickedFile = { ok: true; text: string; name: string } | { ok: false; error: string | null }
+
+/** 选一个本地文件读成文本（WebView2 原生 input[type=file]）。error 为 null = 用户取消。 */
+function pickFileText(accept: string): Promise<PickedFile> {
+  return new Promise((resolve) => {
+    const input = el('input', { type: 'file', accept }) as HTMLInputElement
+    input.style.display = 'none'
+    const finish = (r: PickedFile): void => {
+      input.remove()
+      resolve(r)
+    }
+    input.addEventListener('change', () => {
+      const file = input.files?.[0]
+      if (!file) return finish({ ok: false, error: null })
+      file.text().then(
+        (text) => finish({ ok: true, text, name: file.name }),
+        () => finish({ ok: false, error: `读不出「${file.name}」的内容` }),
+      )
+    })
+    // Chromium 113+ 支持 cancel 事件；用户按 Esc 取消时兑现 Promise
+    input.addEventListener('cancel', () => finish({ ok: false, error: null }))
+    document.body.appendChild(input)
+    input.click()
+  })
+}
+
+/**
+ * 文本落盘：showSaveFilePicker 优先（WebView2 = Chromium 内核 + 安全上下文，支持 File System
+ * Access API），Blob + a[download] 兜底。兜底路径指定不了目录、也感知不到取消 —— 这是浏览器
+ * 下载通道的固有形态，如实处理，不假装保存成功；返回 'saved' 只代表「请求已发出」。
+ */
+async function saveTextFile(name: string, mime: string, text: string): Promise<'saved' | 'cancelled'> {
+  const picker = (window as unknown as {
+    showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<{
+      createWritable: () => Promise<{ write: (b: Blob) => Promise<void>; close: () => Promise<void> }>
+    }>
+  }).showSaveFilePicker
+  if (typeof picker === 'function') {
+    const ext = name.slice(name.lastIndexOf('.') + 1)
+    try {
+      const handle = await picker({
+        suggestedName: name,
+        types: [{ description: ext.toUpperCase(), accept: { [mime]: [`.${ext}`] } }],
+      })
+      const stream = await handle.createWritable()
+      await stream.write(new Blob([text], { type: mime }))
+      await stream.close()
+      return 'saved'
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return 'cancelled'
+      // 其余失败（权限、实现差异）落到 Blob 下载兜底
+    }
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: mime }))
+  const a = el('a', { href: url, download: name })
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  return 'saved'
+}
+
+// —— 导入并排 ——（查重与并排按方案归属 src/core/import.ts；该内核文件尚未落地，先由本层承接
+// 这份最小实现，口径与方案一致：normalizeBase32(secret) + issuer/accountName trim+lowercase。
+// import.ts 落地后把 planImport 换成对 core 的调用，本文件的其余流程不动。）
+
+interface ImportRow {
+  label: string
+  entry: TotpEntry | null
+  reason: string | null
+  duplicateOf: string | null
+}
+
+function dedupeKey(secretBase32: string, issuer: string, accountName: string): string {
+  return `${normalizeBase32(secretBase32)}|${issuer.trim().toLowerCase()}|${accountName.trim().toLowerCase()}`
+}
+
+function entryLabel(e: { issuer: string; accountName: string }): string {
+  if (e.issuer !== '' && e.accountName !== '') return `${e.issuer} (${e.accountName})`
+  if (e.issuer !== '') return e.issuer
+  if (e.accountName !== '') return e.accountName
+  return '(未命名)'
+}
+
+function planImport(candidates: readonly ImportCandidate[], existing: readonly TotpEntry[]): ImportRow[] {
+  const known = new Map<string, string>()
+  for (const e of existing) known.set(dedupeKey(e.secretBase32, e.issuer, e.accountName), entryLabel(e))
+  const rows: ImportRow[] = []
+  for (const c of candidates) {
+    if (!c.ok) {
+      rows.push({ label: c.label, entry: null, reason: c.reason, duplicateOf: null })
+      continue
+    }
+    const entry = makeEntry(c.draft, Date.now())
+    const key = dedupeKey(entry.secretBase32, entry.issuer, entry.accountName)
+    const dup = known.get(key)
+    if (dup !== undefined) rows.push({ label: c.label, entry, reason: null, duplicateOf: dup })
+    else {
+      rows.push({ label: c.label, entry, reason: null, duplicateOf: null })
+      known.set(key, c.label)
+    }
+  }
+  return rows
+}
+
+/**
+ * 迁移原始条目 → 逐条点名的导入候选。
+ * - issuer 缺失：按 name 的「Issuer:account」前缀推断并告警（方案口径）。
+ * - issuer 在场且 name 恰好以「Issuer:」开头：剥掉与 issuer 重复的前缀 —— GA 导出会同时写
+ *   字段 2（name 惯例带前缀）与字段 3（issuer），不剥会导致同一枚密钥查重键不一致；
+ *   前缀不等于 issuer 的名字是自由标签，原样保留。
+ * （方案把这两条归 src/core/import.ts；该文件尚未落地，先由本层承接，落地后随 planImport 一并替换。）
+ */
+function migrationCandidates(raws: readonly MigrationRawEntry[]): { candidates: ImportCandidate[]; notes: string[] } {
+  const candidates: ImportCandidate[] = []
+  const notes: string[] = []
+  let inferred = 0
+  let prefixStripped = 0
+  raws.forEach((raw, i) => {
+    const pos = `第 ${i + 1} 条`
+    let issuer = raw.issuer.trim()
+    let account = raw.name.trim()
+    if (issuer === '' && account.includes(':')) {
+      const at = account.indexOf(':')
+      issuer = account.slice(0, at).trim()
+      account = account.slice(at + 1).trim()
+    } else if (issuer !== '' && account.startsWith(`${issuer}:`)) {
+      account = account.slice(issuer.length + 1).trim()
+      prefixStripped += 1
+    }
+    const label =
+      issuer !== '' && account !== '' ? `${issuer} (${account})` : issuer !== '' ? issuer : account !== '' ? account : pos
+    if (raw.type === null) {
+      candidates.push({ ok: false, label, reason: '条目类型缺失（payload 未写合法的 OtpType）' })
+      return
+    }
+    if (raw.type === 'HOTP') {
+      candidates.push({ ok: false, label, reason: '不支持 HOTP（计数器型），本应用是纯 TOTP 出码器' })
+      return
+    }
+    if (raw.algo === 'MD5') {
+      candidates.push({ ok: false, label, reason: '算法不受支持：MD5' })
+      return
+    }
+    if (!Number.isInteger(raw.digits) || raw.digits < 6 || raw.digits > 8) {
+      candidates.push({ ok: false, label, reason: `位数 ${raw.digits} 不在支持范围（6/7/8）` })
+      return
+    }
+    if (raw.secret.length === 0) {
+      candidates.push({ ok: false, label, reason: '密钥为空字节，无法受理' })
+      return
+    }
+    if (raw.issuer.trim() === '' && issuer !== '') inferred += 1
+    candidates.push({
+      ok: true,
+      label,
+      draft: {
+        issuer,
+        accountName: account,
+        secretBase32: encodeBase32(raw.secret),
+        algo: raw.algo as HotpAlgo,
+        digits: raw.digits,
+        period: DEFAULT_PERIOD,
+        epoch: DEFAULT_EPOCH,
+      } satisfies EntryDraft,
+    })
+  })
+  if (inferred > 0) notes.push(`有 ${inferred} 条 issuer 缺省，已按账号标签的「Issuer:account」前缀推断`)
+  if (prefixStripped > 0) notes.push(`有 ${prefixStripped} 条的账号标签带「Issuer:account」前缀，已剥掉与 issuer 重复的部分`)
+  notes.push('迁移格式不含备注与置顶信息：导入条目备注为空、不置顶')
+  return { candidates, notes }
+}
+
+// —— 备份中心页面 ——
+
 function renderBackup(): void {
   const host = $('view-backup')
   if (!host) return
@@ -1520,12 +1753,32 @@ function renderBackup(): void {
         'p',
         { class: 'lede' },
         model.vaultExists
-          ? '复制 vault.lotp 就是备份；覆盖前会自动留一份 vault.lotp.bak。'
-          : '还没有库文件可备份。',
+          ? '复制 vault.lotp 就是备份；覆盖前会自动留一份 vault.lotp.bak。下面的通道负责跨 App 的进出。'
+          : '未设防会话：导入与导出照常可用，条目只存在内存 —— 导出按所选格式的口径加密或明文。',
       ),
     ),
   )
-  if (!model.vaultExists) {
+  if (model.vaultExists) {
+    host.appendChild(el('div', { class: 'section-caps caps' }, '库文件'))
+    host.appendChild(
+      el(
+        'div',
+        { class: 'opt' },
+        el('span', { class: 'opt-icon' }, icon('i-archive')),
+        el(
+          'div',
+          { class: 'opt-body' },
+          el('div', { class: 'opt-t' }, '库文件快照（.lotp）'),
+          el('div', { class: 'opt-d' }, '在文件管理器里把 vault.lotp 复制到 U 盘或另一块盘 —— 整份是密文。'),
+        ),
+        el(
+          'button',
+          { class: 'btn small opt-go', onclick: () => void platform.vaultPath().then((p) => toast(p ?? '浏览器模式：没有落盘文件', 'ok')) },
+          '看库文件位置',
+        ),
+      ),
+    )
+  } else {
     host.appendChild(
       el(
         'div',
@@ -1534,51 +1787,51 @@ function renderBackup(): void {
         el(
           'span',
           {},
-          '先启用加密保管，才有库可备份。',
+          '条目还没加密落盘，关掉程序就没了。',
           el('button', { class: 'linklike', onclick: () => openSheet({ kind: 'setMaster' }) }, '现在就设定主口令 →'),
         ),
       ),
     )
-    return
   }
   host.appendChild(el('div', { class: 'section-caps caps' }, '导出'))
   host.appendChild(
-    el(
-      'div',
-      { class: 'opt' },
-      el('span', { class: 'opt-icon' }, icon('i-file')),
-      el(
-        'div',
-        { class: 'opt-body' },
-        el('div', { class: 'opt-t' }, '库文件快照（.lotp）'),
-        el('div', { class: 'opt-d' }, '在文件管理器里把 vault.lotp 复制到 U 盘或另一块盘 —— 整份是密文。'),
-      ),
-      el('button', { class: 'btn small opt-go', onclick: () => void platform.vaultPath().then((p) => toast(p ?? '浏览器模式：没有落盘文件', 'ok')) }, '看库文件位置'),
+    exportOpt(
+      'i-export',
+      'Aegis 加密 JSON',
+      '整库导出成 Aegis 官方格式并加密（口令自设），可被 Aegis 直接导入。',
+      () => openSheet({ kind: 'exportAegis' }),
+      platform.aegis.available ? null : '仅桌面版',
     ),
   )
   host.appendChild(
-    el(
-      'div',
-      { class: 'opt disabled' },
-      el('span', { class: 'opt-icon' }, icon('i-export')),
-      el('div', { class: 'opt-body' }, el('div', { class: 'opt-t' }, 'Aegis 加密 JSON', el('span', { class: 'plan' }, '计划中'))),
+    exportOpt(
+      'i-qr',
+      'Google 迁移链接',
+      '生成 otpauth-migration:// 链接与 .txt（GA 二维码里就是这段内容；二维码渲染未做，GA 手机端用不了裸链接）。',
+      () => openSheet({ kind: 'exportMigration' }),
     ),
   )
   host.appendChild(
-    el(
-      'div',
-      { class: 'opt disabled' },
-      el('span', { class: 'opt-icon' }, icon('i-qr')),
-      el('div', { class: 'opt-body' }, el('div', { class: 'opt-t' }, 'Google 迁移二维码', el('span', { class: 'plan' }, '计划中'))),
+    exportOpt(
+      'i-file',
+      'Aegis 明文 JSON',
+      '唯一的明文出口：文件里就是未加密的种子本体，仅在你明确需要时使用。',
+      () => openSheet({ kind: 'exportPlain' }),
     ),
   )
   host.appendChild(el('div', { class: 'section-caps caps' }, '导入'))
   host.appendChild(
     el(
       'div',
-      { class: 'opt disabled' },
+      { class: 'opt' },
       el('span', { class: 'opt-icon' }, icon('i-import')),
-      el('div', { class: 'opt-body' }, el('div', { class: 'opt-t' }, '从备份 / 其它验证器导入', el('span', { class: 'plan' }, '计划中'))),
+      el(
+        'div',
+        { class: 'opt-body' },
+        el('div', { class: 'opt-t' }, '从备份 / 其它验证器导入'),
+        el('div', { class: 'opt-d' }, 'Aegis 备份文件（明文 / 加密）与 Google 迁移链接；先出逐条清单再并入，只收 TOTP 条目。'),
+      ),
+      el('button', { class: 'btn small opt-go', onclick: () => openSheet({ kind: 'import' }) }, '导入…'),
     ),
   )
   host.appendChild(
@@ -1586,9 +1839,657 @@ function renderBackup(): void {
       'div',
       { class: 'warn-note' },
       icon('i-alert'),
-      el('span', {}, '备份是密文，丢了文件不泄密；忘了主口令就谁也解不开。'),
+      el(
+        'span',
+        {},
+        '加密备份丢了文件不泄密；导出链接与明文文件是种子本体，按口令同等级对待。导出排除的条目逐条点名，绝不静默丢。',
+      ),
     ),
   )
+}
+
+function exportOpt(iconName: string, title: string, desc: string, go: () => void, chip: string | null = null): HTMLElement {
+  return el(
+    'div',
+    { class: 'opt' },
+    el('span', { class: 'opt-icon' }, icon(iconName)),
+    el(
+      'div',
+      { class: 'opt-body' },
+      el('div', { class: 'opt-t' }, title, chip ? el('span', { class: 'plan' }, chip) : null),
+      el('div', { class: 'opt-d' }, desc),
+    ),
+    el('button', { class: 'btn small opt-go', onclick: go }, '导出…'),
+  )
+}
+
+// —— 导入对话框：选路 → Aegis（文件 / 口令）或迁移（粘贴 / .txt）→ 同一预览 → 确认并入 ——
+
+function sheetImport(): HTMLElement {
+  const stage = el('div', {})
+  const dialog = dialogShell(
+    '导入条目',
+    '两个来源走同一张预览清单：接受 / 点名拒绝 / 疑似重复（默认不勾），确认后才并入。',
+    stage,
+  )
+  showImportChooser(stage)
+  return dialog
+}
+
+function showImportChooser(stage: HTMLElement): void {
+  clear(stage)
+  const msg = el('p', { class: 'msg' })
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'opt', style: 'cursor:pointer', onclick: () => void runAegisImport(stage) },
+      el('span', { class: 'opt-icon' }, icon('i-file')),
+      el(
+        'div',
+        { class: 'opt-body' },
+        el('div', { class: 'opt-t' }, 'Aegis 备份文件（.json）'),
+        el('div', { class: 'opt-d' }, '明文与加密 vault 都收，加密的需要备份口令。比 Aegis 官方更严：缺 period/algo/digits 的条目会点名拒收。'),
+      ),
+    ),
+  )
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'opt', style: 'cursor:pointer', onclick: () => showMigrationInput(stage) },
+      el('span', { class: 'opt-icon' }, icon('i-qr')),
+      el(
+        'div',
+        { class: 'opt-body' },
+        el('div', { class: 'opt-t' }, 'Google 迁移链接 / data 文本'),
+        el('div', { class: 'opt-d' }, 'otpauth-migration://offline?data=… 或裸 Base64；可多行粘贴或选 .txt。'),
+      ),
+    ),
+  )
+  stage.appendChild(msg)
+}
+
+function showImportChooserError(stage: HTMLElement, text: string): void {
+  showImportChooser(stage)
+  const msg = stage.querySelector('.msg')
+  if (msg) {
+    msg.className = 'msg err'
+    msg.textContent = text
+  }
+}
+
+async function runAegisImport(stage: HTMLElement): Promise<void> {
+  const picked = await pickFileText('.json,application/json')
+  if (!picked.ok) {
+    if (picked.error) toast(picked.error, 'err')
+    return
+  }
+  const cls = classifyAegis(picked.text)
+  if (!cls.ok) {
+    showImportChooserError(stage, `${picked.name}：${cls.error}`)
+    return
+  }
+  if (cls.kind === 'plain') {
+    // 明文备份：内层 db 就是 JSON 对象，重新序列化成文本喂给与加密路径相同的解析器
+    let dbText: string
+    try {
+      const root = JSON.parse(picked.text) as { db: unknown }
+      dbText = JSON.stringify(root.db)
+    } catch {
+      showImportChooserError(stage, `${picked.name}：文件能分类但读不出内层 db`)
+      return
+    }
+    finishImportParse(stage, parseAegisEntries(dbText, { newUuid }))
+    return
+  }
+  showAegisPassStage(stage, picked.text)
+}
+
+function showAegisPassStage(stage: HTMLElement, fileText: string): void {
+  clear(stage)
+  const pass = el('input', { type: 'password', autocomplete: 'off', placeholder: '这份备份文件的口令', style: 'flex:1;width:auto' }) as HTMLInputElement
+  const showBtn = el(
+    'button',
+    {
+      class: 'btn small',
+      type: 'button',
+      onclick: () => {
+        pass.type = pass.type === 'password' ? 'text' : 'password'
+        showBtn.textContent = pass.type === 'password' ? '显示' : '遮住'
+      },
+    },
+    '显示',
+  )
+  const msg = el('p', { class: 'msg' })
+  const btn = el('button', { class: 'btn primary', type: 'submit' }, '解密并读取') as HTMLButtonElement
+  const form = el(
+    'form',
+    {
+      onsubmit: (ev: Event) => {
+        ev.preventDefault()
+        btn.disabled = true
+        btn.textContent = '正在派生密钥…'
+        void (async () => {
+          try {
+            const dbText = await platform.aegis.decryptVault(fileText, pass.value)
+            finishImportParse(stage, parseAegisEntries(dbText, { newUuid }))
+          } catch (err) {
+            msg.className = 'msg err'
+            msg.textContent = err instanceof Error ? err.message : String(err)
+            btn.disabled = false
+            btn.textContent = '解密并读取'
+          }
+        })()
+      },
+    },
+    el('div', { class: 'field-block' }, el('label', {}, '备份口令'), el('div', { style: 'display:flex;gap:8px;align-items:center' }, pass, showBtn)),
+    msg,
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => showImportChooser(stage) }, '换文件'),
+      btn,
+    ),
+  )
+  stage.appendChild(el('p', { class: 'd-hint2', style: 'margin:0 0 10px' }, '口令只在解密这一下使用，不落任何文件或日志。'))
+  stage.appendChild(form)
+  void stage.offsetWidth
+  pass.focus()
+}
+
+function showMigrationInput(stage: HTMLElement): void {
+  clear(stage)
+  const ta = el('textarea', {
+    rows: '6',
+    placeholder: 'otpauth-migration://offline?data=…\n也可以每行一段裸 data Base64（兼容裸 + 与 %2B 两种 percent 形态）',
+  }) as HTMLTextAreaElement
+  const msg = el('p', { class: 'msg' })
+
+  const runParse = (): void => {
+    const lines = ta.value
+      .split(/[\r\n]+/)
+      .map((l) => l.trim())
+      .filter((l) => l !== '')
+    if (lines.length === 0) {
+      msg.className = 'msg err'
+      msg.textContent = '请先粘贴迁移链接或 Base64，或选 .txt 文件。'
+      return
+    }
+    const raws: MigrationRawEntry[] = []
+    const notes: string[] = []
+    const failures: string[] = []
+    lines.forEach((line, i) => {
+      const dec = /^otpauth-migration:\/\//i.test(line)
+        ? decodeMigrationUri(line)
+        : decodeMigrationData(line.replace(/^data=/i, ''))
+      if (dec.ok) {
+        raws.push(...dec.entries)
+        notes.push(...dec.warnings)
+        if (dec.batch.size > 1) {
+          notes.push(`第 ${i + 1} 行声明本批共 ${dec.batch.size} 张（这是第 ${dec.batch.index + 1} 张）：一次只解析了粘贴进来的内容`)
+        }
+      } else {
+        failures.push(`第 ${i + 1} 行：${dec.error}`)
+      }
+    })
+    if (raws.length === 0) {
+      msg.className = 'msg err'
+      msg.textContent = failures.length > 0 ? failures.join('\n') : '没有可解析的内容。'
+      return
+    }
+    const built = migrationCandidates(raws)
+    built.notes.unshift(...failures, ...notes)
+    finishImportParse(stage, built)
+  }
+
+  const parseBtn = el('button', { class: 'btn primary', type: 'button', onclick: runParse }, '解析')
+
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'field-block' },
+      el('label', {}, '迁移内容（多行 = 多张 QR / 批次）'),
+      ta,
+      el(
+        'div',
+        { class: 'actions', style: 'margin-top:8px' },
+        el(
+          'button',
+          {
+            class: 'btn small',
+            type: 'button',
+            onclick: () =>
+              void (async () => {
+                const picked = await pickFileText('.txt,text/plain')
+                if (!picked.ok) {
+                  if (picked.error) toast(picked.error, 'err')
+                  return
+                }
+                ta.value = picked.text
+              })(),
+          },
+          '选 .txt 文件…',
+        ),
+      ),
+    ),
+  )
+  stage.appendChild(msg)
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => showImportChooser(stage) }, '返回'),
+      parseBtn,
+    ),
+  )
+  void stage.offsetWidth
+  ta.focus()
+}
+
+function finishImportParse(stage: HTMLElement, parsed: { candidates: ImportCandidate[]; notes: string[] }): void {
+  if (parsed.candidates.length === 0) {
+    // 文件级失败：core 的签名把这类失败放进 notes（「【无法导入】…」前缀），当错误展示
+    showImportChooserError(stage, parsed.notes.length > 0 ? parsed.notes.join('\n') : '没有可导入的条目')
+    return
+  }
+  showImportPreview(stage, parsed)
+}
+
+function showImportPreview(stage: HTMLElement, parsed: { candidates: ImportCandidate[]; notes: string[] }): void {
+  clear(stage)
+  if (!model.payload) return
+  const rows = planImport(parsed.candidates, model.payload.entries)
+  const rejected = rows.filter((r) => r.entry === null)
+  const pairs: { row: ImportRow; cb: HTMLInputElement }[] = []
+  for (const row of rows) if (row.entry !== null) pairs.push({ row, cb: null as unknown as HTMLInputElement })
+
+  const caps = el(
+    'p',
+    { class: 'caps', style: 'margin:0 0 8px' },
+    `可导入 ${pairs.length - pairs.filter((p) => p.row.duplicateOf !== null).length} 条 · 疑似重复 ${pairs.filter((p) => p.row.duplicateOf !== null).length} 条 · 拒收 ${rejected.length} 条`,
+  )
+  const list = el('div', { style: 'max-height:38vh;overflow-y:auto;border:1px solid var(--line);border-radius:12px;padding:2px 12px 8px' })
+  const confirmBtn = el('button', { class: 'btn primary', type: 'button' }, '并入') as HTMLButtonElement
+
+  const syncConfirm = (): void => {
+    const n = pairs.filter((p) => p.cb.checked).length
+    confirmBtn.textContent = n > 0 ? `并入 ${n} 条` : '并入'
+    confirmBtn.disabled = n === 0
+  }
+
+  let firstAccepted = true
+  for (const row of rows) {
+    if (row.entry === null) {
+      list.appendChild(
+        el(
+          'div',
+          { class: 'chip warn', style: 'display:flex;gap:6px;align-items:flex-start;margin:8px 0;line-height:1.55;white-space:normal;text-align:left' },
+          icon('i-alert'),
+          el('span', {}, el('b', {}, row.label), '：', row.reason ?? '不可导入'),
+        ),
+      )
+      continue
+    }
+    const cb = el('input', { type: 'checkbox' }) as HTMLInputElement
+    cb.checked = row.duplicateOf === null
+    cb.addEventListener('change', syncConfirm)
+    const pair = pairs.find((p) => p.row === row)
+    if (pair) pair.cb = cb
+    list.appendChild(
+      el(
+        'label',
+        { class: 'check-row', style: firstAccepted ? '' : 'border-top:1px dashed var(--line)' },
+        cb,
+        el(
+          'span',
+          {},
+          row.label,
+          el('br'),
+          el(
+            'span',
+            { class: 'desc' },
+            `${row.entry.algo} · ${row.entry.digits} 位 · ${row.entry.period} 秒`,
+            row.duplicateOf !== null ? ` · 疑似与「${row.duplicateOf}」重复（默认不勾）` : '',
+          ),
+        ),
+      ),
+    )
+    firstAccepted = false
+  }
+
+  const notesBox = el('div', { class: 'd-card', style: 'margin-top:10px' }, el('span', { class: 'caps' }, '注记'))
+  if (parsed.notes.length > 0) notesBox.appendChild(el('p', {}, parsed.notes.join('；')))
+  if (!model.vaultExists) {
+    notesBox.appendChild(el('p', { class: 'd-hint2' }, '当前未设防：并入的条目只存在内存，启用加密保管后才会落盘。'))
+  }
+  notesBox.appendChild(el('p', { class: 'd-hint2' }, '图标、群组/分组信息一律不迁移。'))
+
+  confirmBtn.addEventListener(
+    'click',
+    () =>
+      void (async () => {
+        if (!model.payload) return
+        const chosen = pairs.filter((p) => p.cb.checked && p.row.entry !== null).map((p) => p.row.entry as TotpEntry)
+        if (chosen.length === 0) return
+        const skipped = rejected.length + pairs.filter((p) => p.row.duplicateOf !== null && !p.cb.checked).length
+        const ok = await persist({ ...model.payload, entries: [...model.payload.entries, ...chosen] })
+        if (ok) {
+          closeDialog()
+          toast(
+            `已并入 ${chosen.length} 条${skipped > 0 ? `（另有 ${skipped} 条未勾选/被拒收，未并入）` : ''}${model.vaultExists ? '（写回加密库）' : '（仅内存，关闭程序即丢失）'}`,
+            'ok',
+          )
+        }
+      })(),
+  )
+
+  stage.appendChild(caps)
+  stage.appendChild(list)
+  stage.appendChild(notesBox)
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => showImportChooser(stage) }, '返回'),
+      confirmBtn,
+    ),
+  )
+  syncConfirm()
+}
+
+// —— 导出对话框 ——（排除清单 + 显式知悉勾选共用一套；绝不静默丢参数）
+
+type Exclusion = { label: string; reason: string }
+
+function exclusionBlock(excluded: readonly Exclusion[]): HTMLElement {
+  const box = el(
+    'div',
+    { class: 'd-card', style: 'margin:4px 0 0;max-height:26vh;overflow-y:auto' },
+    el('span', { class: 'caps' }, `未包含的条目（${excluded.length} 条）`),
+  )
+  for (const x of excluded) {
+    box.appendChild(el('p', { style: 'margin:7px 0 0' }, el('b', {}, x.label), '：', x.reason))
+  }
+  return box
+}
+
+function sheetExportAegis(): HTMLElement {
+  const stage = el('div', {})
+  const dialog = dialogShell(
+    '导出 Aegis 加密备份',
+    '整库导出成 Aegis 官方格式并加密，可被 Aegis 直接导入；这个口令只保护备份文件，与主口令无关。',
+    stage,
+  )
+  showAegisPassForm(stage)
+  return dialog
+}
+
+function showAegisPassForm(stage: HTMLElement): void {
+  clear(stage)
+  const entries = model.payload?.entries ?? []
+  if (entries.length === 0) {
+    stage.appendChild(el('p', { class: 'msg err' }, '库里还没有条目可导出。'))
+    return
+  }
+  if (!platform.aegis.available) {
+    stage.appendChild(
+      el(
+        'p',
+        { class: 'msg err', style: 'white-space:normal' },
+        '浏览器模式没有 Aegis 加解密通道（scrypt 与双层 AES-256-GCM 在桌面壳的 Rust 侧）。加密导出请用桌面版；「Aegis 明文 JSON」出口不受影响。',
+      ),
+    )
+    return
+  }
+  const pass = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '给这份备份文件设口令（至少 8 位）' }) as HTMLInputElement
+  const confirm = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再输一遍' }) as HTMLInputElement
+  const msg = el('p', { class: 'msg' })
+  const form = el(
+    'form',
+    {
+      onsubmit: (ev: Event) => {
+        ev.preventDefault()
+        if (pass.value.length < 8) {
+          msg.className = 'msg err'
+          msg.textContent = '口令至少 8 位。忘了它，这份备份谁也解不开（包括本应用）。'
+          return
+        }
+        if (pass.value !== confirm.value) {
+          msg.className = 'msg err'
+          msg.textContent = '两次不一致。'
+          return
+        }
+        const build = buildAegisDbJson(entries, { newUuid })
+        if (!build.ok) {
+          msg.className = 'msg err'
+          msg.textContent = build.error
+          return
+        }
+        showAegisConfirm(stage, build.dbJson, build.excluded, pass.value)
+      },
+    },
+    el('div', { class: 'field-block' }, el('label', {}, '备份口令'), pass),
+    el('div', { class: 'field-block' }, el('label', {}, '确认口令'), confirm),
+    msg,
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => closeDialog() }, '取消'),
+      el('button', { class: 'btn primary', type: 'submit' }, '下一步'),
+    ),
+  )
+  stage.appendChild(el('p', { class: 'd-hint2', style: 'margin:0 0 10px' }, '口令只保护这份文件；建议与主口令不同，并与备份文件分开存放。'))
+  stage.appendChild(form)
+  void stage.offsetWidth
+  pass.focus()
+}
+
+function showAegisConfirm(stage: HTMLElement, dbJson: unknown, excluded: readonly Exclusion[], passphrase: string): void {
+  clear(stage)
+  const msg = el('p', { class: 'msg' })
+  const btn = el('button', { class: 'btn primary', type: 'button' }, '加密并保存…') as HTMLButtonElement
+  const know =
+    excluded.length > 0
+      ? checkboxRow(`我已知悉以下 ${excluded.length} 条未包含`, '被排除的条目在本应用里仍正常出码，但不在这份备份里', false)
+      : null
+  const gate = (): boolean => excluded.length > 0 && know !== null && !know.checked()
+  btn.disabled = gate()
+  if (know) {
+    know.node.addEventListener('change', () => {
+      btn.disabled = gate()
+    })
+  }
+
+  if (know) stage.appendChild(know.node)
+  if (excluded.length > 0) stage.appendChild(exclusionBlock(excluded))
+  stage.appendChild(msg)
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => showAegisPassForm(stage) }, '上一步'),
+      btn,
+    ),
+  )
+  btn.addEventListener(
+    'click',
+    () =>
+      void (async () => {
+        btn.disabled = true
+        btn.textContent = '正在加密…'
+        try {
+          const container = await platform.aegis.encryptVault(JSON.stringify(dbJson), passphrase)
+          const name = `aegis-backup-${todayStamp()}.json`
+          const saved = await saveTextFile(name, 'application/json', container)
+          if (saved === 'cancelled') {
+            btn.disabled = gate()
+            btn.textContent = '加密并保存…'
+            return
+          }
+          closeDialog()
+          toast(`已保存 ${name} —— 建议立刻用「导入」回读这份文件验证一次`, 'ok')
+        } catch (err) {
+          msg.className = 'msg err'
+          msg.textContent = err instanceof Error ? err.message : String(err)
+          btn.disabled = false
+          btn.textContent = '加密并保存…'
+        }
+      })(),
+  )
+}
+
+function sheetExportMigration(): HTMLElement {
+  const stage = el('div', {})
+  const dialog = dialogShell(
+    '导出 Google 迁移链接',
+    '生成 otpauth-migration:// 链接与 .txt —— GA 二维码里就是这段内容；二维码渲染未做。',
+    stage,
+  )
+  const entries = model.payload?.entries ?? []
+  if (entries.length === 0) {
+    stage.appendChild(el('p', { class: 'msg err' }, '库里还没有条目可导出。'))
+    return dialog
+  }
+  const res = encodeMigrationUri(entries, { batchId: newBatchId() })
+  if (!res.ok) {
+    stage.appendChild(el('p', { class: 'msg err' }, res.error))
+    return dialog
+  }
+  const masked = `otpauth-migration://offline?data=••••（共 ${res.uri.length} 字符，内容是未加密种子）`
+  const ta = el('textarea', { rows: '5', readonly: true, style: 'color:var(--text-2)' }) as HTMLTextAreaElement
+  ta.value = masked
+  let revealed = false
+  const toggle = el(
+    'button',
+    {
+      class: 'btn small',
+      type: 'button',
+      onclick: () => {
+        revealed = !revealed
+        ta.value = revealed ? res.uri : masked
+        toggle.textContent = revealed ? '遮住' : '显示完整链接'
+      },
+    },
+    '显示完整链接',
+  )
+  const seedKnow = checkboxRow('我知道链接内容就是未加密的种子本体', '复制或保存之后，任何拿到它的人都能直接算码', false)
+  const know = checkboxRow(`我已知悉以下 ${res.excluded.length} 条未包含`, '被排除的条目在本应用里仍正常出码，但不在导出物里', false)
+  const copyBtn = el('button', { class: 'btn primary', type: 'button' }, '复制链接') as HTMLButtonElement
+  const saveBtn = el('button', { class: 'btn', type: 'button' }, '保存 .txt…') as HTMLButtonElement
+  const gate = (): boolean => !seedKnow.checked() || (res.excluded.length > 0 && !know.checked())
+  copyBtn.disabled = gate()
+  saveBtn.disabled = gate()
+  for (const cb of [seedKnow, know]) {
+    cb.node.addEventListener('change', () => {
+      copyBtn.disabled = gate()
+      saveBtn.disabled = gate()
+    })
+  }
+
+  stage.appendChild(el('div', { class: 'field-block' }, el('label', {}, '迁移链接'), ta))
+  stage.appendChild(el('div', { style: 'display:flex;gap:8px;margin-top:-6px' }, toggle))
+  if (res.excluded.length > 0) {
+    stage.appendChild(exclusionBlock(res.excluded))
+    stage.appendChild(know.node)
+  }
+  stage.appendChild(seedKnow.node)
+  stage.appendChild(
+    el(
+      'p',
+      { class: 'd-hint2' },
+      '迁移格式不含备注与置顶信息（格式固有限制，不是逐条排除）。GA 手机端只认二维码，链接可喂给 extract_otp_secrets 等互认工具。',
+    ),
+  )
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'actions' },
+      saveBtn,
+      copyBtn,
+    ),
+  )
+
+  copyBtn.addEventListener(
+    'click',
+    () =>
+      void (async () => {
+        const clearMs = model.payload?.settings.clipboardClearMs ?? 15_000
+        const r = await copyOneTimeCode(res.uri, { clearAfterMs: clearMs })
+        if (!r.ok) {
+          toast(`复制失败：${r.error ?? '未知原因'}`, 'err')
+          return
+        }
+        toast(r.cleared ? `已复制迁移链接；${(clearMs / 1000).toFixed(0)} 秒后自动清除剪贴板` : '已复制迁移链接（剪贴板不会自动清除）', 'ok')
+      })(),
+  )
+  saveBtn.addEventListener(
+    'click',
+    () =>
+      void (async () => {
+        const saved = await saveTextFile(`otpauth-migration-${todayStamp()}.txt`, 'text/plain', `${res.uri}\n`)
+        if (saved === 'cancelled') return
+        toast('已保存迁移链接 .txt —— 内容是未加密种子，按口令同等级对待', 'ok')
+      })(),
+  )
+  return dialog
+}
+
+function sheetExportPlain(): HTMLElement {
+  const stage = el('div', {})
+  const dialog = dialogShell(
+    '导出 Aegis 明文 JSON',
+    '这是唯一的明文文件出口：文件里就是未加密的种子本体，与 Aegis 加密 vault 是同一容器的两种形态。',
+    stage,
+  )
+  const entries = model.payload?.entries ?? []
+  if (entries.length === 0) {
+    stage.appendChild(el('p', { class: 'msg err' }, '库里还没有条目可导出。'))
+    return dialog
+  }
+  const build = buildAegisDbJson(entries, { newUuid })
+  if (!build.ok) {
+    stage.appendChild(el('p', { class: 'msg err' }, build.error))
+    return dialog
+  }
+  const msg = el('p', { class: 'msg' })
+  const btn = el('button', { class: 'btn primary', type: 'button' }, '保存明文文件…') as HTMLButtonElement
+  const plainKnow = checkboxRow('我明确需要明文文件并知晓其中是未加密种子', '拿到这份文件的任何人（包括同步盘、回收站）都能直接算码', false)
+  const know =
+    build.excluded.length > 0
+      ? checkboxRow(`我已知悉以下 ${build.excluded.length} 条未包含`, '被排除的条目在本应用里仍正常出码，但不在这份文件里', false)
+      : null
+  const gate = (): boolean => !plainKnow.checked() || (build.excluded.length > 0 && know !== null && !know.checked())
+  btn.disabled = gate()
+  const cbs: { node: HTMLElement; checked: () => boolean }[] = know ? [plainKnow, know] : [plainKnow]
+  for (const cb of cbs) {
+    cb.node.addEventListener('change', () => {
+      btn.disabled = gate()
+    })
+  }
+
+  if (know) stage.appendChild(know.node)
+  if (build.excluded.length > 0) stage.appendChild(exclusionBlock(build.excluded))
+  stage.appendChild(plainKnow.node)
+  stage.appendChild(msg)
+  stage.appendChild(
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => closeDialog() }, '取消'),
+      btn,
+    ),
+  )
+  btn.addEventListener(
+    'click',
+    () =>
+      void (async () => {
+        const name = `aegis-plain-backup-${todayStamp()}.json`
+        const saved = await saveTextFile(name, 'application/json', buildAegisPlainFile(build.dbJson))
+        if (saved === 'cancelled') return
+        closeDialog()
+        toast(`已保存 ${name} —— 这是未加密种子本体，别放同步盘；建议用完即删`, 'ok')
+      })(),
+  )
+  return dialog
 }
 
 // ---------------------------------------------------------------- 锁定 / 首启屏的动态字

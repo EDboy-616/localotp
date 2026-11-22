@@ -49,6 +49,16 @@ const ALLOWED_BASE32 = new Set([
   'NBSWY',
   'ORUQ',
   'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', // Base32 字母表本身，代码里必须出现
+  // Aegis 官方仓库公开测试样例（假数据，可公开核验）里的 7 条演示种子，原样入库于
+  // tests/fixtures/aegis_plain.public.json：beemdevelopment/Aegis app/src/test/resources/
+  // com/beemdevelopment/aegis/importers/aegis_plain.json（AGPL 开源仓库的公开测试数据）
+  '4SJHB4GSD43FZBAI7C2HLRJGPQ',
+  '5OM4WOOGPLQEF6UGN3CPEOOLWU',
+  '7ELGJSGXNCCTV3O6LKJWYFV2RA',
+  'YOOMIXWS5GN6RTBPUFFWKTW5M4',
+  'KUVJJOM753IHTNDSZVCNKL7GII',
+  '5VAML3X35THCEBVRLV24CGBKOY',
+  'JRZCL47CMXVOQMNPZR2F7J4RGI',
 ]);
 
 const isDemoShape = (s) =>
