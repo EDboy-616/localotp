@@ -45,5 +45,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Rust 测试（lotp-store 12 + 契约 19 + 应用侧 4，含 --workspace，别再漏）
+      - name: Rust 测试（含 --workspace，别再漏）
         run: cargo test --workspace --manifest-path src-tauri/Cargo.toml

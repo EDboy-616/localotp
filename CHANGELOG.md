@@ -2,9 +2,9 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.3.0] — 2026-11-22
 
-v1.1 第 1 项「导入导出 + 备份通道」主体落地（分支 `feat/import-export`，未发版）。分层不变：格式编解码与逐条查重在 `src/core/`（纯 TS，新增 `aegis.ts` / `migration.ts` / `base64.ts`）；Aegis 容器的加解密（scrypt N=2^15/r=8/p=1 + 双层 AES-256-GCM，按 Aegis 官方格式口径）在新 Rust crate `lotp-aegis`，主库保管层 `lotp-store` 零改动；文件读写只在 `src/app.ts` 与 `src/platform.ts`。条目 schema 零改动。
+v1.1 第 1 项「导入导出 + 备份通道」落地（分支 `feat/import-export`，已合并并随本版发出）。分层不变：格式编解码与逐条查重在 `src/core/`（纯 TS，新增 `aegis.ts` / `migration.ts` / `base64.ts`）；Aegis 容器的加解密（scrypt N=2^15/r=8/p=1 + 双层 AES-256-GCM，按 Aegis 官方格式口径）在新 Rust crate `lotp-aegis`，主库保管层 `lotp-store` 零改动；文件读写只在 `src/app.ts` 与 `src/platform.ts`。条目 schema 零改动。
 
 ### 新增：导入（备份中心 → 导入…）
 
@@ -17,27 +17,35 @@ v1.1 第 1 项「导入导出 + 备份通道」主体落地（分支 `feat/impor
 ### 新增：导出（备份中心 → 导出，三条通道）
 
 - **Aegis 加密 JSON**：整库导出成 Aegis 官方格式，口令自设（≥8 位、输两遍），可被 Aegis 直接导入；仅桌面版。
-- **Google 迁移链接**：生成 `otpauth-migration://` 链接与 .txt。链接内容是**未加密的种子本体**——默认遮蔽显示，复制/保存前必须勾选知悉。可显示二维码供 GA 手机端扫码导入：知悉项勾选前按钮锁死、默认绝不渲染，遮住时从 DOM 撤掉图源，二维码固定白底墨模块（扫描对比度不随主题漂移）。
+- **Google 迁移链接**：生成 `otpauth-migration://` 链接与 .txt。链接内容是**未加密的种子本体**——默认遮蔽显示，复制/保存前必须勾选知悉；二维码渲染见下节。
 - **Aegis 明文 JSON**：唯一的明文出口，「我明确需要明文文件」与「知晓其中是未加密种子」双勾选才放行。
 - **不静默丢参数**：epoch≠0（Aegis 与迁移格式都没有 T0 字段）、位数=7 与 30 秒以外的周期（迁移格式表达不了）会让该条目进「未包含」点名清单，必须显式勾选「我已知悉以下 N 条未包含」才能保存；位数=7 与 60 秒周期对 Aegis 格式可表达、正常写出。
 - 空库导出、浏览器模式的加密导出显式报错，不假装成功。
 
+### 新增：GA 迁移链接二维码渲染
+
+导出对话框可显示 `otpauth-migration://` 链接的二维码，供 GA 手机端扫码导入。二维码内容是**未加密的种子本体**：默认遮蔽，知悉项勾选前按钮锁死、绝不渲染；显示后可再遮住，遮住时把图源从 DOM 撤掉（不是仅 CSS 藏起来）。二维码固定白底墨模块，扫描对比度不随主题漂移。测试与依赖开销见下方「验证」。
+
 ### 修复
 
 - 复制 `otpauth://` 链接（条目抽屉）不再永久留在剪贴板：清除策略对齐全局剪贴板清除设置（默认 15 秒）。链接内容就是种子本体，此前「复制了就一直留着」是真实风险。
+
+### 内部
+
+- 导入纯逻辑移进 `src/core/import.ts`（行为零变化）：查重键、导入计划与迁移候选从 `src/app.ts` 移出，app.ts 只留 UI 调用层；迁移候选保留「issuer 在场且 name 以 `Issuer:` 开头则剥前缀」规则。新增 `tests/import.test.ts` 19 条钉住语义，含「GA 导出 → 回灌同一条目不误判为新条目」场景。`src/core/` 仍不 import 任何平台 API。
 
 ### 验证
 
 - `pnpm test` 272 条通过：新增 `tests/aegis.test.ts` 61（官方公开 fixture、拒收矩阵、加密层篡改矩阵、全链路 roundtrip）、`tests/migration.test.ts` 37（四条公开向量逐字段/逐字节对拍、恶意输入矩阵、编码排除点名）、`tests/parity-io.test.ts` 16（独立第二实现对拍，立场同 `scripts/selftest.mjs`）。
 - `pnpm test:rust` 62 条通过：新增 `lotp-aegis` 契约测试 27 条（salt/wrapped key/nonce/tag 小写 hex、仅 db 带 padding Base64、口令精确 UTF-8 字节进 scrypt 等编码口径由官方 fixture 与 node 第二实现双向钉死）。
 - `scripts/check-no-secret.mjs` 120 文件全绿。
-- 二维码渲染（后续补充）：`pnpm test` 301 条通过，新增 `tests/qr.test.ts` 10 条（确定性 / 非法输入抛错且不回显 / SVG 结构 / dataURL 与 SVG 同源）；运行时新增 `qrcode` 依赖（本地编码库，只取 `create` 的模块矩阵，SVG 与 dataURL 由 `src/qr.ts` 手绘），打包 +27.4 kB / gzip +11.0 kB。
+- 二维码渲染：`pnpm test` 301 条通过，新增 `tests/qr.test.ts` 10 条（确定性 / 非法输入抛错且不回显 / SVG 结构 / dataURL 与 SVG 同源）；运行时新增 `qrcode` 依赖（本地编码库，只取 `create` 的模块矩阵，SVG 与 dataURL 由 `src/qr.ts` 手绘），打包 +27.4 kB / gzip +11.0 kB。
+- 发版结账（2026-11-23 实跑）：`pnpm test` 301 条 / 14 个文件全绿（已含导入纯逻辑与二维码渲染两批的新增）；`pnpm test:rust` 62 条全绿（4 + 27 + 12 + 19，另 1 条 ignored）；`scripts/check-no-secret.mjs` 泄密扫描通过。
 
 ### 已知边界（诚实清单）
 
-- `tools/smoke.ps1` 尚未覆盖导入导出路径；`showSaveFilePicker` 在真机 WebView2 的可用性未验（Blob + `a[download]` 兜底已就位，该兜底指定不了目录、也感知不到「取消」）。
+- `tools/smoke.ps1` 主冒烟仍未含导入导出路径（真窗口的导入导出覆盖走 `tools/io-check.ps1`）；`showSaveFilePicker` 在真机 WebView2 的可用性已由 `io-check.ps1` 验过，原生保存对话框的「指定目录 / 感知取消」仍未验（自动化以内存 shim 顶替；Blob + `a[download]` 兜底已就位）。
 - 迁移格式不含备注与置顶；Aegis 导出不含图标与群组。
-- `src/core/import.ts`（查重键与并入计划的 core 层）尚未落地，暂由 `src/app.ts` 承接；落地时必须带上「issuer 在场且 name 以 `Issuer:` 开头则剥前缀」规则，否则 GA 导出→回灌会把同一条目误判成新条目。
 
 ## [0.2.0] — 2026-11-22
 

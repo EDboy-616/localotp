@@ -4,7 +4,7 @@
 
 ## 一句话状态
 
-**v0.2.0（2026-11-22）界面改版为「晨光纸白」（四方向选型）+ 首启改为未设防会话。算法口径由两套完全独立的实现互证，界面路径由真窗口端到端冒烟覆盖。当前分支 `feat/import-export`：v1.1 第 1 项「导入导出 + 备份通道」主体已落地（`src/core/aegis.ts` + `migration.ts` + `base64.ts` 明文层、Rust 新 crate `lotp-aegis` 加密层、备份中心三条导出通道 + 逐条预览导入），前端 272 条 + Rust 62 条测试全绿；冒烟 38 项暂不含导入导出路径，`src/core/import.ts` 尚未落地（暂由 app.ts 承接），整批尚未提交 —— 细节与边界见 CHANGELOG [未发布]。**
+**v0.3.0（2026-11-22）已发版：v1.1 第 1 项「导入导出 + 备份通道」完成 —— Aegis 明文/加密 JSON 与 `otpauth-migration://` 双向全通（`src/core/aegis.ts` + `migration.ts` + `base64.ts` 明文层、Rust crate `lotp-aegis` 加密层），GA 迁移链接二维码渲染落地（未加密种子、默认遮蔽、知悉闸门），导入纯逻辑（查重键 / planImport / 迁移候选剥离）已从 app.ts 移进 `src/core/import.ts`，`src/app.ts` 只剩 UI 调用层。算法口径由两套完全独立的实现互证，界面路径由真窗口端到端冒烟覆盖（导入导出路径走 `tools\io-check.ps1`）。当前分支 `demo1`，本批已提交；前端与 Rust 测试全绿 —— 条数随版本走，不写死在文档里，以最近一次 `pnpm test` / `pnpm test:rust` 输出为准。细节与边界见 CHANGELOG [0.3.0]。**
 
 ## 铁律（违反其中任何一条，这个项目的存在理由就没了）
 
@@ -21,9 +21,9 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"   # 每台机器 cargo 都�
 pnpm test / pnpm test:rust / pnpm build / pnpm tauri dev / pnpm tauri build
 node scripts\selftest.mjs                     # 28 组官方向量对拍
 node scripts\selftest.mjs <BASE32>            # 额外打印 T−1/T/T+1 现场对码表，可与手机 Aegis 比
-pwsh -NoProfile -File tools\smoke.ps1         # 38 项真窗口断言（打 dev 实例 + 临时库目录）
-pwsh -NoProfile -File tools\io-check.ps1      # 28 项导入导出真窗口验收（加密 vault 导入/导出全链路）
-pwsh -NoProfile -File tools\release-check.ps1 # 15 项正式构建体检（跑完自己清掉测试库）
+pwsh -NoProfile -File tools\smoke.ps1         # 真窗口端到端冒烟（打 dev 实例 + 临时库目录；断言条数随版本走）
+pwsh -NoProfile -File tools\io-check.ps1      # 导入导出真窗口验收（加密 vault 导入/导出全链路）
+pwsh -NoProfile -File tools\release-check.ps1 # 正式构建体检（跑完自己清掉测试库）
 ```
 
 `tools/` 里逐个的用途见 `README.md` §9。改任何 `.ps1` 之后先做语法体检（不执行）：
@@ -64,7 +64,7 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 
 | # | 标准 | 现状与证据 |
 | --- | --- | --- |
-| 1 | 单测断言 RFC 6238 表 1 全 18 组 + RFC 4226 附录 D 全 10 条，另有对码表 | `pnpm test` 272 passed；`node scripts\selftest.mjs` 28/28 一致 |
+| 1 | 单测断言 RFC 6238 表 1 全 18 组 + RFC 4226 附录 D 全 10 条，另有对码表 | `pnpm test` 全绿；`node scripts\selftest.mjs` 28/28 一致 |
 | 2 | 出可双击的安装包，首启 = 设主口令 → 空列表，零预置 | `pnpm tauri build` 出 NSIS 1.14 MiB / MSI 1.73 MiB / exe 3.1 MiB；`release-check.ps1` 1.1–3.3 全绿（注：0.2.0 起首启是**未设防会话**，口令改在设置面板里启用） |
 | 3 | 断网可出码、倒计时正常、状态条显示用的是多久前的偏移而不报错 | `smoke.ps1` 第 6 段用必然解析失败的域名模拟断网：6.2 明说对表失败、6.3 仍在出码、6.4 降级态的码仍与独立实现一致 |
 | 4 | 同一假种子同一 30 秒格与手机 Aegis 出同一个码 | 已做机器版（4.1/6.4/`release-check` 4.1：界面码 == `selftest.mjs` 的 T−1/T/T+1）；人肉对 Aegis 尚未执行，等用户 |
@@ -77,7 +77,7 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 | 加密 Aegis vault 能导入：选文件 → 输口令 → 预览 → 并入 | `tools\io-check.ps1` 第 2 段；错口令被拒且进不到预览 |
 | 加密导出能真的写出文件，且是官方口径容器 | 同脚本第 3 段：`version=1`、salt/key 64 hex、nonce 24 hex、tag 32 hex、db 体带填充 base64 |
 | 导出物能用导出时的口令解回来，种子与参数逐字节不变 | 同脚本第 4 段（SHA1 / 6 位 / 30 秒 / 原种子字符串） |
-| 导入导出的格式互认与出码等价 | `tests/parity-io.test.ts` 16 用例（第二实现禁读源码，手写 protobuf + scrypt + AES-GCM + TOTP） |
+| 导入导出的格式互认与出码等价 | `tests/parity-io.test.ts`（第二实现禁读源码，手写 protobuf + scrypt + AES-GCM + TOTP） |
 | **未覆盖** | 原生保存/打开对话框的外观（自动化用内存 shim 顶替）；与真实 Aegis 应用导出文件的互测 |
 
 ## 多 agent 协同（当前**没有远端**，2026-11-22 本人拍板先不推 GitHub）
@@ -100,12 +100,12 @@ git worktree add ..\2FA-feat-import -b feat/import-export
 git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bundle 2FA
 ```
 
-将来真要推上去，顺序是：`pnpm check:secrets` 全仓扫一遍 → 人工确认 README/DESIGN 里那几段关于"与密码本脱钩"的表述你愿意公开 → `git remote add origin …` → `git push -u origin main`。`.github/workflows/ci.yml` 已经写好，**推上去那天才开始跑**（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；条数随版本走，当前是 62 / 272），在那之前它是死文件，别以为 CI 在保护你。
+将来真要推上去，顺序是：`pnpm check:secrets` 全仓扫一遍 → 人工确认 README/DESIGN 里那几段关于"与密码本脱钩"的表述你愿意公开 → `git remote add origin …` → `git push -u origin main`。`.github/workflows/ci.yml` 已经写好，**推上去那天才开始跑**（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；测试条数随版本走，不写死在文档与 workflow 名里），在那之前它是死文件，别以为 CI 在保护你。
 
 ## 下一步（v1.1 的顺序，别打乱）
 
-1. **导入导出 + 备份通道 —— 主体已完成**（本分支，未提交）：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；能力与边界见 CHANGELOG [未发布]。剩尾巴：① `tools/smoke.ps1` 补导入导出路径的真窗口断言；② `showSaveFilePicker` 真机 WebView2 可用性未验（Blob + `a[download]` 兜底已就位）；③ `src/core/import.ts` 落地（查重键/planImport 从 `src/app.ts` 移进 core，必须带上「issuer 在场且 name 以 `Issuer:` 开头则剥前缀」规则，否则 GA 导出→回灌会把同一条目误判成新条目）；④ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；⑤ ~~迁移链接的二维码渲染未做~~ 已完成（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）。
-2. 二维码识别（`zxing-wasm`，本地跑，不上传）。
+1. **导入导出 + 备份通道 —— 已完成并随 0.3.0 发版**：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；GA 迁移链接二维码渲染落地（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）；导入纯逻辑已进 `src/core/import.ts`（查重键 / planImport / 迁移候选剥离规则，GA 导出→回灌同键语义有测试钉住）；能力与边界见 CHANGELOG [0.3.0]。剩尾巴：① `tools/smoke.ps1` 主冒烟仍未含导入导出路径（真窗口覆盖走 `tools/io-check.ps1`）；② 原生保存对话框的「指定目录 / 感知取消」未验（`showSaveFilePicker` 在真机 WebView2 的可用性已由 `io-check.ps1` 验过，自动化用内存 shim 顶替，Blob + `a[download]` 兜底已就位）；③ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；④ 与真实 Aegis 应用导出文件的互测未做。
+2. 二维码识别（`zxing-wasm`，本地跑，不上传）—— **未动工**。
 3. 托盘 + 自启 + 全局热窗。
 4. 恢复码缺口的显式提醒（GitHub 这类站点只有种子没有恢复码 = 单点）。
 5. 手机端：复用 `src/core/`（这正是它不 import 平台 API 的回报），只做"出码器"，不做密码管理器。
