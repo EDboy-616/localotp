@@ -17,10 +17,9 @@
        WebView2 controller）→ 热键唤出仍在解锁屏 → 输口令回列表；
     I. 全部还原后关窗 → 进程退出（X=退出的既有语义还在；仅限脚本自己拉起的实例）。
 
-  前置：debug 产物要存在（先跑一次 pnpm tauri dev 或 cargo build），vite dev 服务器
-  要在 5173 端口上（debug 二进制按 devUrl 加载页面，与 smoke.ps1 同一前提）。
-  脚本自己拉起实例时带 LOCALOTP_VAULT_DIR=<临时目录>（只有 debug 构建认这个变量），
-  跑完自己收掉。
+  前置：debug 产物要存在（先跑一次 pnpm tauri dev 或 cargo build）。dev server 不在听
+  就自己拉起 pnpm dev，已在听就复用（别人的 dev server 不动不收）；脚本自己拉起实例时
+  带 LOCALOTP_VAULT_DIR=<临时目录>（只有 debug 构建认这个变量），跑完自己收掉。
 
   用法： pwsh -NoProfile -File tools/tray-check.ps1 [-Keep]
 #>
@@ -62,7 +61,53 @@ function Launch-DevExe {
   Write-Output "自己拉起 localotp.exe (pid $($script:launched.Id))，库目录 $VaultDir"
 }
 
+# debug 产物的前端来自 devUrl（tauri.conf.json build.devUrl = http://localhost:5173，
+# vite strictPort 固定端口不漂移）。vite 没跑时窗口停在 chrome-error 错误页，后续 Eval
+# 全是莫名错误。所以先探 devUrl 端口，没起来就自己拉 pnpm dev，等 HTTP 就绪再继续；
+# 自己拉的（devOwned）跑完连进程树一起收掉，复用的（上一轮或别人起的）不动不收。
+# 与 tools/io-check.ps1 / tools/smoke.ps1 同款实现、同一条教训。
+$script:devProc = $null
+$script:devOwned = $false
+
+function Test-DevUrlUp {
+  param([int]$DevPort)
+  try {
+    $r = Invoke-WebRequest -Uri "http://127.0.0.1:$DevPort/" -UseBasicParsing -TimeoutSec 2
+    return ($r.StatusCode -ge 200 -and $r.StatusCode -lt 500)
+  } catch { return $false }
+}
+
+function Ensure-DevServer {
+  $conf = Get-Content (Join-Path $root 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+  # devPort 只从 devUrl 解析 —— 别拿 -Match（CDP 页面 URL 匹配串）凑数：两者只是默认值
+  # 恰好都是 5173，语义无关；devUrl 不带端口时当场报错，好过静默去探端口 0 等 60s。
+  $devPort = if ($conf.build.devUrl -match ':(\d+)') { [int]$Matches[1] }
+             else { throw "tauri.conf.json 的 build.devUrl（$($conf.build.devUrl)）不含端口号，无法探测 dev server" }
+  if (Test-DevUrlUp $devPort) {
+    Write-Output "dev server 已在 http://127.0.0.1:$devPort/ 就绪（复用，不另起）"
+    return
+  }
+  $devLog = Join-Path $env:TEMP 'lotp-tray-check-dev.log'
+  $script:devProc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'pnpm dev' `
+    -WorkingDirectory $root -WindowStyle Hidden -PassThru `
+    -RedirectStandardOutput $devLog -RedirectStandardError "$devLog.err"
+  $script:devOwned = $true
+  Write-Output "自己拉起 dev server (pid $($script:devProc.Id))，日志 $devLog"
+  for ($i = 0; $i -lt 60; $i++) {
+    Start-Sleep -Seconds 1
+    if (Test-DevUrlUp $devPort) { Write-Output "dev server 就绪（http://127.0.0.1:$devPort/）"; return }
+    if ($script:devProc.HasExited) {
+      throw "pnpm dev 启动即退出（日志 $devLog.err：$([string](Get-Content "$devLog.err" -Raw -ErrorAction SilentlyContinue))）"
+    }
+  }
+  # 本脚本没有 trap 兜底（Connect 在 try 块之外），超时自己收掉自己拉的 dev server
+  # 再 throw —— 绝不把没验证成功的孤儿进程留在机器上。
+  if (-not $script:devProc.HasExited) { & taskkill /T /F /PID $script:devProc.Id 2>&1 | Out-Null }
+  throw "devUrl 端口 $devPort 等 60s 仍未就绪（dev server 日志 $devLog，自己拉的已收掉）"
+}
+
 function Connect {
+  Ensure-DevServer
   for ($i = 0; $i -lt 4; $i++) { if (Try-Connect) { Bring-ToFront; return }; Start-Sleep -Milliseconds 400 }
   Launch-DevExe
   for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Seconds 1; if (Try-Connect) { Bring-ToFront; return } }
@@ -70,8 +115,9 @@ function Connect {
 }
 
 # 与 smoke.ps1 同一前提：dev 二进制按 devUrl(localhost:5173) 加载页面。vite 没跑时窗口
-# 停在 chrome-error 错误页，后续 Eval 全是莫名错误——轮询重导航直到页面真就绪，超时
-# 给一句指向根因的报错。
+# 停在 chrome-error 错误页，后续 Eval 全是莫名错误——轮询重导航直到页面真就绪。走到这里
+# 时 dev server 已由 Ensure-DevServer 确保在听（没起来早就 throw 了），再失败就是页面级
+# 问题（WebView2 没连上 CDP / 导航没完成），报错文案指向真实根因。
 function Wait-DevPage {
   $url = ''
   for ($i = 0; $i -lt 30; $i++) {
@@ -84,7 +130,7 @@ function Wait-DevPage {
     [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
     Start-Sleep -Seconds 1
   }
-  throw "vite dev 服务器未在 5173 端口运行（页面停在 '$url' 的错误页）——先 pnpm dev 再跑本脚本"
+  throw "页面 30s 内没在 http://localhost:5173/ 就绪（停在 '$url'）——dev server 端口已由 Ensure-DevServer 确保就绪，查 WebView2/CDP 通路或 vite 日志（$env:TEMP\lotp-tray-check-dev.log）"
 }
 
 function Cdp([string]$method, [hashtable]$params = @{}) {
@@ -465,6 +511,11 @@ try {
   if ($script:launched -and -not $Keep) {
     Stop-Process -Id $script:launched.Id -Force -ErrorAction SilentlyContinue
     Write-Output '（已收掉自己拉起的实例）'
+  }
+  # 只收自己拉的 dev server（devOwned）；复用别人的不碰 —— 下一轮脚本还要用
+  if ($script:devOwned -and $script:devProc -and -not $script:devProc.HasExited) {
+    & taskkill /T /F /PID $script:devProc.Id 2>&1 | Out-Null
+    Write-Output '（已收掉自己拉起的 dev server）'
   }
   if (-not $Keep) { Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue }
 }

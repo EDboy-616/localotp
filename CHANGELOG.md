@@ -43,6 +43,10 @@ GitHub 这类站点通常随 2FA 发放恢复码（备份码）——库里只�
 - 3.3/5.1 的口令字段选择器未带 `.dialog` / `.gate` 作用域：解锁屏字段 boot 时就 hidden 常驻 DOM，裸选择器的 `ns[0]` 命中隐藏框，`focus()` 恒 NOFOCUS，口令根本没输进去（smoke.ps1 的同类调用早就是作用域写法）。
 - 3.4 的等待条件是「文本里出现库里还没有条目」—— 那是对话框背后条目页的空态文案，派生期间就可见，等于不等完成就 break，把中间态当完成态（连锁 4.1 加码对话框打不开、4b 计数错位、5.2 匹配不到条目）。改为等真实完成信号：对话框关闭 + 未设防横幅消失。
 
+### 修复（tools 脚手架，启动前提自举：vite 不在听时冒烟/托盘验收必红）
+
+- `tools/smoke.ps1` 与 `tools/tray-check.ps1` 只拉 debug exe、不自举 vite dev server（`smoke.ps1` 注释原话「dev 服务器是本脚本的运行前提，不是脚本能自起的」），环境里没有 `pnpm dev` 在跑时（上一轮收尾收掉、CI/新终端首跑）脚本直接抛「vite dev 服务器未在 5173 端口运行」。三个真窗口脚本里只有 io-check.ps1 有自举。移植 io-check 已验证的 `Ensure-DevServer` 同款实现（从 tauri.conf.json 的 build.devUrl 解析端口，HTTP 探测就绪，启动即退出/60s 超时报日志），dev server 已在听就复用、只收自己拉的（`devOwned` 记账 + 进程树 taskkill），复用别人的不动不收；`Wait-DevPage` 的报错文案同步改口径（走到那里时端口已确保就绪，再失败是页面级问题）。实跑复验：`pwsh -NoProfile -File tools/smoke.ps1` 全段绿（含第 8 段）、`tools/tray-check.ps1` 30 项全绿，两者自举与收尾路径都走到了。
+
 ### 修复（审查还账：全局评审 8 项实锤，逐个最小修复）
 
 - **14 个 IPC 命令全是同步档，实际内联在 UI 线程跑**（`src-tauri/src/lib.rs`）：tauri-macros 2.7.6 的 wrapper 把同步命令内联进主线程（wrapper.rs:50/425），原注释「跑在 IPC 工作线程」失实 —— I/O、scrypt 派生、SNTP 网络请求期间整个界面冻结。I/O+scrypt+网络命令标 `#[tauri::command(async)]` 走 sync_threadpool，纯内存的 `vault_lock` / `vault_path` / `vault_kdf` 保持同步，注释改为如实描述线程模型。

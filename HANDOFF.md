@@ -70,7 +70,7 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 | `Zeroizing::zeroize()` 编译不过 | 需要 `use zeroize::Zeroize`；更简单的做法是直接 `*g = None` 让 Drop 去清 |
 | `aes_gcm::Tag<Cipher>` 类型级算术报错 | 别手工拆 tag。用 `Aead::encrypt/decrypt` + `Payload{msg,aad}`，tag 附在密文尾部（现在的 `.lotp` 布局就是这么定的） |
 | `KdfParams` derive `Copy` 失败 | 里面有 `String`，只能 `Clone` |
-| 真窗口脚本（smoke / io-check / tray-check）一片红：页面是「localhost 拒绝连接」错误页、localStorage 一访问就抛 | 先查运行前提再怀疑产品：debug 二进制按 devUrl 连 localhost:5173，vite dev server 不在跑时 WebView2 只能展示 `chrome-error://chromewebdata/` 连接失败错误页 —— opaque origin 上 localStorage 访问直接抛错，一堆断言跟着红。跑前 `netstat -ano` 确认 5173 LISTENING；收尾别 taskkill 后台起的 vite，下一轮外部闸门还要用 |
+| 真窗口脚本（smoke / io-check / tray-check）一片红：页面是「localhost 拒绝连接」错误页、localStorage 一访问就抛 | 先查运行前提再怀疑产品：debug 二进制按 devUrl 连 localhost:5173，vite dev server 不在跑时 WebView2 只能展示 `chrome-error://chromewebdata/` 连接失败错误页 —— opaque origin 上 localStorage 访问直接抛错，一堆断言跟着红。【已根修，2026-11-23】三个脚本现在都会自举：端口不在听就自己拉 `pnpm dev`（`Ensure-DevServer`，从 tauri.conf.json 的 build.devUrl 解析端口），已在听就复用；只收自己拉的（`devOwned` 记账），复用别人的不碰。跑前手动确认 5173 不再是必要步骤，但收尾别 taskkill 不是自己拉起的 vite —— 下一轮外部闸门还要用 |
 | 以为 `#[tauri::command]` 同步命令「跑在 IPC 工作线程」 | tauri-macros 2.7.6 的 wrapper（wrapper.rs:50/425）把同步命令**内联在主线程**跑 —— I/O、scrypt、SNTP 网络请求期间整个 UI 冻结，注释想当然失实。重活标 `#[tauri::command(async)]` 走 sync_threadpool；纯内存命令才保持同步档 |
 | PowerShell 函数体里写 JS 语法（`let x`、裸变量名）写的时候没报错 | `let` 在 PowerShell 不是语句，解析器不拦，跑到调用点才抛 `CommandNotFoundException` —— release-check 的 `TypeNth` 带病存活了 0.2/0.3 两个发版（体检闸一直是坏的）。改完 `.ps1` 先跑上面的 Parser::ParseFile 语法体检，这类错当场现形 |
 
