@@ -158,24 +158,38 @@ export function serializeClock(state: ClockState): string {
   return JSON.stringify({ format: 'localotp-clock', version: 1, ...state }, null, 2)
 }
 
+/** 量级闸门：真实时间戳/偏移哪怕 CMOS 归零回到 1970 也只有 ~1.8e12 ms；超线只可能是污染。 */
+const MS_SANITY_LIMIT = 1e15
+
 export function parseClock(raw: string): ClockState | null {
   try {
     const obj = JSON.parse(raw) as Partial<ClockState> & { version?: number }
     if (typeof obj !== 'object' || obj === null) return null
     if (obj.version !== 1) return null
     const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+    // source 缺失/非法 = 这条校准记录来历不明：整条按「从未校时」作废。旧实现回退成 'cache'，
+    // 状态条会谎称「时钟正常」；也不能在「未校时」的口径下悄悄保留残留偏移。
     const source: ClockSource =
       obj.source === 'sntp' || obj.source === 'manual' || obj.source === 'cache' || obj.source === 'none'
         ? obj.source
-        : 'cache'
+        : 'none'
+    const offsetMs = num(obj.offsetMs, 0)
+    if (source === 'none' || Math.abs(offsetMs) > MS_SANITY_LIMIT) return { ...EMPTY_CLOCK }
+    // 漂移率超出 ±200ppm（applyProbe 自己的限幅）必非本程序写入 → 丢弃该字段，毒值进不了算术。
+    const rawDriftPpm = num(obj.driftPpm, 0)
+    const driftPpm = Math.abs(rawDriftPpm) <= 200 ? rawDriftPpm : 0
+    // 时间戳同样过量级闸门：超线当 null（漂移项随之失活，见 trustedNowMs）。
+    const epochMs = (v: unknown): number | null => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > MS_SANITY_LIMIT) return null
+      return v
+    }
     return {
-      offsetMs: num(obj.offsetMs, 0),
-      driftPpm: num(obj.driftPpm, 0),
-      measuredAt: typeof obj.measuredAt === 'number' && Number.isFinite(obj.measuredAt) ? obj.measuredAt : null,
+      offsetMs,
+      driftPpm,
+      measuredAt: epochMs(obj.measuredAt),
       source,
       confidenceMs: num(obj.confidenceMs, 0),
-      calibratedTrueMs:
-        typeof obj.calibratedTrueMs === 'number' && Number.isFinite(obj.calibratedTrueMs) ? obj.calibratedTrueMs : null,
+      calibratedTrueMs: epochMs(obj.calibratedTrueMs),
     }
   } catch {
     return null

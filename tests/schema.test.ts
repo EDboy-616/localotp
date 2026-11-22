@@ -117,6 +117,19 @@ describe('validatePayload', () => {
     expect(validatePayload(wrap({ entries: [{ ...entry(), algo: 'SHA320' }] })).ok).toBe(false)
   })
 
+  it('重复 id 点名拒绝（id 是出码缓存与按条目操作的键，同 id 会互相覆盖）', () => {
+    const r = validatePayload(wrap({ entries: [entry({ id: 'dup' }), entry({ id: 'dup', issuer: 'Other' })] }))
+    expect(r.ok).toBe(false)
+    if (!r.ok) {
+      expect(r.errors.some((e) => e.includes('第 2 条'))).toBe(true)
+      expect(r.errors.some((e) => e.includes('重复'))).toBe(true)
+    }
+    // 空 id 由 newEntryId 各自补齐，不构成重复
+    const auto = validatePayload(wrap({ entries: [entry({ id: '' }), entry({ id: '' })] }))
+    expect(auto.ok).toBe(true)
+    if (auto.ok) expect(auto.payload.entries[0]!.id).not.toBe(auto.payload.entries[1]!.id)
+  })
+
   it('settings 缺字段回落默认；脏字段不炸', () => {
     const r = validatePayload(wrap({ settings: { autoLockSeconds: 'x', theme: 'neon', sntpServers: ['', ' a.example ', 5] } }))
     expect(r.ok).toBe(true)

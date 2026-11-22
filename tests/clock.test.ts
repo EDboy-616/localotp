@@ -162,17 +162,49 @@ describe('clock.json 持久化（明文，不含密钥）', () => {
     expect(parseClock(JSON.stringify({ version: 2, offsetMs: 1 }))).toBeNull()
   })
 
-  it('数值字段被写成字符串时按默认值处理，source 不认识时当 cache', () => {
-    const parsed = parseClock(JSON.stringify({ version: 1, offsetMs: '123', measuredAt: 5, source: 'weird' }))
+  it('数值字段被写成字符串时按默认值处理；source 缺失/非法 → 整条按从未校时作废', () => {
+    // 字段类型跑偏但 source 合法：逐字段回落默认
+    const parsed = parseClock(JSON.stringify({ version: 1, offsetMs: '123', measuredAt: 5, source: 'sntp' }))
     expect(parsed).not.toBeNull()
     expect(parsed!.offsetMs).toBe(0)
     expect(parsed!.measuredAt).toBe(5)
-    expect(parsed!.source).toBe('cache')
+    expect(parsed!.source).toBe('sntp')
+    // source 缺失/非法：校准记录来历不明 → 整条作废（诚实口径「未校时」，残留偏移不得生效）
+    expect(parseClock(JSON.stringify({ version: 1, offsetMs: '123', measuredAt: 5, source: 'weird' }))).toEqual(EMPTY_CLOCK)
+    expect(parseClock(JSON.stringify({ version: 1, offsetMs: 5000 }))).toEqual(EMPTY_CLOCK)
   })
 
   it('序列化结果里绝不含 Base32 密钥形态的长串', () => {
     const raw = serializeClock(applyProbe(EMPTY_CLOCK, { trueMs: T0, wallMs: T0, confidenceMs: 0 }))
     expect(raw).not.toMatch(/[A-Z2-7]{16,}/)
     expect(JSON.parse(raw).format).toBe('localotp-clock')
+  })
+})
+
+describe('被污染的 clock.json（回归：2026-11-22 三维自检）', () => {
+  it('offsetMs=±1e308 整条作废，毒偏移进不了出码链路', () => {
+    expect(parseClock('{"version":1,"source":"sntp","offsetMs":1e308}')).toEqual(EMPTY_CLOCK)
+    expect(parseClock('{"version":1,"source":"sntp","offsetMs":-1e308,"measuredAt":5}')).toEqual(EMPTY_CLOCK)
+  })
+
+  it('真实量级的偏移原样保留（坏 CMOS 回到 1970 也就 ~1.8e12 ms）', () => {
+    const parsed = parseClock('{"version":1,"source":"sntp","offsetMs":1800000000000,"measuredAt":1795300000000}')
+    expect(parsed!.offsetMs).toBe(1_800_000_000_000)
+    expect(parsed!.measuredAt).toBe(1_795_300_000_000)
+  })
+
+  it('driftPpm 超出 ±200 → 丢弃该字段（0 = 不估漂移）；范围内原样', () => {
+    expect(parseClock('{"version":1,"source":"sntp","offsetMs":0,"driftPpm":1e308}')!.driftPpm).toBe(0)
+    expect(parseClock('{"version":1,"source":"sntp","offsetMs":0,"driftPpm":-1e308}')!.driftPpm).toBe(0)
+    expect(parseClock('{"version":1,"source":"sntp","offsetMs":0,"driftPpm":150}')!.driftPpm).toBe(150)
+  })
+
+  it('时间戳字段超量级 → 按 null 处理，漂移项随之失活', () => {
+    const parsed = parseClock(
+      '{"version":1,"source":"sntp","offsetMs":10,"driftPpm":100,"measuredAt":1e308,"calibratedTrueMs":1e308}',
+    )
+    expect(parsed!.measuredAt).toBeNull()
+    expect(parsed!.calibratedTrueMs).toBeNull()
+    expect(trustedNowMs(parsed!, T0)).toBe(T0 + 10)
   })
 })

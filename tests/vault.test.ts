@@ -89,6 +89,22 @@ describe('写入', () => {
     expect((await b.read()).entries).toEqual([])
   })
 
+  it('重复 id 的负载同样被拒（schema 唯一性口径在后端生效，拒写后原数据不变）', async () => {
+    const b = makeBackend()
+    await b.init('pw')
+    const kept = makeEntry({ secretBase32: LONG, issuer: 'GitHub', accountName: 'a@b.c' })
+    const seed = createEmptyPayload()
+    seed.entries = [kept]
+    await b.write(seed)
+    const dup = createEmptyPayload()
+    dup.entries = [{ ...kept }, { ...kept, issuer: 'Other' }]
+    dup.entries[1]!.id = dup.entries[0]!.id
+    expect(await kindOf(b.write(dup))).toBe('corrupt')
+    const after = await b.read()
+    expect(after.entries).toHaveLength(1)
+    expect(after.entries[0]!.issuer).toBe('GitHub')
+  })
+
   it('写入后读回等价，且返回的是副本（外部改动不影响库内）', async () => {
     const b = makeBackend()
     await b.init('pw')
