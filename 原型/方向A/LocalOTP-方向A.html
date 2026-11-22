@@ -1,0 +1,1051 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LocalOTP · 方向A · 晨光纸白</title>
+<!--
+  设计稿（非产品代码）：LocalOTP 前端方向稿 · 方向A「晨光纸白」
+  与上一版（黄铜金 / 石墨深色 / 主从侧栏布局）刻意区分：
+  · 纸白底（#faf9f7 暖白）+ 白卡软阴影，单列卡片流，内容居中最宽 720px
+  · 条目卡上直接放大码；卡底一条「时间轨」随 30 秒流逝排空，末 5 秒转警示色
+  · 强调色只用深青（#0f766e），且只落在：选中卡 / 当前格 / 主按钮 / 焦点环
+  · 所有种子均为 RFC 6238/4226 公开演示常量，界面标注「演示数据」
+  · 出码由页面内 WebCrypto 实时计算，完全本地，无网络请求、无外部资源
+  · 可调参数集中在 :root 的 CSS 自定义属性
+-->
+<style>
+/* ================= 令牌（可调参数都在这里） ================= */
+:root{
+  color-scheme: light;
+
+  /* 纸与墨 */
+  --bg:#faf9f7;               /* 晨光纸白底 */
+  --surface:#ffffff;          /* 卡片表面 */
+  --surface-2:#f4f1eb;        /* 内嵌浅表面（图标底 / 分段控件 / 详情内嵌板） */
+  --surface-3:#ece8df;        /* 再深一档（hover） */
+  --line:#e7e2d8;             /* 暖色发丝线 */
+  --line-strong:#d8d2c4;
+  --text:#2b2822;             /* 暖墨 */
+  --text-2:#5c5648;
+  --text-3:#6e695e;
+
+  /* 深青 —— 唯一强调色 */
+  --accent:#0f766e;
+  --accent-strong:#0c635c;
+  --accent-ink:#ffffff;       /* 放在深青上的字 */
+  --accent-dim:rgba(15,118,110,.08);
+  --accent-line:rgba(15,118,110,.38);
+
+  /* 语义色（少用） */
+  --ok:#2f7d46;
+  --warn:#8a5b00;
+  --bad:#b03a2e;
+  --ok-dim:rgba(47,125,70,.10);
+  --warn-dim:rgba(138,91,0,.10);
+  --bad-dim:rgba(176,58,46,.10);
+
+  /* 材质：软阴影、圆角、列宽、动效 */
+  --shadow-1:0 1px 2px rgba(43,40,34,.05),0 4px 14px rgba(43,40,34,.05);
+  --shadow-2:0 2px 4px rgba(43,40,34,.06),0 12px 32px rgba(43,40,34,.09);
+  --shadow-pop:0 4px 10px rgba(43,40,34,.08),0 24px 64px rgba(43,40,34,.16);
+  --radius-l:18px;
+  --radius:14px;
+  --radius-s:10px;
+  --col-w:720px;
+  --rail-fill:#8f8878;        /* 时间轨未选中时的排空色（装饰图形） */
+  --toast-ok:#a7d7ae;
+  --toast-warn:#f0b79c;
+
+  /* 字体：一共两族 —— 无衬线（正文/标题） + 等宽（码/路径） */
+  --font-display:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+  --font-body:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+  --font-mono:"Cascadia Mono","Cascadia Code",Consolas,"Courier New",monospace;
+
+  --dur-1:140ms;
+  --dur-2:240ms;
+}
+
+/* ================= 基础 ================= */
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  margin:0;background:var(--bg);color:var(--text);
+  font:14px/1.6 var(--font-body);
+  -webkit-font-smoothing:antialiased;overflow:hidden;
+}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;padding:0}
+input,select,textarea{font:inherit;color:inherit}
+::placeholder{color:var(--text-3)}
+::selection{background:var(--accent-dim)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+svg.ic{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.caps{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);font-weight:600}
+.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.mut{color:var(--text-3)}
+kbd{
+  font:600 12px var(--font-mono);color:var(--text-3);
+  border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;
+  padding:0 5px;background:var(--surface);
+}
+
+/* ================= 顶栏 ================= */
+#app{height:100vh;display:flex;flex-direction:column}
+.top{
+  flex:none;display:flex;align-items:center;gap:16px;
+  padding:12px 24px;border-bottom:1px solid var(--line);background:var(--bg);
+}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand .brand-mark{width:30px;height:30px;color:var(--accent)}
+.brand-name{font-family:var(--font-display);font-size:15px;font-weight:650;letter-spacing:-.01em;line-height:1.15}
+.brand-sub{font-size:12px;color:var(--text-3);white-space:nowrap}
+.tabs{margin:0 auto;display:flex;background:var(--surface-2);padding:3px;border-radius:12px;gap:2px}
+.tab{display:flex;align-items:center;gap:7px;padding:6px 14px;border-radius:9px;font-size:13px;font-weight:600;color:var(--text-2);letter-spacing:.01em;white-space:nowrap}
+.tab .ic{width:15px;height:15px}
+.tab:hover{color:var(--text)}
+.tab.on{background:var(--surface);color:var(--text);box-shadow:0 1px 3px rgba(43,40,34,.10)}
+.top-actions{display:flex;gap:8px;align-items:center}
+
+/* ================= 按钮 ================= */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  border:1px solid var(--line-strong);background:var(--surface);
+  border-radius:var(--radius-s);padding:7px 14px;
+  font-weight:600;font-size:13px;letter-spacing:.01em;white-space:nowrap;
+}
+.btn:hover{border-color:var(--text-3)}
+.btn:active{transform:translateY(1px)}
+.btn .ic{width:15px;height:15px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover{background:var(--accent-strong);border-color:var(--accent-strong)}
+.btn.primary.done{background:var(--accent-strong);border-color:var(--accent-strong)}
+.btn.ghost{border-color:transparent;background:transparent}
+.btn.ghost:hover{background:var(--surface-2)}
+.btn.danger{color:var(--bad)}
+.btn.danger:hover{border-color:var(--bad)}
+.btn.small{padding:4px 10px;font-size:12px;border-radius:8px}
+.btn kbd{margin-left:4px}
+.iconbtn{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:var(--text-3)}
+.iconbtn:hover{background:var(--surface-2);color:var(--text)}
+.iconbtn.on{color:var(--accent)}
+.copy-mini{color:var(--text-3)}
+.copy-mini:hover{background:var(--surface-2);color:var(--text)}
+.copy-mini.done{color:var(--ok)}
+
+/* ================= 舞台与单列 ================= */
+.stage{flex:1;min-height:0;overflow-y:auto}
+.col{max-width:var(--col-w);margin:0 auto;width:100%;padding:34px 24px 0}
+
+/* 页头：留白节奏 */
+.pagehead .caps{display:block}
+.title-row{display:flex;align-items:center;gap:12px;margin-top:8px}
+h1{margin:0;font-family:var(--font-display);font-size:26px;font-weight:650;letter-spacing:-.01em;line-height:1.2}
+h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(--text-3);letter-spacing:0;margin-left:10px}
+.badge-demo{
+  font-size:12px;letter-spacing:.06em;color:var(--accent);background:var(--accent-dim);
+  border:1px solid var(--accent-line);border-radius:99px;padding:3px 10px;font-weight:600;white-space:nowrap;
+}
+.timebase{display:flex;align-items:center;gap:7px;margin-top:12px;font-size:13px;color:var(--text-2)}
+.timebase .ic{width:14px;height:14px;color:var(--text-3)}
+.linklike{display:inline-flex;align-items:center;gap:5px;color:var(--accent);font-size:12.5px;font-weight:600;padding:2px 4px;margin-left:4px}
+.linklike .ic{width:13px;height:13px;color:var(--accent)}
+.linklike:hover{text-decoration:underline}
+.lede{margin:10px 0 0;font-size:13.5px;color:var(--text-2);line-height:1.7;max-width:60ch}
+
+/* 搜索线：只有一条底线的安静输入 */
+.searchline{position:relative;display:flex;align-items:center;margin-top:22px;border-bottom:1px solid var(--line);padding:0 2px 8px}
+.searchline>.ic{position:absolute;left:2px;top:50%;transform:translateY(-50%);color:var(--text-3)}
+.searchline input{flex:1;border:none;background:transparent;font-size:14px;padding:4px 0 4px 26px;outline:none;color:var(--text)}
+.searchline input::-webkit-search-cancel-button{-webkit-appearance:none}
+.searchline:focus-within{border-bottom-color:var(--accent)}
+.searchline kbd{margin-left:10px}
+
+/* ================= 条目卡流 ================= */
+.entries{margin-top:14px;display:flex;flex-direction:column;gap:10px}
+.entry{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-l);
+  box-shadow:var(--shadow-1);padding:16px 20px 14px;
+  transition:border-color var(--dur-1),box-shadow var(--dur-1);
+}
+.entry:hover{border-color:var(--line-strong)}
+.entry.open{border-color:var(--accent-line);box-shadow:var(--shadow-2)}
+.entry-top{position:relative;padding-right:40px}
+.entry-hit{
+  display:grid;grid-template-columns:auto 1fr auto;align-items:center;
+  width:100%;text-align:left;border-radius:var(--radius-s);
+}
+.entry-hit>.mono-badge{grid-row:1;grid-column:1}
+.entry-hit>.entry-id{grid-row:1;grid-column:2;padding-left:12px;min-width:0}
+.entry-hit>.remain{grid-row:1;grid-column:3;justify-self:end}
+.entry-hit>.entry-code{grid-row:2;grid-column:1/-1;margin-top:14px}
+.mono-badge{
+  width:34px;height:34px;border-radius:10px;flex:none;display:grid;place-items:center;
+  background:var(--surface-2);color:var(--text-2);font-weight:600;font-size:15px;
+}
+.entry-id{display:flex;flex-direction:column;gap:1px}
+.issuer{display:flex;align-items:center;gap:6px;font-weight:600;font-size:15px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.issuer .ic{width:12px;height:12px;color:var(--text-3)}
+.account{font-size:12.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.remain{font-size:13px;color:var(--text-3);padding-top:2px}
+.remain.urgent{color:var(--bad);font-weight:700}
+.copy-mini{position:absolute;right:0;top:-1px}
+.entry-code{
+  font-size:32px;font-weight:600;line-height:1.15;letter-spacing:.01em;
+  transition:font-size var(--dur-2) ease,color var(--dur-2);
+}
+.entry.open .entry-code{font-size:42px}
+.entry-code.flash{color:var(--accent-strong)}
+
+/* 时间轨：一整条随周期排空 */
+.rail{height:3px;border-radius:99px;background:var(--line);margin-top:16px;overflow:hidden}
+.rail i{display:block;height:100%;border-radius:inherit;background:var(--rail-fill);transition:width .5s linear,background var(--dur-2)}
+.entry.open .rail i{background:var(--accent)}
+.rail.urgent i{background:var(--bad)}
+
+/* 详情抽屉：随选中卡内联展开 */
+.drawer{display:grid;grid-template-rows:0fr;transition:grid-template-rows var(--dur-2) ease}
+.drawer-in{overflow:hidden;min-height:0}
+.entry.open .drawer{grid-template-rows:1fr}
+.drawer-body{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+.d-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:12px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface-2);color:var(--text-2);white-space:nowrap;letter-spacing:.02em}
+.chip.warn{color:var(--bad);border-color:rgba(176,58,46,.35);background:var(--bad-dim)}
+.d-tools{display:flex;gap:2px}
+.d-meta{margin-top:14px;font-size:13px;color:var(--text-2);display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
+.d-meta .mono{font-weight:600;color:var(--text)}
+.dot{color:var(--text-3)}
+.d-actions{display:flex;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap}
+.d-hint{margin-left:auto;font-size:12px;color:var(--text-3)}
+.d-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.d-card{background:var(--surface-2);border-radius:12px;padding:12px 14px}
+.d-card .caps{display:block;margin:0 0 8px}
+.d-card p{margin:0;font-size:13px;color:var(--text-2);line-height:1.65}
+.secret-row{display:flex;align-items:flex-start;gap:10px;margin-bottom:6px}
+.secret-slot{font-size:13px;letter-spacing:.08em;color:var(--text);flex:1;word-break:break-all;padding-top:5px}
+.d-hint2{font-size:12px!important;color:var(--text-3)!important}
+.warn-note{display:flex;gap:8px;align-items:flex-start;margin-top:12px;padding:10px 12px;border-radius:12px;background:var(--warn-dim);color:var(--warn);font-size:12.5px;line-height:1.6}
+.warn-note .ic{width:15px;height:15px;flex:none;margin-top:3px}
+.d-facts{margin-top:14px;font-size:12px;color:var(--text-3)}
+
+/* 空态 / 无结果 */
+.empty,.noresult{padding:56px 20px;text-align:center;color:var(--text-3);font-size:13px;line-height:1.9}
+.empty b{display:block;color:var(--text);font-size:15px;margin-bottom:4px;font-weight:600}
+.noresult button{color:var(--accent);font-weight:600;margin-top:6px}
+.noresult button:hover{text-decoration:underline}
+
+/* 列脚 */
+.colfoot{margin-top:44px;border-top:1px solid var(--line);padding:16px 2px 44px;color:var(--text-3);font-size:12.5px;line-height:1.8}
+.colfoot p{margin:6px 0 0}
+.foot-path{font-size:12px;word-break:break-all}
+
+/* ================= 备份中心 ================= */
+.section-caps{margin:24px 0 10px}
+.opt{
+  display:flex;gap:12px;align-items:flex-start;
+  padding:14px;border:1px solid var(--line);border-radius:16px;
+  background:var(--surface);box-shadow:var(--shadow-1);margin-bottom:10px;
+}
+.opt-icon{width:42px;height:42px;border-radius:12px;background:var(--surface-2);display:grid;place-items:center;color:var(--text-2);flex:none}
+.opt-icon .ic{width:18px;height:18px}
+.opt-body{flex:1;min-width:0}
+.opt-t{font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.plan{font-size:12px;letter-spacing:.06em;color:var(--text-3);border:1px solid var(--line-strong);border-radius:99px;padding:1px 8px;font-weight:600;white-space:nowrap}
+.opt-d{color:var(--text-2);font-size:13px;margin-top:3px;line-height:1.65}
+.opt-go{margin-left:auto;align-self:center;flex:none}
+.opt.disabled{opacity:.62}
+#view-backup .warn-note{margin-top:16px}
+
+/* ================= 锁定屏 ================= */
+.gate{position:fixed;inset:0;z-index:60;background:var(--bg);display:grid;place-items:center;padding:24px;overflow-y:auto}
+.lockcard{
+  width:min(100%,420px);background:var(--surface);border:1px solid var(--line);
+  border-radius:22px;box-shadow:var(--shadow-pop);padding:26px 26px 24px;
+}
+.gate-brand{display:flex;gap:12px;align-items:center;margin-bottom:18px}
+.gate-brand .brand-mark{width:30px;height:30px;color:var(--accent)}
+.lockcard h2{margin:0 0 6px;font-family:var(--font-display);font-size:20px;font-weight:650;letter-spacing:-.01em;line-height:1.25}
+.lead{margin:0 0 16px;font-size:13px;color:var(--text-2);line-height:1.65}
+.lead .mono{font-weight:600;color:var(--text)}
+.field-block{margin-bottom:12px}
+.field-block label{display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px;font-weight:600}
+.field-block input,.field-block textarea,.field-block select{
+  width:100%;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius-s);
+  padding:9px 12px;font-size:13.5px;outline:none;
+}
+.field-block input:focus,.field-block textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim)}
+.field-block textarea{resize:vertical;min-height:76px;font-family:var(--font-mono);font-size:12.5px;line-height:1.6}
+.field-block.invalid input,.field-block.invalid textarea{border-color:var(--bad)}
+.field-error{color:var(--bad);font-size:12px;margin-top:5px;display:flex;gap:6px;align-items:flex-start;white-space:pre-wrap}
+.field-hint{color:var(--text-3);font-size:12px;margin-top:5px}
+.actions{display:flex;gap:8px;margin-top:14px}
+.actions .btn.primary{flex:1;padding:10px}
+.demo-hint{font-size:12px;color:var(--text-3);margin:10px 0 0}
+.gate-foot{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);font-size:12.5px;color:var(--text-2);line-height:1.8}
+.gate-foot .foot-path{color:var(--text-3)}
+
+/* ================= 对话框 ================= */
+.scrim{position:fixed;inset:0;z-index:70;background:rgba(43,40,34,.32);display:flex;align-items:flex-start;justify-content:center;padding:48px 20px;overflow-y:auto;animation:fadeIn var(--dur-1) ease}
+.dialog{
+  width:min(560px,100%);background:var(--surface);border-radius:20px;
+  box-shadow:var(--shadow-pop);padding:20px 24px 24px;
+  animation:pop var(--dur-2) ease;
+}
+@keyframes fadeIn{from{opacity:0}}
+@keyframes pop{from{opacity:0;transform:translateY(10px) scale(.985)}}
+@keyframes fadeOut{to{opacity:0}}
+.scrim.closing{pointer-events:none;animation:fadeOut var(--dur-1) ease forwards}
+.scrim.closing .dialog{animation:none;opacity:.4}
+.dialog-head{display:flex;align-items:flex-start;gap:10px;margin-bottom:14px}
+.dialog-head h2{margin:0;font-family:var(--font-display);font-size:17px;font-weight:650;letter-spacing:-.01em}
+.dialog-head .sub{margin:3px 0 0;color:var(--text-3);font-size:12.5px;line-height:1.6}
+.dialog-head .iconbtn{margin-left:auto}
+.seg{display:flex;background:var(--surface-2);border-radius:var(--radius-s);padding:3px;gap:3px}
+.seg button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 10px;border-radius:8px;font-size:13px;font-weight:600;color:var(--text-2)}
+.seg button.on{background:var(--surface);color:var(--text);box-shadow:0 1px 3px rgba(43,40,34,.12)}
+.pv{border:1.5px dashed var(--line-strong);border-radius:14px;padding:16px;text-align:center;margin-top:4px}
+.pv-code{font-size:30px;font-weight:700;letter-spacing:.03em}
+.pv-cap{font-size:12px;color:var(--text-3);margin-top:6px}
+.qr-drop{border:1.5px dashed var(--line-strong);border-radius:14px;padding:30px 20px;text-align:center;color:var(--text-3);font-size:12.5px;line-height:1.9}
+.qr-drop .ic{width:24px;height:24px;stroke-width:1.3;color:var(--text-3)}
+.adv{margin:2px 0 10px}
+.adv summary{cursor:pointer;font-size:13px;color:var(--text-2);padding:6px 0;font-weight:600}
+.adv-row{display:flex;gap:10px}
+.adv-row .field-block{flex:1}
+
+/* ================= 通知 ================= */
+.toast{
+  position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:80;
+  background:var(--text);color:var(--bg);border-radius:99px;
+  padding:9px 18px;font-size:13px;max-width:min(86vw,560px);
+  display:flex;gap:9px;align-items:center;box-shadow:var(--shadow-pop);
+  animation:toast-in var(--dur-2) ease;
+}
+@keyframes toast-in{from{opacity:0;transform:translate(-50%,8px)}}
+.toast .ic{color:var(--toast-ok)}
+.toast.warn .ic{color:var(--toast-warn)}
+
+/* ================= 滚动条 / 动效纪律 / 窄宽 ================= */
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:99px;border:2px solid var(--bg)}
+::-webkit-scrollbar-track{background:transparent}
+@media (prefers-reduced-motion: reduce){
+  *{transition:none!important;animation:none!important}
+}
+@media (max-width:1020px){
+  .brand-sub{display:none}
+  .btn kbd{display:none}
+}
+@media (max-width:760px){
+  .col{padding:24px 16px 0}
+  h1{font-size:22px}
+  .entry{padding:14px 16px 12px}
+  .entry-code{font-size:28px}
+  .entry.open .entry-code{font-size:36px}
+  .d-grid{grid-template-columns:1fr}
+  .top{padding:10px 16px}
+}
+@media (max-width:560px){
+  .top{gap:8px;padding:10px 16px}
+  .brand>div{display:none}
+  .tab{padding:6px 10px}
+  .top-actions{gap:6px}
+  .top-actions .btn{padding:7px 10px}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- 品牌标：纸白卡里的一格晨光 —— 圆角方 + 上升的太阳 + 地平线 -->
+    <symbol id="i-brand" viewBox="0 0 34 34">
+      <rect x="1.5" y="1.5" width="31" height="31" rx="10"/>
+      <circle cx="17" cy="14" r="4.6"/>
+      <path d="M7.5 21.5h19"/>
+      <path d="M10 26h14" opacity=".4"/>
+    </symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h10"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="5" rx="1.5"/><path d="M5.5 9v8.5A1.5 1.5 0 0 0 7 19h10a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M10 13h4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="m12 3 2.5 5.6 6.1.6-4.6 4.1 1.3 6-5.3-3.1L6.7 19.3l1.3-6L3.4 9.2l6.1-.6z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M2.5 12S6 5.8 12 5.8c1.7 0 3.2.5 4.5 1.2M21.5 12S18 18.2 12 18.2c-1.7 0-3.2-.5-4.5-1.2"/><path d="m4 20 16-16"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v4h-4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5L19.5 7"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5 21.5 20h-19Z"/><path d="M12 10v4.2M12 17.2v.1"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6Z"/><path d="M14 3v4h4"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 4v11M12 4 8 8M12 4l4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 15V4M12 15l-4-4M12 15l4-4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><path d="M13.5 13.5h2.5v2.5h-2.5zM20 13.5v2.5M17.5 20H20M13.5 18v2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.8a1.3 1.3 0 0 1 1.3-1.3h2.4a1.3 1.3 0 0 1 1.3 1.3v1.7M6.5 6.5 7.4 20a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4l.9-13.5"/><path d="M10 10.5v6.5M14 10.5v6.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4.5L20 8.5a2.1 2.1 0 0 0-3-3L5.5 17Z"/><path d="M14.5 6.5 17.5 9.5"/></symbol>
+  </defs>
+</svg>
+
+<div id="app">
+
+  <!-- ============ 顶栏（三个未锁界面共用） ============ -->
+  <header class="top" id="top" data-od-id="topbar">
+    <div class="brand">
+      <svg class="ic brand-mark" aria-hidden="true"><use href="#i-brand"/></svg>
+      <div>
+        <div class="brand-name">LocalOTP</div>
+        <div class="brand-sub">本地保管库 · 数据不出这台电脑</div>
+      </div>
+    </div>
+    <nav class="tabs" aria-label="界面切换">
+      <button class="tab on" data-view="main"><svg class="ic"><use href="#i-list"/></svg>条目</button>
+      <button class="tab" data-view="backup"><svg class="ic"><use href="#i-archive"/></svg>备份中心</button>
+    </nav>
+    <div class="top-actions">
+      <button class="btn primary" id="btn-add"><svg class="ic"><use href="#i-plus"/></svg>添加</button>
+      <button class="btn ghost" id="btn-lock"><svg class="ic"><use href="#i-lock"/></svg>上锁<kbd>Ctrl+L</kbd></button>
+    </div>
+  </header>
+
+  <!-- ============ 舞台：主列表 / 备份中心 ============ -->
+  <main class="stage" id="stage">
+
+    <!-- ---- 界面一：主列表 + 条目详情（核心屏） ---- -->
+    <div class="col" id="view-main">
+      <div class="pagehead" data-od-id="pagehead">
+        <span class="caps">本机保管库 · 除 SNTP 对表外不联网</span>
+        <div class="title-row">
+          <h1>验证码<span class="count" id="entry-count">7 条</span></h1>
+          <span class="badge-demo" title="全部种子为 RFC 6238 附录 B 公开演示常量，不是真实凭据">演示数据</span>
+        </div>
+        <div class="timebase">
+          <svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg>
+          <span>时基正常 · 偏差 +0.3 秒 · 12 分钟前校准</span>
+          <button class="linklike" id="btn-recal"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>重新对表</button>
+        </div>
+      </div>
+
+      <div class="searchline">
+        <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="search" type="search" placeholder="搜索名称或账号" aria-label="搜索条目">
+        <kbd>/</kbd>
+      </div>
+
+      <div class="entries" id="entries" aria-label="条目列表" data-od-id="entry-flow"></div>
+
+      <footer class="colfoot">
+        <span class="mono foot-path">%APPDATA%\dev.localotp.desktop\vault.lotp</span>
+        <p>出码在本机用 WebCrypto 实时计算；除 SNTP 对表外全程不联网，数据不出这台电脑。</p>
+        <p>页面内条目全部为演示数据：种子取自 RFC 6238 附录 B 的公开常量（GEZDGNBVGY3TQOJQ… 一族），不是真实凭据。</p>
+      </footer>
+    </div>
+
+    <!-- ---- 界面二：备份中心 ---- -->
+    <div class="col" id="view-backup" hidden data-od-id="backup-view">
+      <div class="pagehead">
+        <span class="caps">进出库的所有通道</span>
+        <div class="title-row"><h1>备份中心</h1></div>
+        <p class="lede">库文件本身就是加密的备份单位 —— 复制它就是备份。上次快照：3 天前；上一代备份只保留一份（vault.lotp.bak）。</p>
+      </div>
+
+      <div class="section-caps caps">导出</div>
+      <div class="opt">
+        <span class="opt-icon"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg></span>
+        <div class="opt-body">
+          <div class="opt-t">库文件快照（.lotp）</div>
+          <div class="opt-d">把 vault.lotp 复制到自选位置：U 盘、另一块盘。它整份是 AES-256-GCM 密文，口令不换就不用重新加密。</div>
+        </div>
+        <button class="btn small opt-go" id="bk-snap">立即导出</button>
+      </div>
+      <div class="opt disabled">
+        <span class="opt-icon"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg></span>
+        <div class="opt-body">
+          <div class="opt-t">Aegis 加密 JSON<span class="plan">计划中</span></div>
+          <div class="opt-d">导出成手机验证器 Aegis 能认的加密格式，给换设备、给家人留一份应急，导出口令单独设置。计划在 v1.1 落地。</div>
+        </div>
+      </div>
+      <div class="opt disabled">
+        <span class="opt-icon"><svg class="ic" aria-hidden="true"><use href="#i-qr"/></svg></span>
+        <div class="opt-body">
+          <div class="opt-t">Google 迁移二维码<span class="plan">计划中</span></div>
+          <div class="opt-d">生成 otpauth-migration:// 二维码，手机 Google Authenticator / Aegis 扫一下就完成迁移。计划在 v1.1 落地。</div>
+        </div>
+      </div>
+
+      <div class="section-caps caps">导入</div>
+      <div class="opt disabled">
+        <span class="opt-icon"><svg class="ic" aria-hidden="true"><use href="#i-import"/></svg></span>
+        <div class="opt-body">
+          <div class="opt-t">从备份 / 其它验证器导入<span class="plan">计划中</span></div>
+          <div class="opt-d">支持本程序的 .lotp 快照、Aegis JSON、GA 迁移二维码、批量 otpauth:// 文本；导入前逐条预览，由你确认哪几条进库。计划在 v1.1 落地。</div>
+        </div>
+      </div>
+
+      <div class="warn-note">
+        <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+        <span>备份里只有密文 —— 丢了备份文件不会泄密，但忘了主口令就谁也解不开。距上次快照已 3 天，建议本周复制一份。</span>
+      </div>
+    </div>
+  </main>
+
+  <!-- ============ 界面三：锁定屏 ============ -->
+  <section class="gate" id="view-locked" hidden aria-label="锁定屏" data-od-id="locked-view">
+    <div class="lockcard">
+      <div class="gate-brand">
+        <svg class="ic brand-mark" aria-hidden="true"><use href="#i-brand"/></svg>
+        <div>
+          <div class="brand-name">LocalOTP</div>
+          <div class="brand-sub">本地保管库 · 已上锁</div>
+        </div>
+      </div>
+      <h2>输入主口令解锁</h2>
+      <p class="lead">库里有 <b class="mono" id="lock-count">7</b> 条条目，整份是 AES-256-GCM 密文。口令只用来在本机派生密钥（<span class="mono">scrypt N=2¹⁷</span>），不写进任何文件。</p>
+      <form id="unlock-form" novalidate>
+        <div class="field-block">
+          <label for="lk-pw">主口令</label>
+          <input id="lk-pw" type="password" autocomplete="current-password" placeholder="主口令">
+          <div class="field-error" id="lk-err" hidden role="alert"></div>
+        </div>
+        <div class="actions"><button class="btn primary" type="submit" id="lk-btn">解锁</button></div>
+      </form>
+      <p class="demo-hint">演示路径：任意口令都会解锁；输入含「wrong」的口令可看错误态。</p>
+      <div class="gate-foot">
+        没有「忘记密码」这回事 —— 口令忘了就是没了，程序这边也没有后门。<br>
+        连续输错会先被限速再验证：不是惩罚，是让「有人在你背后连按回车」变难受。<br>
+        <span class="mono foot-path">%APPDATA%\dev.localotp.desktop\vault.lotp</span>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div id="dialog-host"></div>
+<div id="toast-host" role="status" aria-live="polite"></div>
+
+<script>
+/* =====================================================================
+   设计稿原型逻辑 —— 真·TOTP（WebCrypto），种子全部为 RFC 公开演示常量
+   注意：这是设计稿，不是产品实现。没有加密保管库、没有落盘。
+===================================================================== */
+(function () {
+  "use strict";
+
+  /* ---------- Base32 / TOTP（页面内真实计算，供演示） ---------- */
+  const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  function b32decode(s) {
+    s = s.replace(/[\s\-_]/g, "").replace(/=+$/, "").toUpperCase();
+    let val = 0, bits = 0; const out = [];
+    for (const ch of s) {
+      const idx = B32.indexOf(ch);
+      if (idx < 0) return null;
+      val = (val << 5) | idx; bits += 5;
+      if (bits >= 8) { out.push((val >>> (bits - 8)) & 0xff); bits -= 8; }
+    }
+    return new Uint8Array(out);
+  }
+  function b32encode(bytes) {
+    let val = 0, bits = 0, out = "";
+    for (const b of bytes) {
+      val = (val << 8) | b; bits += 8;
+      while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; }
+    }
+    if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+    return out;
+  }
+  const HASH = { SHA1: "SHA-1", SHA256: "SHA-256", SHA512: "SHA-512" };
+  async function totpAt(keyBytes, step, algo, digits) {
+    const counter = new ArrayBuffer(8);
+    const dv = new DataView(counter);
+    dv.setUint32(0, Number(step >> 32n) >>> 0, false);   // 64 位计数器，Big-Endian
+    dv.setUint32(4, Number(step & 0xffffffffn) >>> 0, false);
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: HASH[algo] }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, counter));
+    const off = sig[sig.length - 1] & 0xf;
+    const bin = (((sig[off] & 0x7f) << 24) | (sig[off + 1] << 16) | (sig[off + 2] << 8) | sig[off + 3]) >>> 0;
+    return String(bin % 10 ** digits).padStart(digits, "0");
+  }
+  const stepOf = (ms, period) => BigInt(Math.floor(Math.floor(ms / 1000) / period));
+  const remainOf = (ms, period) => period - (Math.floor(ms / 1000) % period);
+  const group = (c) => (c.length === 6 ? c.slice(0, 3) + " " + c.slice(3) : c.length === 8 ? c.slice(0, 4) + " " + c.slice(4) : c);
+  const MASK = "•••• •••• •••• ••••";
+
+  /* ---------- 演示数据（RFC 公开常量，非真实凭据） ---------- */
+  const seed = (n) => new TextEncoder().encode("1234567890".repeat(Math.ceil(n / 10)).slice(0, n));
+  const now = Date.now();
+  const ENTRIES = [
+    { id: "e1", issuer: "GitHub", account: "demo@example.com", bytes: seed(20), algo: "SHA1", digits: 6, period: 30, pinned: true, note: "演示条目：RFC 6238 附录 B 表 1 的公开种子。恢复码打印一份放在抽屉里。", createdAt: now - 86400e3 * 30, lastUsed: now - 3600e3 * 2 },
+    { id: "e2", issuer: "GitLab", account: "demo@example.com", bytes: seed(32), algo: "SHA256", digits: 6, period: 30, pinned: false, note: "", createdAt: now - 86400e3 * 22, lastUsed: now - 3600e3 * 26 },
+    { id: "e3", issuer: "服务器面板", account: "root@ops-demo", bytes: seed(64), algo: "SHA512", digits: 8, period: 60, pinned: false, note: "60 秒一格、8 位 —— 少数站点的自定义参数。", createdAt: now - 86400e3 * 19, lastUsed: now - 86400e3 * 2 },
+    { id: "e4", issuer: "云存储", account: "demo@example.com", bytes: seed(10), algo: "SHA1", digits: 6, period: 30, pinned: false, note: "这枚种子只有 80 位（站点发的就是短的）—— 低于 RFC 4231 推荐的 160 位，能用，但知道它偏短。", createdAt: now - 86400e3 * 12, lastUsed: now - 86400e3 * 5 },
+    { id: "e5", issuer: "银行", account: "demo@example.com", bytes: seed(20), algo: "SHA1", digits: 6, period: 30, pinned: false, note: "恢复码在保险柜第二层。换手机号前先解绑。", createdAt: now - 86400e3 * 9, lastUsed: now - 86400e3 * 8 },
+    { id: "e6", issuer: "域名面板", account: "adam@example.com", bytes: seed(20), algo: "SHA1", digits: 6, period: 30, pinned: false, note: "", createdAt: now - 86400e3 * 6, lastUsed: null },
+    { id: "e7", issuer: "邮箱", account: "demo@example.com", bytes: seed(20), algo: "SHA1", digits: 6, period: 30, pinned: false, note: "邮箱是所有账号的出口，它的 2FA 和恢复码要单独对待。", createdAt: now - 86400e3 * 3, lastUsed: null },
+  ];
+
+  /* ---------- 状态 ---------- */
+  const state = {
+    view: "main",            // main | backup | locked
+    entries: ENTRIES,
+    selectedId: "e1",
+    query: "",
+    codes: new Map(),        // id -> {code, next, step, remain}
+    clipTimer: null,
+  };
+  const $ = (id) => document.getElementById(id);
+  const find = (id) => state.entries.find((x) => x.id === id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const fmtTime = (ms) => new Date(ms).toTimeString().slice(0, 8);
+  function fmtAgo(ms) {
+    const d = Date.now() - ms;
+    if (d < 60e3) return "刚刚";
+    if (d < 3600e3) return Math.floor(d / 60e3) + " 分钟前";
+    if (d < 86400e3) return Math.floor(d / 3600e3) + " 小时前";
+    return Math.floor(d / 86400e3) + " 天前";
+  }
+  const ic = (n) => '<svg class="ic" aria-hidden="true"><use href="#i-' + n + '"/></svg>';
+
+  /* ---------- 视图切换 ---------- */
+  function showView(v) {
+    state.view = v;
+    $("view-locked").hidden = v !== "locked";
+    $("top").hidden = v === "locked";
+    $("stage").hidden = v === "locked";
+    $("view-main").hidden = v !== "main";
+    $("view-backup").hidden = v !== "backup";
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.dataset.view === v));
+    if (v === "locked") { $("lk-pw").value = ""; $("lk-err").hidden = true; setTimeout(() => $("lk-pw").focus(), 40); }
+    if (v === "main") renderList();
+  }
+
+  /* ---------- 列表 ---------- */
+  function visibleEntries() {
+    const q = state.query.trim().toLowerCase();
+    const list = q ? state.entries.filter((e) => (e.issuer + " " + e.account + " " + (e.note || "")).toLowerCase().includes(q)) : state.entries.slice();
+    return list.sort((a, b) => (b.pinned - a.pinned) || ((b.lastUsed || 0) - (a.lastUsed || 0)) || a.issuer.localeCompare(b.issuer));
+  }
+  function cardHtml(e) {
+    const c = state.codes.get(e.id);
+    const open = e.id === state.selectedId;
+    const remain = c ? c.remain : e.period;
+    const pct = c ? remain / e.period * 100 : 100;
+    return (
+      '<article class="entry' + (open ? " open" : "") + '" data-card="' + e.id + '">' +
+        '<div class="entry-top">' +
+          '<button class="entry-hit" aria-expanded="' + (open ? "true" : "false") + '">' +
+            '<span class="mono-badge">' + esc(e.issuer.slice(0, 1)) + "</span>" +
+            '<span class="entry-id"><span class="issuer">' + esc(e.issuer) + (e.pinned ? ic("pin") : "") + "</span>" +
+            '<span class="account">' + esc(e.account || "（无账号）") + "</span></span>" +
+            '<span class="remain mono' + (c && remain <= 5 ? " urgent" : "") + '">' + remain + "s</span>" +
+            '<span class="entry-code mono">' + (c ? group(c.code) : "······") + "</span>" +
+          "</button>" +
+          '<button class="iconbtn copy-mini" data-copy="' + e.id + '" title="复制验证码" aria-label="复制验证码">' + ic("copy") + "</button>" +
+        "</div>" +
+        '<div class="rail' + (c && remain <= 5 ? " urgent" : "") + '" aria-hidden="true"><i style="width:' + pct.toFixed(2) + '%"></i></div>' +
+        '<div class="drawer"><div class="drawer-in"><div class="drawer-body">' + (open ? drawerHtml(e) : "") + "</div></div></div>" +
+      "</article>"
+    );
+  }
+  function renderList() {
+    const host = $("entries");
+    const list = visibleEntries();
+    $("entry-count").textContent = state.entries.length + " 条";
+    $("lock-count").textContent = state.entries.length;
+    if (state.entries.length === 0) {
+      host.innerHTML = '<div class="empty"><b>库里还没有条目</b>点右上角「添加」录入第一枚：粘贴密钥或 otpauth:// 链接。</div>';
+      return;
+    }
+    if (list.length === 0) {
+      host.innerHTML = '<div class="noresult">没有匹配「' + esc(state.query) + '」的条目<br><button id="clear-q">清除搜索</button></div>';
+      $("clear-q").onclick = () => { state.query = ""; $("search").value = ""; renderList(); };
+      return;
+    }
+    host.innerHTML = list.map(cardHtml).join("");
+  }
+
+  /* ---------- 详情抽屉 ---------- */
+  function drawerHtml(e) {
+    const c = state.codes.get(e.id);
+    const bits = e.bytes.length * 8;
+    const chips =
+      '<span class="chip">' + e.algo + "</span>" +
+      '<span class="chip">' + e.digits + " 位</span>" +
+      '<span class="chip">' + e.period + " 秒一格</span>" +
+      (e.bytes.length < 20 ? '<span class="chip warn">短密钥 ' + bits + " 位</span>" : '<span class="chip">' + bits + " 位密钥</span>");
+    return (
+      '<div class="d-top">' +
+        '<div class="chips">' + chips + "</div>" +
+        '<div class="d-tools">' +
+          '<button class="iconbtn' + (e.pinned ? " on" : "") + '" data-pin="' + e.id + '" title="置顶" aria-label="置顶">' + ic("pin") + "</button>" +
+          '<button class="iconbtn" data-edit="' + e.id + '" title="编辑" aria-label="编辑">' + ic("edit") + "</button>" +
+          '<button class="iconbtn" data-del="' + e.id + '" title="删除" aria-label="删除">' + ic("trash") + "</button>" +
+        "</div>" +
+      "</div>" +
+      '<div class="d-meta">' +
+        "<span>本格剩余 <b class=\"mono d-remain\">" + (c ? c.remain : "–") + "</b> 秒</span>" +
+        '<span class="dot">·</span>' +
+        "<span>下一格 <span class=\"mono d-nextat\">" + (c ? fmtTime(Date.now() + c.remain * 1000) : "--:--:--") + "</span></span>" +
+        '<span class="dot">·</span>' +
+        "<span>下一格码 <span class=\"mono d-next\">" + (c ? group(c.next) : "······") + "</span></span>" +
+      "</div>" +
+      '<div class="d-actions">' +
+        '<button class="btn primary" data-copy="' + e.id + '">' + ic("copy") + "复制验证码</button>" +
+        '<button class="btn" data-copyuri="' + e.id + '">' + ic("export") + "复制 otpauth:// 链接</button>" +
+        '<span class="d-hint">复制后 15 秒自动清空剪贴板</span>' +
+      "</div>" +
+      '<div class="d-grid">' +
+        '<div class="d-card"><p class="caps">密钥（Base32）</p>' +
+          '<div class="secret-row"><span class="mono secret-slot" data-on="0">' + MASK + "</span>" +
+          '<button class="btn small" data-reveal>' + ic("eye") + "显示</button></div>" +
+          '<p class="d-hint2">默认遮住。这是这条凭据的本体，复制时注意周围有没有人。</p></div>' +
+        '<div class="d-card"><p class="caps">备注</p>' +
+          "<p>" + (e.note ? esc(e.note) : '<span class="mut">（无备注）</span>') + "</p></div>" +
+      "</div>" +
+      (e.bytes.length < 20
+        ? '<div class="warn-note">' + ic("alert") + "<span>这枚密钥解码后只有 " + bits + " 位，低于 RFC 4231 建议的 160 位。多数是站点自身限制，照用即可；如果是手抄的，先核对一遍是否抄漏。</span></div>"
+        : "") +
+      '<div class="d-facts">添加于 ' + fmtAgo(e.createdAt) + " · 上次使用 " + (e.lastUsed ? fmtAgo(e.lastUsed) : "还没有用过") + "</div>"
+    );
+  }
+  function toggleReveal(btn) {
+    const card = btn.closest("[data-card]");
+    const e = find(card.dataset.card);
+    const slot = card.querySelector(".secret-slot");
+    const on = slot.dataset.on === "1";
+    slot.textContent = on ? MASK : b32encode(e.bytes).replace(/(.{4})/g, "$1 ").trim();
+    slot.dataset.on = on ? "0" : "1";
+    btn.innerHTML = ic(on ? "eye" : "eye-off") + (on ? "显示" : "遮住");
+  }
+
+  /* ---------- 出码循环 ---------- */
+  function updateLive(e, c) {
+    const card = document.querySelector('[data-card="' + e.id + '"]');
+    if (!card) return;
+    const codeEl = card.querySelector(".entry-code");
+    const txt = group(c.code);
+    if (codeEl.textContent !== txt) codeEl.textContent = txt;
+    const remainEl = card.querySelector(".remain");
+    remainEl.textContent = c.remain + "s";
+    remainEl.classList.toggle("urgent", c.remain <= 5);
+    const rail = card.querySelector(".rail");
+    rail.classList.toggle("urgent", c.remain <= 5);
+    rail.firstElementChild.style.width = (c.remain / e.period * 100).toFixed(2) + "%";
+    if (e.id === state.selectedId) {
+      const set = (sel, v) => { const el = card.querySelector(sel); if (el) el.textContent = v; };
+      set(".d-remain", String(c.remain));
+      set(".d-nextat", fmtTime(Date.now() + c.remain * 1000));
+      set(".d-next", group(c.next));
+    }
+  }
+  async function tick() {
+    const ms = Date.now();
+    for (const e of state.entries) {
+      const step = stepOf(ms, e.period);
+      let c = state.codes.get(e.id);
+      if (!c || c.step !== step) {
+        const code = await totpAt(e.bytes, step, e.algo, e.digits);
+        const next = await totpAt(e.bytes, step + 1n, e.algo, e.digits);
+        c = { code, next, step, remain: remainOf(ms, e.period) };
+        state.codes.set(e.id, c);
+      } else {
+        c.remain = remainOf(ms, e.period);
+      }
+      updateLive(e, c);
+    }
+  }
+
+  /* ---------- 复制 ---------- */
+  async function copyText(t) {
+    /* clipboard.writeText 在个别宿主里可能永不返回（权限桥挂起）：800ms 内不 settle 就走兜底，不让 UI 死等 */
+    const viaApi = await new Promise((resolve) => {
+      let settled = false;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(t)
+          .then(() => { settled = true; resolve(true); })
+          .catch(() => { settled = true; resolve(false); });
+      } else { resolve(null); }
+      setTimeout(() => { if (!settled) resolve(null); }, 800);
+    });
+    if (viaApi !== null) return viaApi;
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = t; ta.style.cssText = "position:fixed;opacity:0;left:-9999px";
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      let ok = false; try { ok = document.execCommand("copy"); } catch {}
+      ta.remove(); return ok;
+    } catch { return false; }
+  }
+  function scheduleClipClear() {
+    clearTimeout(state.clipTimer);
+    state.clipTimer = setTimeout(() => {
+      if (navigator.clipboard) navigator.clipboard.writeText("").catch(() => {});
+      toast("剪贴板已清空");
+    }, 15000);
+  }
+  function flash(id) {
+    const el = document.querySelector('[data-card="' + id + '"] .entry-code');
+    if (!el) return;
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 700);
+  }
+  function morph(btn) {
+    const orig = btn.innerHTML;
+    const isMini = btn.classList.contains("copy-mini");
+    btn.innerHTML = ic("check") + (isMini ? "" : "已复制");
+    btn.classList.add("done");
+    setTimeout(() => { btn.innerHTML = orig; btn.classList.remove("done"); }, 1600);
+  }
+  async function doCopy(id, btn) {
+    const e = find(id), c = state.codes.get(id);
+    if (!e || !c) return;
+    const ok = await copyText(c.code);
+    if (!ok) { toast("复制失败：剪贴板不可用", true); return; }
+    e.lastUsed = Date.now();
+    toast("已复制 " + group(c.code) + " · 15 秒后自动清空剪贴板");
+    scheduleClipClear(); flash(id); morph(btn);
+  }
+  async function doCopyUri(id) {
+    const e = find(id);
+    if (!e) return;
+    const label = encodeURIComponent(e.issuer + ":" + e.account);
+    const p = new URLSearchParams({ secret: b32encode(e.bytes) });
+    if (e.algo !== "SHA1") p.set("algorithm", e.algo);
+    if (e.digits !== 6) p.set("digits", e.digits);
+    if (e.period !== 30) p.set("period", e.period);
+    const ok = await copyText("otpauth://totp/" + label + "?" + p.toString());
+    toast(ok ? "已复制 otpauth:// 链接 —— 粘到任何验证器都能导入" : "复制失败", !ok);
+  }
+
+  /* ---------- 对话框 ---------- */
+  function dialogOpen() { return !!$("scrim"); }
+  function closeDialog() {
+    const sc = $("scrim");
+    if (sc) { sc.classList.add("closing"); setTimeout(() => { $("dialog-host").innerHTML = ""; }, 180); }
+    else $("dialog-host").innerHTML = "";
+  }
+  function openDialog(title, sub, body) {
+    $("dialog-host").innerHTML =
+      '<div class="scrim" id="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<div class="dialog-head"><div><h2>' + esc(title) + '</h2><p class="sub">' + esc(sub) + "</p></div>" +
+      '<button class="iconbtn" id="dialog-close" aria-label="关闭">' + ic("x") + "</button></div>" + body + "</div></div>";
+    $("scrim").onclick = (ev) => { if (ev.target.id === "scrim") closeDialog(); };
+    $("dialog-close").onclick = closeDialog;
+  }
+
+  /* ----- 录入 / 编辑（密钥留空 = 不改） ----- */
+  function openAdd(editId) {
+    const e = editId ? find(editId) : null;
+    openDialog(e ? "编辑条目" : "添加验证码",
+      e ? "不想动密钥就把它留空 —— 其余字段按需修改。" : "粘贴 otpauth:// 链接或 Base32 密钥；二维码识别（本地 zxing-wasm）在 v1.1 计划中。",
+      '<div class="field-block"><div class="seg" id="src-seg">' +
+        '<button type="button" class="on" data-src="paste">粘贴密钥</button>' +
+        '<button type="button" data-src="qr">扫二维码<span class="plan">计划中</span></button></div></div>' +
+      '<div id="src-paste">' +
+        '<div class="field-block" id="pb-block"><label for="f-secret">密钥或 otpauth:// 链接</label>' +
+        '<textarea id="f-secret" spellcheck="false" placeholder="otpauth://totp/GitHub:you@example.com?secret=…&#10;或只填 GEZDGNBVGY3TQOJQ…">' + (e ? esc(b32encode(e.bytes)) : "") + "</textarea>" +
+        '<div class="field-error" id="f-err" hidden role="alert"></div>' +
+        '<div class="field-hint" id="f-warn" hidden></div></div>' +
+        '<div id="f-preview" class="pv" hidden><div class="mono pv-code" id="pv-code">······</div><div class="pv-cap" id="pv-cap"></div></div>' +
+      "</div>" +
+      '<div id="src-qr" hidden><div class="qr-drop">' + ic("qr") + "<br>把二维码截图拖到这里，或点击选择图片<br>识别在本机完成，图片不出这台电脑 · 计划 v1.1</div></div>" +
+      '<div class="field-block"><label for="f-issuer">名称（如 GitHub）</label><input id="f-issuer" value="' + esc(e ? e.issuer : "") + '" placeholder="GitHub"></div>' +
+      '<div class="field-block"><label for="f-account">账号（可空）</label><input id="f-account" value="' + esc(e ? e.account : "") + '" placeholder="you@example.com"></div>' +
+      '<details class="adv"><summary>高级 · 算法 / 位数 / 周期</summary>' +
+        '<div class="field-block" style="margin-top:8px"><label for="f-algo">算法</label><select id="f-algo">' +
+        ["SHA1", "SHA256", "SHA512"].map((a) => '<option' + (e && e.algo === a ? " selected" : "") + ">" + a + "</option>").join("") + "</select></div>" +
+        '<div class="adv-row">' +
+        '<div class="field-block"><label for="f-digits">位数</label><input id="f-digits" type="number" min="6" max="8" value="' + (e ? e.digits : 6) + '"></div>' +
+        '<div class="field-block"><label for="f-period">周期（秒）</label><input id="f-period" type="number" min="1" value="' + (e ? e.period : 30) + '"></div></div>' +
+        '<div class="field-hint">粘贴 otpauth:// 链接时这些参数以链接为准。绝大多数站点是 SHA1 · 6 位 · 30 秒。</div></details>' +
+      '<div class="field-block"><label for="f-note">备注（可空）</label><input id="f-note" value="' + esc(e ? e.note || "" : "") + '" placeholder="什么时候换的、恢复码放在哪"></div>' +
+      '<div class="actions"><button class="btn" type="button" id="f-cancel">取消</button><button class="btn primary" id="f-save">' + (e ? "保存修改" : "加入保管库") + "</button></div>");
+
+    $("src-seg").onclick = (ev) => {
+      const b = ev.target.closest("button[data-src]");
+      if (!b) return;
+      for (const x of $("src-seg").children) x.classList.toggle("on", x === b);
+      $("src-paste").hidden = b.dataset.src !== "paste";
+      $("src-qr").hidden = b.dataset.src !== "qr";
+    };
+    let deb = null;
+    $("f-secret").addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(updatePreview, 250); });
+    if (e) updatePreview();
+    $("f-cancel").onclick = closeDialog;
+    $("f-save").onclick = () => saveEntry(e);
+  }
+
+  function parseInput(text) {
+    const t = text.trim();
+    if (!t) return { ok: false, error: "请填写密钥或 otpauth 链接" };
+    const lines = t.split(/[\r\n]+/).filter((x) => x.trim());
+    if (lines.length > 1) return { ok: false, error: "一次只能录入一枚密钥（检测到 " + lines.length + " 行）" };
+    let secret = t, issuer, algo = null, digits = null, period = null, fromUri = false;
+    if (/^otpauth:\/\//i.test(t)) {
+      try {
+        const u = new URL(t);
+        if (u.host.toLowerCase() !== "totp") return { ok: false, error: "暂只支持 otpauth://totp/ 类型" };
+        secret = u.searchParams.get("secret") || "";
+        issuer = (u.searchParams.get("issuer") || "").trim() || undefined;
+        algo = (u.searchParams.get("algorithm") || "").toUpperCase().replace(/[-_\s]/g, "") || null;
+        digits = u.searchParams.get("digits") ? Number(u.searchParams.get("digits")) : null;
+        period = u.searchParams.get("period") ? Number(u.searchParams.get("period")) : null;
+        fromUri = true;
+      } catch { return { ok: false, error: "otpauth 链接无法解析" }; }
+    }
+    const bytes = b32decode(secret);
+    if (!bytes) {
+      const bad = [...secret.toUpperCase()].filter((ch) => /[0189]/.test(ch));
+      const hint = bad.length ? "Base32 里不会有 0/1/8/9 —— 疑似把 " + bad.join("、") + " 看成了字母（O/I/B）。" : "Base32 只含 A–Z 与 2–7。";
+      return { ok: false, error: "密钥含非法字符", hint };
+    }
+    const warns = [];
+    if (bytes.length < 10) return { ok: false, error: "密钥太短：解码后仅 " + bytes.length + " 字节（至少 10 字节 / 80 位）", hint: "常见原因是复制被截断，或把恢复码当成了密钥" };
+    if (bytes.length < 20) warns.push("密钥 " + bytes.length * 8 + " 位，短于 RFC 4231 推荐的 160 位 —— 多数是站点限制，照用即可。");
+    return { ok: true, bytes, issuer, algo, digits, period, fromUri, warns };
+  }
+
+  async function updatePreview() {
+    const err = $("f-err"), warn = $("f-warn"), pv = $("f-preview");
+    if (!err) return;
+    const r = parseInput($("f-secret").value);
+    err.hidden = true; warn.hidden = true; pv.hidden = true;
+    $("pb-block").classList.toggle("invalid", !r.ok && $("f-secret").value.trim() !== "");
+    if (!r.ok) {
+      if ($("f-secret").value.trim() !== "") {
+        err.textContent = r.error + (r.hint ? "\n" + r.hint : "");
+        err.hidden = false;
+      }
+      return;
+    }
+    if (r.warns.length) { warn.textContent = r.warns.join(" "); warn.hidden = false; }
+    const algo = r.algo || $("f-algo").value;
+    const digits = r.digits || Number($("f-digits").value) || 6;
+    const period = r.period || Number($("f-period").value) || 30;
+    const ms = Date.now(), step = stepOf(ms, period);
+    const code = await totpAt(r.bytes, step, algo, digits);
+    $("pv-code").textContent = group(code);
+    $("pv-cap").textContent = algo + " · " + digits + " 位 · " + period + "s · 剩 " + remainOf(ms, period) + " 秒" + (r.fromUri ? " · 参数取自链接" : "");
+    pv.hidden = false;
+  }
+
+  function saveEntry(existing) {
+    const issuer = $("f-issuer").value.trim(), account = $("f-account").value.trim();
+    const secretRaw = $("f-secret").value.trim();
+    const note = $("f-note").value.trim();
+    if (!existing && !secretRaw) {
+      const err = $("f-err"); err.textContent = "请填写密钥或 otpauth 链接"; err.hidden = false; return;
+    }
+    let bytes, algo, digits, period;
+    if (existing && !secretRaw) {
+      bytes = existing.bytes; algo = existing.algo; digits = existing.digits; period = existing.period;
+    } else {
+      const r = parseInput(secretRaw);
+      if (!r.ok) { const err = $("f-err"); err.textContent = r.error + (r.hint ? "\n" + r.hint : ""); err.hidden = false; return; }
+      bytes = r.bytes;
+      algo = r.algo || $("f-algo").value;
+      digits = r.digits || Number($("f-digits").value) || 6;
+      period = r.period || Number($("f-period").value) || 30;
+    }
+    if (existing) {
+      Object.assign(existing, { issuer, account, note, algo, digits, period, bytes });
+      state.codes.delete(existing.id); // 换了密钥或参数：旧码缓存立即失效，下一帧 tick 按新密钥重算
+      toast("已保存（设计稿：正式版会写回加密库）");
+    } else {
+      const id = "e" + Date.now();
+      state.entries.push({ id, issuer, account, bytes, algo, digits, period, pinned: false, note, createdAt: Date.now(), lastUsed: null });
+      state.selectedId = id;
+      toast("已加入保管库（设计稿：正式版会写回加密库）");
+    }
+    closeDialog(); renderList();
+  }
+
+  /* ----- 删除确认 ----- */
+  function openDelete(id) {
+    const e = find(id);
+    if (!e) return;
+    openDialog("删除「" + e.issuer + "」？", "删除只影响本地库。站点那边若还开着双重认证，记得先解绑，否则下次登录会要一个你已经没有的码。",
+      '<div class="actions"><button class="btn" type="button" id="d-keep">留着</button><button class="btn danger" id="d-yes">' + ic("trash") + "删除</button></div>");
+    $("d-keep").onclick = closeDialog;
+    $("d-yes").onclick = () => {
+      state.entries = state.entries.filter((x) => x.id !== id);
+      if (state.selectedId === id) state.selectedId = null;
+      state.codes.delete(id);
+      closeDialog(); renderList();
+      toast("已删除（设计稿：正式版会写回加密库）");
+    };
+  }
+
+  /* ---------- 通知 ---------- */
+  let toastTimer = null;
+  function toast(text, warn) {
+    const host = $("toast-host");
+    host.innerHTML = '<div class="toast' + (warn ? " warn" : "") + '">' + ic(warn ? "alert" : "check") + esc(text) + "</div>";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { host.innerHTML = ""; }, 3200);
+  }
+
+  /* ---------- 事件 ---------- */
+  $("entries").addEventListener("click", (ev) => {
+    const t = ev.target;
+    const copyBtn = t.closest("[data-copy]");
+    if (copyBtn) { doCopy(copyBtn.dataset.copy, copyBtn); return; }
+    const uriBtn = t.closest("[data-copyuri]");
+    if (uriBtn) { doCopyUri(uriBtn.dataset.copyuri); return; }
+    const pinBtn = t.closest("[data-pin]");
+    if (pinBtn) { const e = find(pinBtn.dataset.pin); e.pinned = !e.pinned; renderList(); return; }
+    const editBtn = t.closest("[data-edit]");
+    if (editBtn) { openAdd(editBtn.dataset.edit); return; }
+    const delBtn = t.closest("[data-del]");
+    if (delBtn) { openDelete(delBtn.dataset.del); return; }
+    const revBtn = t.closest("[data-reveal]");
+    if (revBtn) { toggleReveal(revBtn); return; }
+    const hit = t.closest(".entry-hit");
+    if (hit) {
+      const id = hit.closest("[data-card]").dataset.card;
+      state.selectedId = state.selectedId === id ? null : id;
+      renderList();
+    }
+  });
+  document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showView(t.dataset.view)));
+  $("btn-add").onclick = () => openAdd(null);
+  $("btn-lock").onclick = () => showView("locked");
+  $("btn-recal").onclick = () => toast("设计稿：向 SNTP 发一次对表请求；失败只说实话，不拦出码");
+  $("bk-snap").onclick = () => toast("设计稿：正式版会弹出保存对话框，把 vault.lotp 写到自选位置");
+  $("search").addEventListener("input", (ev) => { state.query = ev.target.value; renderList(); });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      if (dialogOpen()) { closeDialog(); return; }
+      if (state.view === "main" && state.selectedId) { state.selectedId = null; renderList(); }
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "l") { ev.preventDefault(); showView("locked"); return; }
+    if (ev.key === "/" && state.view !== "locked" && !(ev.target instanceof HTMLInputElement) && !(ev.target instanceof HTMLTextAreaElement)) {
+      ev.preventDefault(); $("search").focus();
+    }
+  });
+
+  $("unlock-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const pw = $("lk-pw").value, err = $("lk-err"), btn = $("lk-btn");
+    err.hidden = true;
+    btn.disabled = true; btn.textContent = "正在派生密钥…";
+    setTimeout(() => {
+      btn.disabled = false; btn.textContent = "解锁";
+      if (pw.includes("wrong")) {   // 演示错误态：含 wrong 的口令走这里
+        err.textContent = "主口令不对。（演示路径：含「wrong」的口令会走到这个状态；连续输错会先限速再验证）";
+        err.hidden = false;
+        return;
+      }
+      showView("main");
+    }, 700);
+  });
+
+  /* ---------- 启动 ---------- */
+  showView("main");
+  renderList();
+  tick();
+  setInterval(tick, 500);
+})();
+</script>
+</body>
+</html>

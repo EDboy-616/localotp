@@ -133,6 +133,7 @@ export function validatePayload(input: unknown): ValidateResult {
 
   const rawEntries = Array.isArray(obj.entries) ? obj.entries : []
   const entries: TotpEntry[] = []
+  const seenIds = new Map<string, number>()
   rawEntries.forEach((raw, i) => {
     if (typeof raw !== 'object' || raw === null) {
       errors.push(`第 ${i + 1} 条不是对象`)
@@ -168,8 +169,17 @@ export function validatePayload(input: unknown): ValidateResult {
       errors.push(`第 ${i + 1} 条算法不支持：${algo}`)
       return
     }
+    const id = str(e.id)
+    // id 是出码缓存与「按条目操作」的键：同 id 条目会互相覆盖、操作对象歧义。
+    // 正常写入不可能重复（id 来自 newEntryId），重复只可能来自手工改库或外部导入 —— 点名拒绝，不静默合并。
+    const firstAt = id === '' ? undefined : seenIds.get(id)
+    if (firstAt !== undefined) {
+      errors.push(`第 ${i + 1} 条 id「${id}」与第 ${firstAt + 1} 条重复`)
+      return
+    }
+    if (id !== '') seenIds.set(id, i)
     entries.push({
-      id: str(e.id) || newEntryId(),
+      id: id || newEntryId(),
       kind: 'totp',
       issuer: str(e.issuer),
       accountName: str(e.accountName),

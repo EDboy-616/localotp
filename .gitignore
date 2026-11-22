@@ -22,3 +22,7 @@ smoke-*.png
 # 会话期暂存：库改动前的备份与待审笔记草稿，都不入库
 .vault-backup/
 .vault-note-staging.md
+
+# 工具态：安全扫描缓存与工作流草稿（机器所有，不进版本库）
+.mimosa/
+.zcode/

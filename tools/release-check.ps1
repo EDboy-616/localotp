@@ -104,47 +104,61 @@ try {
       $s2 = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$buf)
       $ws.ReceiveAsync($s2, [Threading.CancellationToken]::None).Wait()
     } catch { }
-    return [bool][int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i] && ns[$i].value.length === $($value.Length) ? 1 : 0})()")
+    let got = [bool][int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i] && ns[$i].value.length === $($value.Length) ? 1 : 0})()")
+    if (-not $got) {
+      # 兜底：insertText 没落进字段时直接赋值 + input 事件（原生 input 等价于真实输入）
+      $v = $value | ConvertTo-Json
+      [void](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; const n=ns[$i]; if(!n) return 0; n.value=$v; n.dispatchEvent(new Event('input',{bubbles:true})); return 1})()")
+      got = [bool][int](Eval "(()=>{const ns=[...document.querySelectorAll($j)]; return ns[$i] && ns[$i].value.length === $($value.Length) ? 1 : 0})()")
+    }
+    return $got
   }
   function Text { [string](Eval 'document.body.innerText') }
 
-  # ── 2. 首启文案与 KDF 口径 ──────────────────────────────
+  # ── 2. 首启：未设防会话 ──────────────────────────────
   $t = ''
-  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; $t = Text; if ($t -match '设置主口令') { break } }
-  Check '2.1 首屏是「设置主口令」' ($t -match '设置主口令') ($t.Substring(0, [Math]::Min(120, $t.Length)))
-  Check '2.2 明说这是全新且空的库' ($t -match '全新且空') ''
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; $t = Text; if ($t -match '未设防') { break } }
+  Check '2.1 首屏直接是主列表（未设防会话）' ($t -match '未设防') ($t.Substring(0, [Math]::Min(120, $t.Length)))
+  Check '2.2 明说条目只存在内存' ($t -match '条目只存在内存') ''
   Check '2.3 没有残留占位' ($t -notmatch '正在初始化') ''
-  Check '2.3b KDF 写的是满档 N=2^17（不是 debug 的 2^14）' ($t -match 'N=2\^17') ''
-  Check '2.4 明说没有忘记密码这条路' ($t -match '忘记') ''
+  Check '2.4 横幅给出设定主口令的入口' ($t -match '现在就设定主口令') ''
 
-  # ── 3. 建库：正式产物必须用满档 scrypt ──────────────────
+  # ── 3. 设置里启用加密保管：正式产物必须用满档 scrypt ──
+  [void](Eval "document.getElementById('btn-settings').click(); 1")
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '加密保管未启用') { break } }
+  Check '3.0 设置里给出加密保管入口' ((Text) -match '加密保管未启用') ''
+  Write-Output ("   点击：" + (Click '设定主口令'))
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '启用加密保管') { break } }
+  $t = Text
+  Check '3.1 KDF 写的是满档 N=2^17（不是 debug 的 2^14）' ($t -match 'N=2\^17') ''
+  Check '3.2 明说没有忘记密码这条路' ($t -match '忘记') ''
   $a = TypeNth 'input[type=password]' 0 $Master
   $b = TypeNth 'input[type=password]' 1 $Master
-  Check '3.1 两个口令框都收到了完整字符' ($a -and $b) ''
+  Check '3.3 两个口令框都收到了完整字符' ($a -and $b) ''
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  Write-Output ("   点击：" + (Click '建立保管库'))
-  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '还没有条目|库里还没有') { break } }
+  Write-Output ("   点击：" + (Click '启用加密保管'))
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '库里还没有条目') { break } }
   $sw.Stop()
   Write-Output ("   派生 + 落盘耗时 {0:N1}s" -f $sw.Elapsed.TotalSeconds)
-  Check '3.2 建库后落到空列表' ((Text) -match '还没有条目|库里还没有') ''
-  Check '3.3 库文件真的落在 %APPDATA% 里' (Test-Path $vault) $vault
+  Check '3.4 启用后落到空列表（横幅消失）' (((Text) -match '库里还没有条目') -and ((Text) -notmatch '未设防')) ''
+  Check '3.5 库文件真的落在 %APPDATA% 里' (Test-Path $vault) $vault
 
   # PowerShell 7 的 Get-Content 已经没有 -Encoding Byte，直接读字节再取前一段
   $head = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($vault), 0, 400)
-  Check '3.4 文件头是 LOTP1' ($head.StartsWith('LOTP1')) ''
-  Check '3.5 文件头里的 KDF 是 log_n:17 / key_len:32' ($head -match '"log_n":17' -and $head -match '"key_len":32') ($head -replace '\s+', ' ')
+  Check '3.6 文件头是 LOTP1' ($head.StartsWith('LOTP1')) ''
+  Check '3.7 文件头里的 KDF 是 log_n:17 / key_len:32' ($head -match '"log_n":17' -and $head -match '"key_len":32') ($head -replace '\s+', ' ')
   $flat = ($head -replace '\s+', ' ') -replace '[^\x20-\x7e]', '·'
   Write-Output ("   header = " + $flat.Substring(0, [Math]::Min(200, $flat.Length)))
 
   # ── 4. 出码仍然与独立实现一致 ───────────────────────────
   Write-Output ("   点击：" + (Click '^\s*[+＋]\s*$|^加入|^新增|^添加'))
   Start-Sleep -Milliseconds 800
-  [void](TypeNth '.overlay input' 0 'RFC6238 演示')
-  [void](TypeNth '.overlay input' 1 'vector@example.com')
-  [void](TypeNth '.overlay textarea' 0 $DemoSecret)
+  [void](TypeNth '.dialog input' 0 'RFC6238 演示')
+  [void](TypeNth '.dialog input' 1 'vector@example.com')
+  [void](TypeNth '.dialog textarea' 0 $DemoSecret)
   Start-Sleep -Milliseconds 800
   Write-Output ("   点击：" + (Click '加入保管库'))
-  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '1 枚验证码') { break } }
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '验证码 1 条') { break } }
   $shown = [string](Eval "(()=>{const n=document.querySelector('[data-code]'); return n?n.textContent.replace(/\s/g,''):''})()")
   $node = (& node (Join-Path $root 'scripts\selftest.mjs') $DemoSecret 2>$null) -join "`n"
   $steps = @([regex]::Matches($node, '^\s+T\S*\s+(\d{6})', 'Multiline') | ForEach-Object { $_.Groups[1].Value })
