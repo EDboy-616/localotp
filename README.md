@@ -9,6 +9,8 @@
 
 一句话版本：**断网能用、关掉云也还在、口令忘了就真没了。**
 
+当前版本：**0.4.0（待正式构建终检）**。安装包文件名已按 0.4.0 更新，体积待正式构建后回填。
+
 ---
 
 ## 1. 为什么自己写一个
@@ -32,7 +34,7 @@
 - **不做 HOTP / Steam 令牌。** 界面里只有 TOTP。
 - **不做多设备同时用。** 同一个种子在两台机器上会算出同样的码，这没问题；但两边各自增删条目不会互相同步。
 - **不做自动更新、不做代码签名。** 见 §6 关于 SmartScreen 的说明。
-- **安装包分两条路，别混着用。** NSIS 版（`LocalOTP_*_x64-setup.exe`）装给**当前用户**（`%LOCALAPPDATA%\LocalOTP`，写 HKCU，全程不需要管理员），是默认推荐；MSI 版（`LocalOTP_*_x64_zh-CN.msi`）装给**所有用户**（`C:\Program Files\LocalOTP`，通常需要管理员）。两者是两条独立的安装记录，同时装会得到两份程序、两个卸载项；要换包先卸旧的（NSIS 安装时会检测到已有的 MSI 并提示先卸载，反过来 MSI 不认 NSIS 的 HKCU 记录）。卸载**不动用户数据**：`%APPDATA%\dev.localotp.desktop\` 里的 `vault.lotp`、`vault.lotp.bak`、`clock.json` 原样保留，想清干净就手动删那个目录——唯一的例外见 §6 末尾那个卸载勾选框。
+- **安装包分两条路，别混着用。** NSIS 版（`LocalOTP_*_x64-setup.exe`）装给**当前用户**（`%LOCALAPPDATA%\LocalOTP`，写 HKCU），是默认推荐；机器已有兼容 WebView2 时不需要管理员，缺运行库的提权边界见 §6。MSI 版（`LocalOTP_*_x64_zh-CN.msi`）装给**所有用户**（`C:\Program Files\LocalOTP`，通常需要管理员）。两者是两条独立的安装记录，同时装会得到两份程序、两个卸载项；要换包先卸旧的（NSIS 安装时会检测到已有的 MSI 并提示先卸载，反过来 MSI 不认 NSIS 的 HKCU 记录）。卸载**不动用户数据**：`%APPDATA%\dev.localotp.desktop\` 里的 `vault.lotp`、`vault.lotp.bak`、`clock.json` 原样保留，想清干净就手动删那个目录——唯一的例外见 §6 末尾那个卸载勾选框。
 
 ### 2.1 备份中心：导入与导出
 
@@ -126,15 +128,17 @@ pnpm tauri dev     # 开发
 pnpm tauri build   # 出安装包与免安装 exe
 ```
 
-产物在 `src-tauri\target\release\`（体积为 0.3.0 实测值；0.4.0 的安装包新增了中文界面与品牌位图，尚未复测）：
+产物在 `src-tauri\target\release\`（0.4.0 文件名已确定；体积待 `pnpm tauri build` 正式构建后回填，不沿用 0.3.0 数值）：
 
-- `localotp.exe` —— 免安装，**3.5 MiB**（opt-level=s + lto=true + strip）
-- `bundle\nsis\LocalOTP_0.4.0_x64-setup.exe` —— 0.3.0 实测 **1.54 MiB**，NSIS，`currentUser` 安装（装到 `%LOCALAPPDATA%\LocalOTP`，注册表写 HKCU），不需要管理员
-- `bundle\msi\LocalOTP_0.4.0_x64_zh-CN.msi` —— 0.3.0 实测 **2.13 MiB**（当时还是 en-US 包），装到 `C:\Program Files\LocalOTP`，**所有用户、通常需要管理员**；与 NSIS 包是两条独立安装记录，别混装（见 §2）
+- `localotp.exe` —— 免安装（opt-level=s + lto=true + strip），体积待回填
+- `bundle\nsis\LocalOTP_0.4.0_x64-setup.exe` —— NSIS，`currentUser` 安装（装到 `%LOCALAPPDATA%\LocalOTP`，注册表写 HKCU），已装兼容 WebView2 时不需要管理员；体积待回填
+- `bundle\msi\LocalOTP_0.4.0_x64_zh-CN.msi` —— 中文 MSI，装到 `C:\Program Files\LocalOTP`，**所有用户、通常需要管理员**；固定 UpgradeCode 并禁止降级；与 NSIS 包是两条独立安装记录，别混装（见 §2）；体积待回填
+
+0.4.0 起 NSIS 使用统一图标、页眉与侧栏品牌位图，提供简体中文与英文；MSI 使用中文语言包与品牌横幅/对话框。两种安装包均未配置代码签名，SmartScreen 边界见下文。
 
 正式构建自检：`pwsh -NoProfile -File tools\release-check.ps1`（验的是只有 release 才有的东西：界面确实来自二进制内嵌资源、文件头里的 KDF 确实是满档 `log_n:17`、正式产物出的码仍然与独立实现一致、**正式 CSP 下二维码识别可用**，跑完会把测试库清掉）。
 
-**第一次打开会看到 SmartScreen 蓝屏**（"Windows 保护了你的电脑" → 更多信息 → 仍要运行），因为三个分发文件都没有签名（没有代码签名证书：一年几百到几千块，且需要企业身份）。这是预期的，不是中毒。免安装的 `localotp.exe` 只是不经过安装器，它同样没有签名——从网上下载后首次运行一样可能被 SmartScreen 或浏览器拦一道，别把它当成"绕过 SmartScreen"的办法。
+**第一次打开可能看到 SmartScreen 蓝屏**（"Windows 保护了你的电脑" → 更多信息 → 仍要运行），因为本版不配置代码签名（没有代码签名证书：一年几百到几千块，且需要企业身份）。这不是中毒的证据，但也不等于文件安全已被独立验证。免安装的 `localotp.exe` 只是不经过安装器，它同样没有签名——从网上下载后首次运行一样可能被 SmartScreen 或浏览器拦一道，别把它当成"绕过 SmartScreen"的办法。
 
 WebView2 的提权边界分两种情况，别混为一谈：机器上已有兼容的 WebView2 运行时（Win11 自带）时，NSIS 包以当前用户身份安装（`RequestExecutionLevel user`，注册表只写 HKCU），安装/启动/卸载全程不需要管理员；**Win10 上没有 WebView2 时**，安装器会先联网下载运行库再静默安装，这一步是系统级安装，可能触发 UAC，断网或下载失败则安装中止。免安装 exe 不打包运行库，一样依赖系统里已装的 WebView2。
 
@@ -189,9 +193,11 @@ allowBuilds:
 
 对码这件事不必信我：拿任一枚种子，`node scripts\selftest.mjs <BASE32>` 与手机 Aegis 同格比一眼即可。
 
-## 10. 已知缺口（v1.1 剩下的顺序；第 1 项「导入导出」与第 2 项「二维码识别」已完成，见 §2.1）
+## 10. 已知缺口（v1.1 第 1–4 项已完成并纳入 0.4.0，待正式构建终检）
 
 1. ~~二维码识别~~ 已完成：导入选择器里的「二维码图片」卡，本地 zxing-wasm 解码，识别结果走同一张预览清单（见 §2.1）。
 2. ~~系统托盘 + 开机自启 + 全局热窗~~ 已完成（见 §2.2）：托盘菜单与图标点击、真实重启后的自启拉起仍属真机盲区，留待人肉验收。
 3. 恢复码/备份码的显式管理与提醒 —— **提醒半已落地**（导入预览行内 + 注记、录入/编辑表单 issuer 下方的非阻塞提示行，「知道了，不再提醒」条目级 ack；判定清单与口径见 §2.1）。恢复码本体的显式管理仍未做：本应用不存恢复码，GitHub 这类站点只有种子没有恢复码仍是单点，靠这条提醒把「去存恢复码」提一句。
 4. 手机端（届时用同一套 core，只做"出码器"，不做密码管理器）。
+
+0.4.0 待人工终检：原生文件选择/保存对话框及取消、系统对话框期间 `lockOnBlur=true` 是否误锁、Blob 兜底文案、NSIS/MSI 中文品牌安装流程、标准用户（已装 WebView2）NSIS、缺 WebView2 场景、真实重启自启、托盘左/右键与三项菜单、被占用热键、隐藏期间 timer、公开合成二维码实拍、恢复码提示布局。`tools/ui-shots.ps1` 已交付但本轮未跑；不得用 shim 或历史脚本绿灯替代原生证据。
