@@ -32,6 +32,7 @@
 - **不做 HOTP / Steam 令牌。** 界面里只有 TOTP。
 - **不做多设备同时用。** 同一个种子在两台机器上会算出同样的码，这没问题；但两边各自增删条目不会互相同步。
 - **不做自动更新、不做代码签名。** 见 §6 关于 SmartScreen 的说明。
+- **安装包分两条路，别混着用。** NSIS 版（`LocalOTP_*_x64-setup.exe`）装给**当前用户**（`%LOCALAPPDATA%\LocalOTP`，写 HKCU，全程不需要管理员），是默认推荐；MSI 版（`LocalOTP_*_x64_zh-CN.msi`）装给**所有用户**（`C:\Program Files\LocalOTP`，通常需要管理员）。两者是两条独立的安装记录，同时装会得到两份程序、两个卸载项；要换包先卸旧的（NSIS 安装时会检测到已有的 MSI 并提示先卸载，反过来 MSI 不认 NSIS 的 HKCU 记录）。卸载**不动用户数据**：`%APPDATA%\dev.localotp.desktop\` 里的 `vault.lotp`、`vault.lotp.bak`、`clock.json` 原样保留，想清干净就手动删那个目录——唯一的例外见 §6 末尾那个卸载勾选框。
 
 ### 2.1 备份中心：导入与导出
 
@@ -115,7 +116,7 @@ TOTP 是双方各自算同一个数：`T = floor((Unix 秒 − T0) / 30)`。本�
 
 ## 6. 自己构建
 
-前置：Rust stable（MSVC 工具链）、Node 20+、pnpm 11、WebView2 运行时（Win11 自带）。
+前置：Rust stable（MSVC 工具链）、Node 20+、pnpm 11、WebView2 运行时（Win11 自带）。Win10 无 WebView2 时安装器需联网下载运行库，免安装 exe 也依赖该系统组件。
 
 ```powershell
 pnpm install
@@ -125,15 +126,19 @@ pnpm tauri dev     # 开发
 pnpm tauri build   # 出安装包与免安装 exe
 ```
 
-产物在 `src-tauri\target\release\`（本机实测体积，含二维码识别的 wasm 后）：
+产物在 `src-tauri\target\release\`（体积为 0.3.0 实测值；0.4.0 的安装包新增了中文界面与品牌位图，尚未复测）：
 
 - `localotp.exe` —— 免安装，**3.5 MiB**（opt-level=s + lto=true + strip）
-- `bundle\nsis\LocalOTP_0.3.0_x64-setup.exe` —— **1.54 MiB**，NSIS，`currentUser` 安装，不需要管理员
-- `bundle\msi\LocalOTP_0.3.0_x64_en-US.msi` —— **2.13 MiB**
+- `bundle\nsis\LocalOTP_0.4.0_x64-setup.exe` —— 0.3.0 实测 **1.54 MiB**，NSIS，`currentUser` 安装（装到 `%LOCALAPPDATA%\LocalOTP`，注册表写 HKCU），不需要管理员
+- `bundle\msi\LocalOTP_0.4.0_x64_zh-CN.msi` —— 0.3.0 实测 **2.13 MiB**（当时还是 en-US 包），装到 `C:\Program Files\LocalOTP`，**所有用户、通常需要管理员**；与 NSIS 包是两条独立安装记录，别混装（见 §2）
 
 正式构建自检：`pwsh -NoProfile -File tools\release-check.ps1`（验的是只有 release 才有的东西：界面确实来自二进制内嵌资源、文件头里的 KDF 确实是满档 `log_n:17`、正式产物出的码仍然与独立实现一致、**正式 CSP 下二维码识别可用**，跑完会把测试库清掉）。
 
-**第一次打开会看到 SmartScreen 蓝屏**（"Windows 保护了你的电脑" → 更多信息 → 仍要运行），因为我没有代码签名证书（一年几百到几千块，且需要企业身份）。这是预期的，不是中毒。想彻底避开就用免安装的 `localotp.exe`。
+**第一次打开会看到 SmartScreen 蓝屏**（"Windows 保护了你的电脑" → 更多信息 → 仍要运行），因为三个分发文件都没有签名（没有代码签名证书：一年几百到几千块，且需要企业身份）。这是预期的，不是中毒。免安装的 `localotp.exe` 只是不经过安装器，它同样没有签名——从网上下载后首次运行一样可能被 SmartScreen 或浏览器拦一道，别把它当成"绕过 SmartScreen"的办法。
+
+WebView2 的提权边界分两种情况，别混为一谈：机器上已有兼容的 WebView2 运行时（Win11 自带）时，NSIS 包以当前用户身份安装（`RequestExecutionLevel user`，注册表只写 HKCU），安装/启动/卸载全程不需要管理员；**Win10 上没有 WebView2 时**，安装器会先联网下载运行库再静默安装，这一步是系统级安装，可能触发 UAC，断网或下载失败则安装中止。免安装 exe 不打包运行库，一样依赖系统里已装的 WebView2。
+
+最后一个卸载提醒：NSIS 卸载确认页有一个「删除应用程序数据」勾选框，**默认不勾**。不勾时卸载只删程序本身，`%APPDATA%\dev.localotp.desktop\` 里的 `vault.lotp`、`vault.lotp.bak`、`clock.json` 原样保留；**一旦勾上，这三种文件连同整个目录一起被删，没有二次确认**——对存 2FA 种子的应用来说等于一键清库，别勾。想清数据就按 §2 说的手动删目录，删之前先导出一份备份。
 
 ### 两个会咬人的坑（都真实踩过）
 

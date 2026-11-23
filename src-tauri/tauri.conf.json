@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LocalOTP",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "dev.localotp.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -14,10 +14,10 @@
       {
         "label": "main",
         "title": "LocalOTP",
-        "width": 720,
-        "height": 760,
-        "minWidth": 360,
-        "minHeight": 460,
+        "width": 1040,
+        "height": 820,
+        "minWidth": 720,
+        "minHeight": 560,
         "resizable": true,
         "center": true
       }
@@ -36,9 +36,26 @@
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       },
+      "allowDowngrades": false,
       "nsis": {
         "installMode": "currentUser",
-        "displayLanguageSelector": false
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "startMenuFolder": "LocalOTP",
+        "installerIcon": "installer/installer-icon.ico",
+        "uninstallerIcon": "installer/installer-icon.ico",
+        "headerImage": "installer/nsis_header_150x57.bmp",
+        "sidebarImage": "installer/nsis_sidebar_164x314.bmp"
+      },
+      "wix": {
+        "language": {
+          "zh-CN": {
+            "localePath": "installer/wix_zh-CN.wxl"
+          }
+        },
+        "upgradeCode": "283fbfe3-2740-5682-9e7d-62a09f8008c8",
+        "bannerPath": "installer/wix_banner_493x58.bmp",
+        "dialogImagePath": "installer/wix_dialog_493x312.bmp"
       }
     },
     "shortDescription": "本地 TOTP 验证码保管器",

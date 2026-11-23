@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  LocalOTP MSI 安装向导的中文文案（WiX v3 locale / .wxl 文件）。
+
+  由 src-tauri/tauri.conf.json 的 bundle.windows.wix.language → zh-CN.localePath 引用，
+  构建时 Tauri 会把它复制成 target/release/wix/x64/locale.wxl，再把这份 .wxl 里**没有**的
+  默认串补在后面（tauri-bundler/src/bundle/windows/msi/mod.rs:844-875），然后
+  `light.exe -cultures:zh-CN;en-US -loc locale.wxl` 出包（同文件 :881-892）。
+
+  所以这里只补 Tauri 自己模板里那四条会被中文界面看见的串（main.wxs 用 !(loc.XXX) 引它们）：
+    InstallAppFeature / LaunchApp / PathEnvVarFeature / DowngradeErrorMessage
+  其余向导文案（"欢迎使用..."、"安装"、"完成"等）来自 WiX v3.14 自带的 WixUI zh-CN .wxl，
+  light 会按 -cultures 去取，不该在这里重复定义 —— 重复了反而会盖掉官方译文。
+
+  TauriLanguage / TauriCodepage **故意不写在这里**：它们由 Tauri 从
+  tauri-bundler/src/bundle/windows/msi/languages.json 取（zh-CN = langId 2052 / codepage 936），
+  也就是 MSI 的 ProductLanguage=2052。写死数字只会在下一次改语言时埋坑。
+
+  文案里的产品名写死为 LocalOTP：.wxl 不参与 `__productName__` 变量替换（Tauri 只对
+  它自己的默认串做替换），而 bundle.windows.wix.upgradeCode 已经把这个产品名钉死了。
+
+  编码：UTF-8 无 BOM。带 BOM 会被 mod.rs 的 fs::read_to_string 原样带进 locale.wxl。
+-->
+<WixLocalization Culture="zh-CN" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="InstallAppFeature">安装 LocalOTP。</String>
+  <String Id="LaunchApp">启动 LocalOTP</String>
+  <String Id="PathEnvVarFeature">将 LocalOTP 的安装目录添加到 PATH 环境变量，之后可在任意位置调用它的可执行文件。</String>
+  <String Id="DowngradeErrorMessage">已安装更新版本的 LocalOTP，无法继续安装此较旧版本。</String>
+</WixLocalization>
