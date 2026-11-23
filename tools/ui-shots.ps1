@@ -4,24 +4,26 @@
   系统深色模式下未解锁仍必须是浅色 —— 首帧主题由 index.html 的 data-theme="light" 钉住）。
 
   覆盖面（≥5 张，全部落在 .zcode/artifacts/ui/）：
-    empty-light.png       未设防空库首屏（三步引导 + 添加/导入按钮，无搜索/无路径）
-    add-recovery-hint.png 添加表单：issuer=GitHub + RFC 演示密钥 → 恢复码缺口提醒 + 出码预览
-    entries-light.png     一条 RFC 演示条目（详情抽屉展开）
-    settings-light.png    设置面板（托盘与自启分区）
-    backup-light.png      备份中心（设主口令后：常驻库文件路径行 + 复制按钮）
-    locked-light.png      锁定屏（诊断行默认折叠，不露绝对路径）
-    locked-error.png      锁定屏错误态（role=alert 错误行）
-    import-light.png      导入选择器（三张原生 button 来源卡）
-    narrow-360.png        360×460 最小窗口回归
+    empty-light.png        未设防空库首屏（三步引导 + 添加/导入按钮，无搜索/无路径）
+    add-recovery-hint.png  添加表单：issuer=GitHub + RFC 演示密钥 → 恢复码缺口提醒 + 出码预览
+    entries-light.png      一条 RFC 演示条目（详情抽屉展开，产品默认 720×760）
+    entries-1040x820.png   发版目标窗口尺寸（计划 1040×820）：≥900px 双列卡流 + 展开卡跨双列
+    settings-light.png     设置面板（托盘与自启分区）
+    settings-720x560.png   minHeight=560 下设置面板：主行动「保存设置」必须固定在首屏底栏
+    backup-light.png       备份中心（设主口令后：常驻库文件路径行 + 复制按钮）
+    locked-light.png       锁定屏（诊断行默认折叠，不露绝对路径）
+    locked-error.png       锁定屏错误态（role=alert 错误行）
+    import-light.png       导入选择器（三张原生 button 来源卡）
+    stress-360x460.png     360×460 窄视口压力图 —— 刻意低于产品 minWidth=720（真窗口
+                           到不了这个宽度），只看顶栏会不会重叠，不代表任何真实窗口
 
-  铁律②口径：截图内容只用 RFC 6238 附录 B 的公开演示种子（GEZDGNBVGY3TQOJQ… 一族）
-  与公开站点名称（GitHub）；主口令是临时目录里的一次性字符串，跑完连临时库一起删。
-  绝不放任何真实凭据。
+  主口令是一次性字符串（仅存在于临时目录的临时库里），跑完连临时目录一起删。
 
-  ⚠ 本轮只交付脚本、不运行：外部会统一串行跑（同一时刻只许一个 localotp 实例，
-  多个 CDP 实例会互相抢 dev server 与临时目录）。届时它会：
+  ⚠ 运行纪律：外部统一串行跑（同一时刻只许一个 localotp 实例，多个 CDP 实例会互相
+  抢 dev server 与临时目录）。2026-11-24 已实跑验证一轮（9 张全出，empty-light.png
+  像素 (10,10)=250,249,247）。它会：
     · 预检：已有 localotp 进程或 CDP 端口被占 → 立刻非零退出，不动任何状态；
-    · dev server 已在听就复用（只收自己拉起的 devOwned 进程树）；
+    · dev server 已在听就复用（reused，只收自己拉起的 devOwned 进程树）；
     · 自拉 debug exe 带 LOCALOTP_VAULT_DIR=<临时目录>（只有 debug 构建认），跑完全收。
 
   用法： pwsh -NoProfile -File tools/ui-shots.ps1 [-Port 9224] [-OutDir <dir>] [-Width 720] [-Height 760]
@@ -156,7 +158,9 @@ function Cdp([string]$method, [hashtable]$params = @{}) {
     $sb = New-Object Text.StringBuilder
     do {
       $s2 = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$buf)
-      $res = $script:ws.ReceiveAsync($s2, [System.Net.WebSockets.WebSocketMessageType]::Text, [Threading.CancellationToken]::None).Result
+      # WebSocket.ReceiveAsync 只有 (ArraySegment[byte], CancellationToken) 两参重载 ——
+      # 上一版多传了 WebSocketMessageType 直接崩（找不到 3 参重载）；与 tray-check 同款两参。
+      $res = $script:ws.ReceiveAsync($s2, [Threading.CancellationToken]::None).Result
       [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $res.Count))
     } while (-not $res.EndOfMessage)
     $msg = $sb.ToString() | ConvertFrom-Json
@@ -211,6 +215,8 @@ function Set-Viewport([int]$w, [int]$h) {
 }
 
 function Shot([string]$Name) {
+  # 截图前把 4 秒 toast 摘掉：toast 是流程反馈，不是被拍对象（挂着会盖住底部内容）
+  [void](Eval "(()=>{const h=document.getElementById('toast-host'); if(h) h.textContent=''; return 1})()")
   $r = Cdp 'Page.captureScreenshot' @{ format = 'png' }
   $bytes = [Convert]::FromBase64String([string]$r.result.data)
   $out = Join-Path $OutDir $Name
@@ -248,21 +254,45 @@ try {
   Poke
   Shot 'add-recovery-hint.png'
 
-  # 3. 收起提醒、把名称改成非站点名，存入 → 一条 RFC 演示条目
+  # 3. 收起提醒、把名称改成非站点名，存入 → 一条 RFC 演示条目。产品自身在 persist
+  #    前就把新卡置为展开态（app.ts 的 openId 赋值在 persist 之前）—— 这里**不要再点**
+  #    .entry-hit，否则等于把刚展开的抽屉收起来（上一轮截图就是这么拍成收起态的）。
   [void](ClickText '知道了，不再提醒')
   [void](TypeNth '.dialog input[type=text]' 0 'RFC6238 演示')
   [void](ClickText '加入保管库')
   if (-not (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length === 1" 20)) { throw '条目没存进去' }
-  [void](Eval "(()=>{const h=document.querySelector('.entry-hit'); if(h) h.click(); return 1})()")
+  if (-not (Wait-Dom "!!document.querySelector('article.entry.open')" 10)) { throw '新条目没有按产品口径落成展开态' }
   Start-Sleep -Milliseconds 600
   Poke
   Shot 'entries-light.png'
+
+  # 3b. 发版目标尺寸 1040×820：≥900px 才会走双列卡流 + .entry.open 跨双列承载抽屉
+  #     （styles.css 的 @media (min-width:900px)），默认 720 宽下这条路径永远拍不到。
+  Set-Viewport 1040 820
+  Start-Sleep -Milliseconds 400
+  Poke
+  Shot 'entries-1040x820.png'
+  Set-Viewport $Width $Height
+  Start-Sleep -Milliseconds 300
 
   # 4. 设置面板
   [void](Eval "document.getElementById('btn-settings').click(); 1")
   if (-not (Wait-Dom "!!document.querySelector('.scrim')" 10)) { throw '设置面板没打开' }
   Poke
   Shot 'settings-light.png'
+
+  # 4b. minHeight=560 下的设置面板：主行动「保存设置」必须钉在对话框底栏、落在首屏
+  #     视口内（视觉评审 medium：原先它在 fold 之下，短窗口里连按钮都看不见）。
+  #     断言不过就直接 throw —— 截图套件同时是这条收口的回归闸门。
+  Set-Viewport 720 560
+  Start-Sleep -Milliseconds 400
+  Poke
+  $saveVisible = [bool](Eval "(()=>{const b=[...document.querySelectorAll('.dialog .dialog-foot .actions button')].find(x=>x.textContent.trim()==='保存设置'); if(!b) return false; const r=b.getBoundingClientRect(); return r.top>=0 && r.bottom<=innerHeight && r.width>0})()")
+  if (-not $saveVisible) { throw '720×560 下「保存设置」没落在首屏视口内（底栏固定失效？）' }
+  Write-Output '  ok  720×560 下「保存设置」在首屏视口内（.dialog-foot 固定生效）'
+  Shot 'settings-720x560.png'
+  Set-Viewport $Width $Height
+  Start-Sleep -Milliseconds 300
 
   # 5. 设主口令（临时目录里的一次性口令，跑完连库一起删）→ 备份中心出现常驻路径行
   [void](ClickText '设定主口令')
@@ -297,13 +327,17 @@ try {
   Poke
   Shot 'import-light.png'
 
-  # 9. 360×460 最小窗口回归（窄宽下的条目卡）
-  [void](ClickText '^关闭$')
+  # 9. 360×460 窄视口压力图：刻意低于产品 minWidth=720（真窗口到不了这个宽），
+  #    只验顶栏换行不重叠；上一版把这图叫「最小窗口回归」是命名说谎，已改口。
+  #    关闭对话框走 scrim 空隙点击（真实 onclick 通路）—— 对话框右上角的关闭钮
+  #    只有 SVG 没有文字，ClickText 匹配不到它。
+  [void](Eval "(()=>{const s=document.querySelector('.scrim'); if(s) s.click(); return 1})()")
+  Start-Sleep -Milliseconds 400
   [void](ClickText '^条目$')
   Set-Viewport 360 460
   Start-Sleep -Milliseconds 400
   Poke
-  Shot 'narrow-360.png'
+  Shot 'stress-360x460.png'
   Set-Viewport $Width $Height
 
   Write-Output ''

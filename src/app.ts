@@ -378,13 +378,8 @@ function buildShell(): void {
             })()
           },
         },
-        el(
-          'div',
-          { class: 'field-block' },
-          el('label', { for: 'lk-pw' }, '主口令'),
-          el('input', { id: 'lk-pw', type: 'password', autocomplete: 'current-password', placeholder: '主口令' }),
-          el('div', { class: 'field-error', id: 'lk-err', role: 'alert' }),
-        ),
+        passwordField('主口令', '主口令', { autocomplete: 'current-password', id: 'lk-pw' }).node,
+        el('div', { class: 'field-error', id: 'lk-err', role: 'alert' }),
         el('div', { class: 'actions' }, el('button', { class: 'btn primary', type: 'submit', id: 'lk-btn' }, '解锁')),
       ),
       el(
@@ -1240,7 +1235,25 @@ function closeDialog(): void {
   }, 150)
 }
 
+/**
+ * 对话框骨架：head 与底栏固定，内容进 .dialog-body 内滚。
+ *
+ * 为什么把顶层 .actions 抽出来当 footer：720×760 下设置面板的「保存设置」连同错误槽
+ * 全被顶出首屏（视觉评审实锤：截图 y=760 正切在「开机自启」行），minHeight=560 更甚。
+ * 主行动按钮不该是"先滚一段才能看见"的东西 —— 底栏固定后，标题、表单区、保存区各就各位。
+ * 只认**内容最末一个顶层** .actions；嵌在 form/field-block 里的动作行留在原处。
+ */
 function dialogShell(title: string, sub: string, ...content: unknown[]): HTMLElement {
+  const items = content.filter((c) => c instanceof Node) as Node[]
+  let foot: HTMLElement | null = null
+  for (let i = items.length - 1; i >= 0; i--) {
+    const n = items[i] as HTMLElement
+    if (n.nodeType === Node.ELEMENT_NODE && n.classList.contains('actions')) {
+      foot = n
+      items.splice(i, 1)
+      break
+    }
+  }
   return el(
     'div',
     { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: -1 },
@@ -1250,7 +1263,8 @@ function dialogShell(title: string, sub: string, ...content: unknown[]): HTMLEle
       el('div', {}, el('h2', {}, title), sub ? el('p', { class: 'sub' }, sub) : null),
       el('button', { class: 'iconbtn', title: '关闭', 'aria-label': '关闭', onclick: () => closeDialog() }, icon('i-x')),
     ),
-    ...content,
+    el('div', { class: 'dialog-body' }, ...items),
+    foot ? el('div', { class: 'dialog-foot' }, foot) : null,
   )
 }
 
@@ -1297,6 +1311,56 @@ function num(f: Field, fallback: number): number {
   if (raw === '') return fallback
   const n = Number(raw)
   return Number.isFinite(n) ? Math.trunc(n) : NaN
+}
+
+/**
+ * 口令输入行（本轮可访问性收口）：
+ *  · label[for] 程序化关联 —— 点标签能聚焦、读屏有名字，不再靠 placeholder 充当可访问名称；
+ *  · 「显示/遮住」切换按钮补 aria-pressed —— 全 App 六处口令框从此同一口径（原先只有
+ *    Aegis 导出一处有，等于对「口令该不该让人看一眼」给了两种答案）；
+ *  · Caps Lock 提示：这个 App 没有忘记密码找回，caps lock 开着静默输错是最疼的坑。
+ * id 可由调用方钉死（锁定屏要 #lk-pw，脚本与 showView 都认它）。
+ */
+function passwordField(
+  label: string,
+  placeholder: string,
+  opts: { autocomplete?: string; id?: string } = {},
+): { node: HTMLElement; input: HTMLInputElement } {
+  const id = opts.id ?? fieldId('pw')
+  const input = el('input', {
+    id,
+    type: 'password',
+    autocomplete: opts.autocomplete ?? 'new-password',
+    placeholder,
+    'aria-describedby': `${id}-caps`,
+  }) as HTMLInputElement
+  const eye = el(
+    'button',
+    { class: 'iconbtn pw-eye', type: 'button', title: '显示口令', 'aria-label': '显示口令', 'aria-pressed': 'false' },
+    icon('i-eye'),
+  )
+  eye.addEventListener('click', () => {
+    const reveal = input.type === 'password'
+    input.type = reveal ? 'text' : 'password'
+    clear(eye)
+    eye.appendChild(icon(reveal ? 'i-eye-off' : 'i-eye'))
+    const text = reveal ? '遮住口令' : '显示口令'
+    eye.title = text
+    eye.setAttribute('aria-label', text)
+    eye.setAttribute('aria-pressed', String(reveal))
+    input.focus()
+  })
+  const caps = el('span', { class: 'field-hint caps-hint', id: `${id}-caps`, hidden: true }, '⇪ Caps Lock 开着')
+  const readCaps = (ev: KeyboardEvent): void => {
+    caps.hidden = !ev.getModifierState('CapsLock')
+  }
+  input.addEventListener('keydown', readCaps)
+  input.addEventListener('keyup', readCaps)
+  input.addEventListener('blur', () => {
+    caps.hidden = true
+  })
+  const node = el('div', { class: 'field-block' }, el('label', { for: id }, label), el('div', { class: 'pw-wrap' }, input, eye), caps)
+  return { node, input }
 }
 
 // —— 添加 / 编辑 ——
@@ -1666,7 +1730,10 @@ function sheetSettings(): HTMLElement {
           const showErr = (text: string): void => {
             msg.className = 'msg err'
             msg.textContent = text
-            // 报错时停在面板里不自动收起 —— 失败必须被看见，不能一条「已保存」糊弄过去
+            // 报错时停在面板里不自动收起 —— 失败必须被看见，不能一条「已保存」糊弄过去。
+            // 对话框现在是内滚结构（.dialog-body），msg 在长表单里可能正好在 fold 之下：
+            // 滚到看得见的位置再说，否则「必须被看见」只是一句注释。
+            msg.scrollIntoView({ block: 'center' })
           }
           // 两条 OS 副作用（壳层托盘/热键、注册表自启项）各自独立尝试、失败一起报：
           // 早退会让"热键串写错"连带把用户刚勾的自启项静默丢掉，而库里两项都已经是新值了
@@ -1823,27 +1890,29 @@ function checkboxRow(label: string, desc: string, checked: boolean): { node: HTM
 
 // —— 换主口令 ——
 function sheetMaster(): HTMLElement {
-  const oldF = el('input', { type: 'password', autocomplete: 'current-password', placeholder: '当前口令' }) as HTMLInputElement
-  const newF = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '至少 8 位' }) as HTMLInputElement
-  const confirmF = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再输一遍' }) as HTMLInputElement
+  const oldF = passwordField('当前口令', '当前口令', { autocomplete: 'current-password' })
+  const newF = passwordField('新口令', '至少 8 位')
+  const confirmF = passwordField('确认新口令', '再输一遍')
   const msg = msgSlot()
   const btn = el('button', { class: 'btn primary', type: 'button' }, '换口令并重新加密')
   btn.addEventListener('click', () =>
     void (async () => {
-      if (newF.value.length < 8) {
+      if (newF.input.value.length < 8) {
         msg.className = 'msg err'
         msg.textContent = '新口令太短。'
         return
       }
-      if (newF.value !== confirmF.value) {
+      if (newF.input.value !== confirmF.input.value) {
         msg.className = 'msg err'
         msg.textContent = '两次新口令不一致。'
         return
       }
       btn.textContent = '正在重新派生…'
       try {
-        await platform.vault.changeMaster(oldF.value, newF.value)
-        oldF.value = newF.value = confirmF.value = ''
+        await platform.vault.changeMaster(oldF.input.value, newF.input.value)
+        oldF.input.value = ''
+        newF.input.value = ''
+        confirmF.input.value = ''
         msg.className = 'msg ok'
         msg.textContent = '已换，旧库留在 vault.lotp.bak。'
         btn.textContent = '换口令并重新加密'
@@ -1857,9 +1926,9 @@ function sheetMaster(): HTMLElement {
   return dialogShell(
     '更换主口令',
     '换口令会整体重加密。',
-    el('div', { class: 'field-block' }, el('label', {}, '当前口令'), oldF),
-    el('div', { class: 'field-block' }, el('label', {}, '新口令'), newF),
-    el('div', { class: 'field-block' }, el('label', {}, '确认新口令'), confirmF),
+    oldF.node,
+    newF.node,
+    confirmF.node,
     msg,
     el(
       'div',
@@ -1872,10 +1941,14 @@ function sheetMaster(): HTMLElement {
 
 // —— 设定主口令（未设防会话 → 启用加密保管） ——
 function sheetSetMaster(): HTMLElement {
-  const newF = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '至少 8 位，建议一句只有你记得住的话' }) as HTMLInputElement
-  const confirmF = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再输一遍' }) as HTMLInputElement
+  const newF = passwordField('主口令', '至少 8 位，建议一句只有你记得住的话')
+  const confirmF = passwordField('确认主口令', '再输一遍')
   const msg = msgSlot()
-  const btn = el('button', { class: 'btn primary', type: 'submit' }, '启用加密保管') as HTMLButtonElement
+  // 主行动按钮**不放进 form**：dialogShell 会把顶层 .actions 抽成固定底栏（短窗口里
+  // 保存钮不能被滚走）。按钮在 form 外，点击就是 form.requestSubmit()，
+  // 键盘 Enter 走原生 submit 路径不变；onsubmit 里改的 disabled/textContent 都作用在
+  // 这同一枚钮上（原先藏在 form 里才能做到，别把它换成第二枚新钮）。
+  const btn = el('button', { class: 'btn primary', type: 'button', onclick: () => (form as HTMLFormElement).requestSubmit() }, '启用加密保管') as HTMLButtonElement
   const form = el(
     'form',
     {
@@ -1883,12 +1956,12 @@ function sheetSetMaster(): HTMLElement {
         ev.preventDefault()
         msg.className = 'msg'
         msg.textContent = ''
-        if (newF.value.length < 8) {
+        if (newF.input.value.length < 8) {
           msg.className = 'msg err'
           msg.textContent = '太短了。主口令至少 8 位；它只存在你脑子里，没有任何地方能帮你找回。'
           return
         }
-        if (newF.value !== confirmF.value) {
+        if (newF.input.value !== confirmF.input.value) {
           msg.className = 'msg err'
           msg.textContent = '两次不一致。'
           return
@@ -1898,9 +1971,9 @@ function sheetSetMaster(): HTMLElement {
         void (async () => {
           try {
             if (!model.payload) return
-            await platform.vault.init(newF.value, model.payload)
+            await platform.vault.init(newF.input.value, model.payload)
             model.vaultExists = true
-            model.payload = await platform.vault.unlock(newF.value)
+            model.payload = await platform.vault.unlock(newF.input.value)
             closeDialog()
             renderAll()
             toast(`已启用加密保管：${model.payload.entries.length} 条条目已加密落盘`, 'ok')
@@ -1913,16 +1986,12 @@ function sheetSetMaster(): HTMLElement {
         })()
       },
     },
-    el('div', { class: 'field-block' }, el('label', {}, '主口令'), newF),
-    el('div', { class: 'field-block' }, el('label', {}, '确认主口令'), confirmF),
+    newF.node,
+    confirmF.node,
     msg,
-    el(
-      'div',
-      { class: 'actions' },
-      el('button', { class: 'btn', type: 'button', onclick: () => closeDialog() }, '取消'),
-      btn,
-    ),
   )
+  // 主行动按钮**不放进 form**：dialogShell 会把顶层 .actions 抽成固定底栏（短窗口里
+  // 保存钮不能被滚走）；点了就等于交回 form 自己的 submit 逻辑，键盘 Enter 路径不变。
   return dialogShell(
     '启用加密保管',
     '设定主口令后整座库立即加密落盘。',
@@ -1932,6 +2001,12 @@ function sheetSetMaster(): HTMLElement {
       el('li', {}, icon('i-check'), el('span', {}, '主口令只用来在本机派生密钥（', el('span', { class: 'mono' }, kdfText), '），不写进任何文件；没有「忘记密码」这条路，忘了就打不开。')),
     ),
     form,
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => closeDialog() }, '取消'),
+      btn,
+    ),
   )
 }
 
@@ -2415,19 +2490,9 @@ async function runAegisImport(stage: HTMLElement): Promise<void> {
 
 function showAegisPassStage(stage: HTMLElement, fileText: string): void {
   clear(stage)
-  const pass = el('input', { type: 'password', autocomplete: 'off', placeholder: '这份备份文件的口令', style: 'flex:1;width:auto' }) as HTMLInputElement
-  const showBtn = el(
-    'button',
-    {
-      class: 'btn small',
-      type: 'button',
-      onclick: () => {
-        pass.type = pass.type === 'password' ? 'text' : 'password'
-        showBtn.textContent = pass.type === 'password' ? '显示' : '遮住'
-      },
-    },
-    '显示',
-  )
+  // 收编进 passwordField：label[for]、显示/遮住、Caps Lock 与其余口令框同口径
+  const passF = passwordField('备份口令', '这份备份文件的口令', { autocomplete: 'off' })
+  const pass = passF.input
   const msg = msgSlot()
   const btn = el('button', { class: 'btn primary', type: 'submit' }, '解密并读取') as HTMLButtonElement
   const form = el(
@@ -2450,7 +2515,7 @@ function showAegisPassStage(stage: HTMLElement, fileText: string): void {
         })()
       },
     },
-    el('div', { class: 'field-block' }, el('label', {}, '备份口令'), el('div', { style: 'display:flex;gap:8px;align-items:center' }, pass, showBtn)),
+    passF.node,
     msg,
     el(
       'div',
@@ -2467,7 +2532,9 @@ function showAegisPassStage(stage: HTMLElement, fileText: string): void {
 
 function showMigrationInput(stage: HTMLElement): void {
   clear(stage)
+  const taId = fieldId('mig')
   const ta = el('textarea', {
+    id: taId,
     rows: '6',
     placeholder: 'otpauth-migration://offline?data=…\n也可以每行一段裸 data Base64（兼容裸 + 与 %2B 两种 percent 形态）',
   }) as HTMLTextAreaElement
@@ -2516,7 +2583,7 @@ function showMigrationInput(stage: HTMLElement): void {
     el(
       'div',
       { class: 'field-block' },
-      el('label', {}, '迁移内容（多行 = 多张 QR / 批次）'),
+      el('label', { for: taId }, '迁移内容（多行 = 多张 QR / 批次）'),
       ta,
       el(
         'div',
@@ -2724,8 +2791,10 @@ function showAegisPassForm(stage: HTMLElement): void {
     )
     return
   }
-  const pass = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '给这份备份文件设口令（至少 8 位）' }) as HTMLInputElement
-  const confirm = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再输一遍' }) as HTMLInputElement
+  const passF = passwordField('备份口令', '给这份备份文件设口令（至少 8 位）')
+  const confirmF = passwordField('确认口令', '再输一遍')
+  const pass = passF.input
+  const confirm = confirmF.input
   const msg = msgSlot()
   const form = el(
     'form',
@@ -2751,8 +2820,8 @@ function showAegisPassForm(stage: HTMLElement): void {
         showAegisConfirm(stage, build.dbJson, build.excluded, pass.value)
       },
     },
-    el('div', { class: 'field-block' }, el('label', {}, '备份口令'), pass),
-    el('div', { class: 'field-block' }, el('label', {}, '确认口令'), confirm),
+    passF.node,
+    confirmF.node,
     msg,
     el(
       'div',
@@ -2851,7 +2920,8 @@ function sheetExportMigration(): HTMLElement {
     return dialog
   }
   const masked = `otpauth-migration://offline?data=••••（共 ${res.uri.length} 字符，内容是未加密种子）`
-  const ta = el('textarea', { rows: '5', readonly: true, style: 'color:var(--text-2)' }) as HTMLTextAreaElement
+  const taId2 = fieldId('miguri')
+  const ta = el('textarea', { id: taId2, rows: '5', readonly: true, style: 'color:var(--text-2)' }) as HTMLTextAreaElement
   ta.value = masked
   let revealed = false
   const toggle = el(
@@ -2931,7 +3001,7 @@ function sheetExportMigration(): HTMLElement {
     })
   }
 
-  stage.appendChild(el('div', { class: 'field-block' }, el('label', {}, '迁移链接'), ta))
+  stage.appendChild(el('div', { class: 'field-block' }, el('label', { for: taId2 }, '迁移链接'), ta))
   stage.appendChild(el('div', { style: 'display:flex;gap:8px;margin-top:-6px' }, toggle))
   if (res.excluded.length > 0) {
     stage.appendChild(exclusionBlock(res.excluded))

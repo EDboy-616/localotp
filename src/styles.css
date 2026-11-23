@@ -1,5 +1,7 @@
 /* LocalOTP —— 方向A「晨光纸白」。
-   纸白底白卡软阴影、单列卡流（≤720px 居中）、卡底时间轨随周期排空；
+   纸白底白卡软阴影；列宽上限 --col-w:1120px 居中，≥900px 条目卡双列（展开卡跨双列），
+   <900px 回落单列 —— 720 是产品最小窗口宽，不是版心宽（旧注释写「≤720px 单列」是漂移，
+   本轮视觉评审指出，按实现改正）。卡底时间轨随周期排空；
    深青是唯一强调色，只落在：选中卡 / 当前格 / 主按钮 / 焦点环。
    零外部资源：无 CDN、无网络字体，字体用 Windows 系统栈。 */
 
@@ -37,6 +39,7 @@
   --shadow-1:0 1px 2px rgba(43,40,34,.05),0 4px 14px rgba(43,40,34,.05);
   --shadow-2:0 2px 4px rgba(43,40,34,.06),0 12px 32px rgba(43,40,34,.09);
   --shadow-pop:0 4px 10px rgba(43,40,34,.08),0 24px 64px rgba(43,40,34,.16);
+  --radius-xl:20px;
   --radius-l:18px;
   --radius:14px;
   --radius-s:10px;
@@ -159,7 +162,7 @@ kbd{
 .btn.danger:hover{border-color:var(--bad)}
 .btn.small{padding:4px 10px;font-size:12px;border-radius:8px}
 .btn kbd{margin-left:4px}
-.iconbtn{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:var(--text-3)}
+.iconbtn{width:32px;height:32px;border-radius:var(--radius-s);display:grid;place-items:center;color:var(--text-3)}
 .iconbtn:hover{background:var(--surface-2);color:var(--text)}
 .iconbtn.on{color:var(--accent)}
 .copy-mini{color:var(--text-3)}
@@ -172,9 +175,13 @@ kbd{
 #app{height:100vh;display:flex;flex-direction:column}
 .top{
   flex:none;display:flex;align-items:center;gap:16px;
+  /* flex-wrap 兜底：极端窄视口（CDP 压力测试 / 高 DPI 缩放）下让 tabs 整行换到下面，
+     而不是用实色背景压住品牌图标（narrow-360 截图实测的重叠成因：.tabs{margin:0 auto}
+     在负剩余空间按 0 处理 + svg.ic{flex:none} 溢出）。正常 ≥720 宽度不会触发换行。 */
+  flex-wrap:wrap;row-gap:10px;
   padding:12px 24px;border-bottom:1px solid var(--line);background:var(--bg);
 }
-.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none}
 .brand .brand-mark{width:30px;height:30px;color:var(--accent)}
 .brand-name{font-family:var(--font-display);font-size:15px;font-weight:650;letter-spacing:-.01em;line-height:1.15}
 .brand-sub{font-size:12px;color:var(--text-3);white-space:nowrap}
@@ -207,7 +214,9 @@ h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(
 /* 搜索线 */
 .searchline{position:relative;display:flex;align-items:center;margin-top:22px;border-bottom:1px solid var(--line);padding:0 2px 8px}
 .searchline>.ic{position:absolute;left:2px;top:50%;transform:translateY(-50%);color:var(--text-3)}
-.searchline input{flex:1;border:none;background:transparent;font-size:14px;padding:4px 0 4px 26px;outline:none;color:var(--text)}
+/* 不再写 outline:none：全局 :focus-visible 的青色焦点环（:130）是这个「/ 快捷键目标」
+   唯一的键盘焦点反馈，1px 下划线换色在浅色底上几乎看不见（视觉评审 low 条实锤）。 */
+.searchline input{flex:1;border:none;background:transparent;font-size:14px;padding:4px 0 4px 26px;color:var(--text)}
 .searchline input::-webkit-search-cancel-button{-webkit-appearance:none}
 .searchline:focus-within{border-bottom-color:var(--accent)}
 .searchline kbd{margin-left:10px}
@@ -282,7 +291,7 @@ h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(
 .d-actions{display:flex;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap}
 .d-hint{margin-left:auto;font-size:12px;color:var(--text-3)}
 .d-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
-.d-card{background:var(--surface-2);border-radius:12px;padding:12px 14px}
+.d-card{background:var(--surface-2);border-radius:var(--radius-s);padding:12px 14px}
 .d-card .caps{display:block;margin:0 0 8px}
 .d-card p{margin:0;font-size:13px;color:var(--text-2);line-height:1.65}
 .secret-row{display:flex;align-items:flex-start;gap:10px;margin-bottom:6px}
@@ -309,7 +318,8 @@ h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(
 .empty-steps li{
   counter-increment:step;display:flex;gap:12px;align-items:baseline;
   font-size:13px;color:var(--text-2);line-height:1.65;padding:10px 14px;
-  background:var(--surface-2);border-radius:12px;
+  /* 卡中之卡用再深一档的纸面（--surface-3），三步引导在空态卡里才有层级 */
+  background:var(--surface-3);border-radius:var(--radius);
 }
 .empty-steps li::before{
   content:counter(step);flex:none;width:22px;height:22px;border-radius:99px;
@@ -340,7 +350,8 @@ details.diag .foot-path{display:block;margin-top:6px;padding:8px 10px;background
 /* 库文件路径行（备份中心）：常驻 + 一键复制 */
 .path-row{
   display:flex;align-items:center;gap:10px;margin-top:10px;
-  padding:8px 10px;background:var(--surface-2);border-radius:10px;
+  /* 路径是「读出来的机器信息」，用再深一档的纸面跟可点内容区分；--surface-3 就此有了真实消费者 */
+  padding:8px 10px;background:var(--surface-3);border-radius:var(--radius-s);
 }
 .path-text{flex:1;min-width:0;font-size:12px;word-break:break-all;color:var(--text-2)}
 .path-row .btn{flex:none}
@@ -354,7 +365,7 @@ details.diag .foot-path{display:block;margin-top:6px;padding:8px 10px;background
 .section-caps{margin:24px 0 10px}
 .opt{
   display:flex;gap:12px;align-items:flex-start;
-  padding:14px;border:1px solid var(--line);border-radius:16px;
+  padding:14px;border:1px solid var(--line);border-radius:var(--radius-l);
   background:var(--surface);box-shadow:var(--shadow-1);margin-bottom:10px;
 }
 /* 来源卡是原生 button（键盘可达）：重置按钮默认样式，保留 .opt 的卡片观感 */
@@ -378,7 +389,7 @@ button.opt:active{transform:translateY(1px)}
 .gate{position:fixed;inset:0;z-index:60;background:var(--bg);display:grid;place-items:center;padding:24px;overflow-y:auto}
 .lockcard{
   width:min(100%,420px);background:var(--surface);border:1px solid var(--line);
-  border-radius:22px;box-shadow:var(--shadow-pop);padding:26px 26px 24px;
+  border-radius:var(--radius-xl);box-shadow:var(--shadow-pop);padding:26px 26px 24px;
 }
 .gate-brand{display:flex;gap:12px;align-items:center;margin-bottom:18px}
 .gate-brand .brand-mark{width:30px;height:30px;color:var(--accent)}
@@ -416,10 +427,29 @@ button.opt:active{transform:translateY(1px)}
   animation:fadeIn var(--dur-1) ease;
 }
 .dialog{
-  width:min(560px,100%);background:var(--surface);border:1px solid var(--line);border-radius:20px;
+  width:min(560px,100%);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-xl);
   box-shadow:var(--shadow-pop);padding:20px 24px 24px;
   animation:pop var(--dur-2) ease;
+  /* 内滚骨架：head 与底栏固定，中间 .dialog-body 自己滚 —— 720×760 甚至 minHeight 560
+     下「保存设置」也永远在首屏（视觉评审 medium 条）。 */
+  display:flex;flex-direction:column;max-height:calc(100vh - 96px);overflow:hidden;
 }
+@supports (height:100dvh){ .dialog{max-height:calc(100dvh - 96px)} }
+.dialog-head{flex:none}
+.dialog-body{flex:1;min-height:0;overflow-y:auto;padding-right:10px;margin-right:-10px}
+.dialog-foot{flex:none;border-top:1px solid var(--line);margin-top:10px;padding-top:2px;background:var(--surface)}
+.dialog-foot .actions{margin-top:12px}
+/* 动作行没被抽成底栏的对话框（动作嵌在 form 里、Enter 走原生 submit 的那些）：
+   用 sticky 让它们贴住滚动区底缘，效果与 dialog-foot 一致 */
+.dialog-body form > .actions{
+  position:sticky;bottom:0;background:var(--surface);
+  padding-top:8px;margin-top:6px;border-top:1px solid var(--line);
+}
+/* 口令输入行（passwordField 助手）：输入框吃满宽度，眼睛按钮贴在右缘 */
+.pw-wrap{display:flex;align-items:center;gap:6px}
+.pw-wrap input{flex:1;min-width:0;padding-right:8px}
+.pw-eye{flex:none;width:30px;height:30px}
+.caps-hint{color:var(--warn)}
 .dialog:focus{outline:none}
 @keyframes fadeIn{from{opacity:0}}
 @keyframes pop{from{opacity:0;transform:translateY(10px) scale(.985)}}
