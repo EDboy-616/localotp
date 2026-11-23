@@ -280,8 +280,10 @@ $OwnedDebugExe = (Join-Path $root 'src-tauri\target\debug\localotp.exe').ToLower
 
 function Get-RunKeyNames {
   $key = Get-Item -LiteralPath $RunKeyPath -ErrorAction SilentlyContinue
-  if ($null -eq $key) { return @() }
-  return @($key.GetValueNames() | Where-Object { $_ -ieq $AutostartValueName })
+  # PowerShell 会把单元素数组在函数输出时展开成字符串；不显式保留数组时，
+  # 调用方的 $names[0] 会取到首字符 "L"，随后按不存在的属性名读取注册表。
+  if ($null -eq $key) { Write-Output -NoEnumerate @(); return }
+  Write-Output -NoEnumerate @($key.GetValueNames() | Where-Object { $_ -ieq $AutostartValueName })
 }
 
 # 快照：值名 → 内容。内容只参与比较/哈希，任何路径都不打印（值里是 exe 命令行，不算凭据，

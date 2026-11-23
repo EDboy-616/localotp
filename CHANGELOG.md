@@ -2,9 +2,9 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.4.0] — 2026-11-23
+## [0.4.0] — 2026-11-24
 
-本版纳入 v1.1 第 2/3/4 项（二维码图片识别、托盘+自启+全局热键、恢复码缺口提醒），并完成 0.4.0 的 UI 现代化、桌面风险收口与 Windows 安装器品牌化。**当前状态：待正式构建终检。** 本轮只同步版本与文档，完整回归、四套真窗口脚本、正式构建与原生 OS 人工验收尚未执行，不得沿用开发期或历史绿灯；本批不做手机端。
+本版纳入 v1.1 第 2/3/4 项（二维码图片识别、托盘+自启+全局热键、恢复码缺口提醒），并完成 0.4.0 的 UI 现代化、桌面风险收口与 Windows 安装器品牌化。**当前状态：自动闸门与正式构建全部通过，已具备发版条件；原生 OS 人工验收项仍按下方清单保留。** `pnpm verify`、tray-check、smoke、io-check、release-check 均在当前工作区实跑通过；0.4.0 NSIS、中文 MSI 与免安装 exe 已由 `pnpm tauri build` 产出。本批不做手机端。
 
 ### 新增：0.4.0 界面与可访问性
 
@@ -13,7 +13,7 @@
 - 空库首屏增加「添加 / 导入 / 启用加密」三步引导与两个主行动，仍保持零预置条目、零示例种子。
 - 主列表与锁屏不再常驻绝对路径；锁屏改为可折叠诊断行，备份中心与设置面板提供库路径及复制按钮。
 - 新增纯函数模块 `src/save.ts`、`src/autostart.ts`、`src/system-modal.ts` 与对应前端测试，把保存三态、自启重试和系统模态框失焦锁抑制从 UI 中拆出可测判定。
-- 新增 `tools/ui-shots.ps1` 截图套件；脚本已交付但本轮未执行，不能据此声称视觉验收通过。
+- 新增 `tools/ui-shots.ps1` 截图套件；2026-11-24 当前 HEAD 已重跑并产出 11 张截图，独立视觉评审/复审发现的两条 medium（原生密码显示控件重复、启用加密表单 Enter 提交）已修复并重新构建验证。
 
 ### 新增：0.4.0 品牌与 Windows 安装器
 
@@ -61,7 +61,7 @@ GitHub 这类站点通常随 2FA 发放恢复码（备份码）——库里只�
 - 首帧由 `index.html` 的静态 `data-theme="light"` 钉住浅色；只有 JS 读到显式 `dark` / `system` 设置后才切深色，schema 缺失或非法 `theme` 回落 `light`，消除系统深色下的首帧闪白。
 - 顶栏在极窄视口换行，条目卡增加轻量悬停反馈，搜索框恢复可见键盘焦点环；对话框改为头部/底栏固定、主体内滚，短窗口也能看到保存动作。
 - 口令框统一显示/遮蔽按钮与 Caps Lock 提示；来源卡、路径复制、诊断折叠和空态行动均保留既有元素 id/选择器。
-- README 的安装说明补齐 NSIS/MSI 两条独立安装记录、当前用户与所有用户权限差异、WebView2 两种场景、未签名/SmartScreen 边界、禁止降级与卸载保留数据警告；产物体积留待正式构建后回填。
+- README 的安装说明补齐 NSIS/MSI 两条独立安装记录、当前用户与所有用户权限差异、WebView2 两种场景、未签名/SmartScreen 边界、禁止降级与卸载保留数据警告；正式产物体积已回填。
 
 ### 修复：0.4.0 桌面风险与验收安全
 
@@ -71,6 +71,8 @@ GitHub 这类站点通常随 2FA 发放恢复码（备份码）——库里只�
 - **系统文件对话框期间抑制失焦锁**：原生选文件/保存框抢焦点不再误触 `lockOnBlur`；抑制闸门可重入并在 `finally` 成对撤销，不修改用户设置，关闭后真实失焦锁恢复。
 - **泄密闸门对齐产品输入形态**：补小写与空格/连字符/下划线分组 Base32、scheme 与查询参数名大小写、percent 编码、Unix 家目录判据；合成负向夹具验证会报且报告不回显内容，公开演示常量继续放行。
 - **托盘验收脚本安全预检**：只认精确值名 `LocalOTP`；开跑前已有自启值即拒绝，避免脚本覆盖用户真实启动项。
+- **tray-check 单元素值名回归**：`Get-RunKeyNames` 用 `Write-Output -NoEnumerate` 保留数组，避免 PowerShell 把唯一值名展开成字符串后让 `$names[0]` 取成首字符 `L`，再按不存在的注册表属性名报错；模拟注册表聚焦回归通过，未触碰真实注册表。
+- **release-check 的 APPDATA 隔离失效**：Windows 上 Tauri 通过 `SHGetKnownFolderPath` 解析漫游数据目录，单纯修改 `APPDATA` 环境变量会把测试库写进真实目录；改为在真实路径创建指向 `%TEMP%` 沙箱的临时 junction，真实目录已存在即拒绝，`finally` 只删 junction 与沙箱。修复后 `pwsh -NoProfile -File tools/release-check.ps1` 全段通过。
 
 ### 修复（tools 脚手架，都是 release-check 的潜伏 bug，本轮跑识别段时被暴露）
 
@@ -104,16 +106,16 @@ GitHub 这类站点通常随 2FA 发放恢复码（备份码）——库里只�
 - `tools/io-check.ps1` 新增 [5] 段：fixture PNG → 识别 → 预览「可导入 1 条 · 拒收 0 条」→ 并入落库 → 无 QR 图显式报「没有识别到二维码」且预览行不出现 → fetch 记录只有同源 wasm。
 - `tools/release-check.ps1` 新增 4b 段：正式 CSP（meta 实测含 `'wasm-unsafe-eval'`）下识别 → 预览 → 并入全链路落库；`dist/assets/` 里 `zxing_reader-*.wasm` 本地资源在位。4b 段注释同批评审还账修正：删掉与本批已修正口径矛盾的旧话（「dev 页面由 vite 服务、没有 CSP；只有这段能真验」——dev 页面 CSP 实际来自 index.html 的 meta），改为如实陈述该段独有价值：验证 release 组合形态（响应头下发的 CSP + custom-protocol + 压缩内嵌资源）。
 - 口径勘误（独立评审指出）：bundle `dist/assets/index-*.js` 里**含有** zxing-wasm 默认 `locateFile` 的 jsDelivr CDN 字符串——那是包内置的兜底死代码，运行时不可达（readBarcodes 前恒有 wasmBinary 注入短路它，CSP connect-src 也只有 `'self' ipc: http://ipc.localhost`，io-check fetch 护栏实测全程仅 1 次同源 wasm 请求）。「永不联网」这条不变量成立，但此前一句「release exe 内零 jsdelivr 引用」是拿明文 grep exe 当验证手段得出的——tauri-codegen 是压缩嵌入前端资源（tauri-codegen 2.7.6 lib.rs:5「Embed, hash, and compress assets」），对 exe 明文 grep 恒为假阴性，该验证手段无效，此经验已进 HANDOFF 踩坑表。
-- 开发期 `pnpm tauri build`、smoke、Rust 测试与泄密扫描有通过记录；0.4.0 中文品牌安装包尚未正式构建，体积、包内版本、签名与哈希均待本轮终检，不能沿用该记录。
+- 2026-11-24 当前 HEAD 已正式执行 `pnpm tauri build`，产出 0.4.0 NSIS、中文 MSI 与免安装 exe；release-check 在当前正式产物上全段通过。
 
 ### 0.4.0 发版状态与已知盲区
 
-- 版本元数据与文档已同步；`src-tauri/Cargo.lock` 待后续 verify 自动同步。本轮已执行 `pnpm check:secrets` 与四个 PowerShell Parser，均通过；正式构建、`pnpm test`、`pnpm build`、`pnpm test:rust`、`node scripts/selftest.mjs` 与四套真窗口脚本尚未在本轮执行。
-- 原生文件选择/保存对话框、取消、Blob 兜底文案、`lockOnBlur=true` 下系统模态框是否误锁，均须真 release WebView2 手工验；`io-check` shim 不能替代。
-- NSIS/MSI 中文品牌流程、标准用户（已装 WebView2）NSIS、缺 WebView2 场景、真实重启自启、托盘左/右键与三项菜单、被占用热键、隐藏 timer、公开合成 QR 实拍、恢复码提示布局均未验。
-- 正式产物只认 `pnpm tauri build`；三处版本与包内版本、固定 UpgradeCode、禁止降级、中文语言属性、NotSigned 与 SHA-256 清单须构建后核对。`7z t` 工具若缺失须记「未执行」。
+- **自动闸门（2026-11-24 当前工作区实跑）**：`pnpm verify` 全绿（381 前端测试、Rust 全工作区、泄密扫描 161 文件）；`node scripts/selftest.mjs` 28/28；tray-check、smoke、io-check、release-check 全部通过。tray-check 的 G.1b 单元素数组回归已修复并重跑；release-check 使用临时 junction 隔离正式 app-data，真实目录未放置测试库，收尾无残留。
+- **正式产物**：`pnpm tauri build` 已产出 `localotp.exe`（3,909,120 字节）、`LocalOTP_0.4.0_x64-setup.exe`（2,074,158 字节）、`LocalOTP_0.4.0_x64_zh-CN.msi`（2,805,760 字节）。三处版本与 Cargo.lock 均为 0.4.0；MSI 固定 UpgradeCode、禁止降级、中文语言包；三项 Authenticode 状态均 `NotSigned`。SHA-256：portable `67c8a19785d04aa5bd6dcb303b4234820a979897fcee17ac71a7bf25b27a7b4c`；NSIS `af6857c70b26405478f03ab182ebd52e279e48fdbe048a3766c1ae53e9df38da`；MSI `e36d73b04cf5ac3aeecc7106070d2f4c931447aba20a4ade3f96e3bb23968bc9`。本机无 `7z`，因此压缩包完整性测试记为「未执行」；构建器自身成功产出不等于 `7z t` 通过。
+- **视觉验收**：`tools/ui-shots.ps1` 在当前 HEAD 重跑 11 张截图；独立视觉评审/复审完成。两条 medium 已在终检后手工修复并重新构建：隐藏 WebView2 原生 `::-ms-reveal` 重复眼睛；用外部 submit 按钮的 `form` 属性恢复启用加密表单的 Enter 提交。修复后 `pnpm verify`、ui-shots、正式构建与 release-check 再次通过。
+- **仍需用户人肉验收**：原生文件选择/保存对话框与取消、Blob `requested` 文案、`lockOnBlur=true` 下系统模态框；NSIS/MSI 逐页安装体验；真实重启自启；托盘左/右键与三项菜单；热键被占用；隐藏 timer；真实图片识别率；恢复码提示布局；真实 Aegis 文件互测与手机 Aegis 对码。
 - 本版不配置代码签名；免安装 exe 不保证避开 SmartScreen，MSI 不保证免管理员。NSIS 卸载默认保留 `vault.lotp`、`vault.lotp.bak`、`clock.json`，勾选「删除应用程序数据」会删整个数据目录。
-- `tools/ui-shots.ps1` 已交付但未跑，视觉验收仍有未收口项。手机端未动工，不属于 0.4.0。
+- 手机端未动工，不属于 0.4.0。仓库无远端，CI 仍未运行。
 
 ## [0.3.0] — 2026-11-23
 

@@ -406,6 +406,8 @@ button.opt:active{transform:translateY(1px)}
   padding:9px 12px;font-size:13.5px;outline:none;
 }
 .field-block input:focus,.field-block textarea:focus,.field-block select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim)}
+/* WebView2/Chromium 自带密码揭示眼睛与产品统一按钮重复，保留产品自己的显示/遮蔽控件。 */
+input[type=password]::-ms-reveal{display:none}
 .field-block textarea{resize:vertical;min-height:76px;font-family:var(--font-mono);font-size:12.5px;line-height:1.6}
 .field-block.invalid input,.field-block.invalid textarea{border-color:var(--bad)}
 /* 常驻错误槽位：报错出现时不把下面的按钮顶下去（文案为空时只是空占位） */

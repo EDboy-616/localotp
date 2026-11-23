@@ -9,7 +9,7 @@
 
 一句话版本：**断网能用、关掉云也还在、口令忘了就真没了。**
 
-当前版本：**0.4.0（待正式构建终检）**。安装包文件名已按 0.4.0 更新，体积待正式构建后回填。
+当前版本：**0.4.0（自动闸门与正式构建已通过）**。安装包与免安装 exe 已产出，体积见 §6；剩余仅原生 OS 人工验收项。
 
 ---
 
@@ -128,11 +128,11 @@ pnpm tauri dev     # 开发
 pnpm tauri build   # 出安装包与免安装 exe
 ```
 
-产物在 `src-tauri\target\release\`（0.4.0 文件名已确定；体积待 `pnpm tauri build` 正式构建后回填，不沿用 0.3.0 数值）：
+产物在 `src-tauri\target\release\`（2026-11-24 正式构建实测）：
 
-- `localotp.exe` —— 免安装（opt-level=s + lto=true + strip），体积待回填
-- `bundle\nsis\LocalOTP_0.4.0_x64-setup.exe` —— NSIS，`currentUser` 安装（装到 `%LOCALAPPDATA%\LocalOTP`，注册表写 HKCU），已装兼容 WebView2 时不需要管理员；体积待回填
-- `bundle\msi\LocalOTP_0.4.0_x64_zh-CN.msi` —— 中文 MSI，装到 `C:\Program Files\LocalOTP`，**所有用户、通常需要管理员**；固定 UpgradeCode 并禁止降级；与 NSIS 包是两条独立安装记录，别混装（见 §2）；体积待回填
+- `localotp.exe` —— 免安装（opt-level=s + lto=true + strip），3,909,120 字节（约 3.73 MiB）
+- `bundle\nsis\LocalOTP_0.4.0_x64-setup.exe` —— NSIS，`currentUser` 安装（装到 `%LOCALAPPDATA%\LocalOTP`，注册表写 HKCU），已装兼容 WebView2 时不需要管理员；2,074,158 字节（约 1.98 MiB）
+- `bundle\msi\LocalOTP_0.4.0_x64_zh-CN.msi` —— 中文 MSI，装到 `C:\Program Files\LocalOTP`，**所有用户、通常需要管理员**；固定 UpgradeCode 并禁止降级；与 NSIS 包是两条独立安装记录，别混装（见 §2）；2,805,760 字节（约 2.68 MiB）
 
 0.4.0 起 NSIS 使用统一图标、页眉与侧栏品牌位图，提供简体中文与英文；MSI 使用中文语言包与品牌横幅/对话框。两种安装包均未配置代码签名，SmartScreen 边界见下文。
 
@@ -186,6 +186,7 @@ allowBuilds:
 | `tools/io-check.ps1` | **导入导出真窗口验收**：加密 Aegis vault 的选文件 → 输口令 → 预览 → 并入、错口令被拒、加密导出两步式真写出文件、写出的容器参数全 hex/db 是 base64、再用导出时的口令解回来验种子逐字节不变、**二维码图片识别 → 同一预览 → 并入与「没有二维码」诚实报错**。文件选择与保存对话框用内存 shim 顶替（原生对话框会阻塞自动化），所以它验的是管线不是对话框外观；shim 还带 fetch 外联护栏，识别期间任何非同源请求都会当场红 |
 | `tools/release-check.ps1` | **正式构建体检**（打 release exe）：界面来自内嵌资源、文件头 KDF 是满档 2^17、出的码仍与独立实现一致、**正式 CSP 下二维码识别与并入可用**、跑完清掉测试库。有真库时拒绝开跑 |
 | `tools/tray-check.ps1` | **托盘/自启/热键真窗口验收**：设置面板「托盘与自启」区渲染与既有控件索引回归、WM_CLOSE→隐藏到托盘进程不退、`SendInput` 发 Ctrl+Alt+O 全局热键唤出且前台进程是 localotp、注册表 Run 键写/删、非法热键串保存诚实报错、还原后 X=退出语义回归。托盘图标与菜单点击本身是自动化盲区，留人肉验 |
+| `tools/ui-shots.ps1` | **视觉截图套件**：用 CDP + 临时库产出 11 张关键界面截图；开发期已有产物，当前 HEAD 仍须重跑后才可作为发布视觉证据 |
 | `tools/cdp.ps1` | 单发 `Runtime.evaluate` / `Input.insertText` / 截图，最可靠的一条通路 |
 | `tools/shot.ps1` | PrintWindow 截窗口（**不用 CopyFromScreen** —— 它会把压在上面的别的窗口一起拍进来） |
 | `tools/a11y.ps1` | UIA 树 dump |
@@ -193,11 +194,11 @@ allowBuilds:
 
 对码这件事不必信我：拿任一枚种子，`node scripts\selftest.mjs <BASE32>` 与手机 Aegis 同格比一眼即可。
 
-## 10. 已知缺口（v1.1 第 1–4 项已完成并纳入 0.4.0，待正式构建终检）
+## 10. 已知缺口（v1.1 第 1–4 项已完成并纳入 0.4.0）
 
 1. ~~二维码识别~~ 已完成：导入选择器里的「二维码图片」卡，本地 zxing-wasm 解码，识别结果走同一张预览清单（见 §2.1）。
 2. ~~系统托盘 + 开机自启 + 全局热窗~~ 已完成（见 §2.2）：托盘菜单与图标点击、真实重启后的自启拉起仍属真机盲区，留待人肉验收。
 3. 恢复码/备份码的显式管理与提醒 —— **提醒半已落地**（导入预览行内 + 注记、录入/编辑表单 issuer 下方的非阻塞提示行，「知道了，不再提醒」条目级 ack；判定清单与口径见 §2.1）。恢复码本体的显式管理仍未做：本应用不存恢复码，GitHub 这类站点只有种子没有恢复码仍是单点，靠这条提醒把「去存恢复码」提一句。
 4. 手机端（届时用同一套 core，只做"出码器"，不做密码管理器）。
 
-0.4.0 待人工终检：原生文件选择/保存对话框及取消、系统对话框期间 `lockOnBlur=true` 是否误锁、Blob 兜底文案、NSIS/MSI 中文品牌安装流程、标准用户（已装 WebView2）NSIS、缺 WebView2 场景、真实重启自启、托盘左/右键与三项菜单、被占用热键、隐藏期间 timer、公开合成二维码实拍、恢复码提示布局。`tools/ui-shots.ps1` 已交付但本轮未跑；不得用 shim 或历史脚本绿灯替代原生证据。
+0.4.0 待人工验收：原生文件选择/保存对话框及取消、系统对话框期间 `lockOnBlur=true` 是否误锁、Blob 兜底文案、NSIS/MSI 中文品牌安装流程、标准用户（已装 WebView2）NSIS、缺 WebView2 场景、真实重启自启、托盘左/右键与三项菜单、被占用热键、隐藏期间 timer、公开合成二维码实拍、恢复码提示布局。`tools/ui-shots.ps1` 已在当前 HEAD 重跑 11 张截图，视觉评审/复审完成；自动闸门与正式构建均已通过，但截图、shim 与历史脚本绿灯不能替代原生 OS 证据。

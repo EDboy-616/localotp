@@ -3,8 +3,9 @@
 
   · smoke.ps1 打的是 dev/debug 实例，库在临时目录（靠只有 debug 构建才认的
     LOCALOTP_VAULT_DIR 旁路），可以反复清空重建。
-  · release 构建没有那条旁路，它一定写 %APPDATA%\dev.localotp.desktop\。所以这个脚本
-    只在「那个目录当前没有库」的前提下动手，跑完自己清干净，把首启留给真正的用户。
+  · release 构建没有那条旁路，而且 Windows 上 Tauri 用 SHGetKnownFolderPath 取
+    %APPDATA%，只改 APPDATA 环境变量不会生效。脚本在真实 app-data 路径建一个临时
+    junction 指向 %TEMP% 沙箱；真实目录已存在就拒绝，跑完只删 junction 与沙箱。
 
   它验的是只有 release 才有的三件事：
     1. 界面是从二进制里读出来的（不连 localhost:5173 也能起来）；
@@ -17,17 +18,20 @@
 param(
   [int]$Port = 9225,
   [string]$Master = 'release-check-1234',
-  [string]$DemoSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+  [string]$DemoSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+  [string]$SandboxRoot = (Join-Path $env:TEMP 'localotp-release-check-appdata')
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $exe = Join-Path $root 'src-tauri\target\release\localotp.exe'
-$dir = Join-Path $env:APPDATA 'dev.localotp.desktop'
+$realDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'dev.localotp.desktop'
+$dir = Join-Path $SandboxRoot 'dev.localotp.desktop'
 $vault = Join-Path $dir 'vault.lotp'
 $fail = 0
 $ws = $null
 $id = 0
+$junctionCreated = $false
 
 function Check([string]$name, $ok, [string]$detail = '') {
   if ($ok) { Write-Output "  ok    $name" }
@@ -39,9 +43,26 @@ if (-not (Test-Path $exe)) { throw "先跑 pnpm tauri build 产出 $exe" }
 if (Get-Process localotp -ErrorAction SilentlyContinue) {
   throw '还有 localotp 实例在跑。它会占着同一个 WebView2 用户数据目录，第二个实例传不同的调试端口起不来 —— 先全部关掉。'
 }
-if (Test-Path $vault) {
-  throw "$vault 已经存在。这个脚本会往里写一个测试库，先把它挪走再跑，免得覆盖了真库。"
+if ([string]::IsNullOrWhiteSpace([Environment]::GetFolderPath('ApplicationData'))) {
+  throw '无法解析真实 APPDATA；拒绝在路径不确定时建测试 junction。'
 }
+# 真实目录一律不覆盖。只允许回收上一次本脚本留下的、指向同一个沙箱的 junction。
+if (Test-Path -LiteralPath $realDir) {
+  $realItem = Get-Item -LiteralPath $realDir -Force
+  if ($realItem.LinkType -ne 'Junction') {
+    throw "真实应用数据目录已存在（$realDir）。release-check 拒绝覆盖；请先人工确认并移走。"
+  }
+  $targets = @($realItem.Target | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+  if ($targets.Count -ne 1 -or [IO.Path]::GetFullPath([string]$targets[0]) -ine [IO.Path]::GetFullPath($dir)) {
+    throw "真实应用数据目录已有 junction，但目标不是本脚本沙箱（$realDir）；拒绝删除。"
+  }
+  [IO.Directory]::Delete($realDir, $false) # 只删 junction 本身，不递归进目标
+}
+if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+New-Item -ItemType Junction -Path $realDir -Target $dir | Out-Null
+$junctionCreated = $true
+Write-Output '已用临时 junction 隔离 release app-data（真实目录未放置测试库）'
 
 # ---------------------------------------------------------------- CDP 通路
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
@@ -245,6 +266,25 @@ try {
   # 把测试库清掉，首启留给真正的用户
   foreach ($f in @($vault, "$vault.bak", (Join-Path $dir 'clock.json'))) {
     if (Test-Path $f) { Remove-Item $f -Force; Write-Output "   （已清掉 $(Split-Path $f -Leaf)）" }
+  }
+  # junction 必须先于目标删除；Directory.Delete(false) 只删重解析点，不递归删沙箱内容。
+  if ($junctionCreated -and (Test-Path -LiteralPath $realDir)) {
+    $realItem = Get-Item -LiteralPath $realDir -Force
+    $targets = @($realItem.Target | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($realItem.LinkType -eq 'Junction' -and $targets.Count -eq 1 -and
+        [IO.Path]::GetFullPath([string]$targets[0]) -ieq [IO.Path]::GetFullPath($dir)) {
+      [IO.Directory]::Delete($realDir, $false)
+      Write-Output '   （已移除临时 app-data junction）'
+    } else {
+      Write-Output '   ！真实应用数据路径已不是本脚本的 junction，拒绝删除；沙箱保留待人工检查。'
+      $script:fail++
+    }
+  }
+  if (-not (Test-Path -LiteralPath $realDir)) {
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    if ((Test-Path -LiteralPath $SandboxRoot) -and @(Get-ChildItem -LiteralPath $SandboxRoot -Force).Count -eq 0) {
+      [IO.Directory]::Delete($SandboxRoot)
+    }
   }
 }
 

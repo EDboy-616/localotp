@@ -1944,14 +1944,13 @@ function sheetSetMaster(): HTMLElement {
   const newF = passwordField('主口令', '至少 8 位，建议一句只有你记得住的话')
   const confirmF = passwordField('确认主口令', '再输一遍')
   const msg = msgSlot()
-  // 主行动按钮**不放进 form**：dialogShell 会把顶层 .actions 抽成固定底栏（短窗口里
-  // 保存钮不能被滚走）。按钮在 form 外，点击就是 form.requestSubmit()，
-  // 键盘 Enter 走原生 submit 路径不变；onsubmit 里改的 disabled/textContent 都作用在
-  // 这同一枚钮上（原先藏在 form 里才能做到，别把它换成第二枚新钮）。
-  const btn = el('button', { class: 'btn primary', type: 'button', onclick: () => (form as HTMLFormElement).requestSubmit() }, '启用加密保管') as HTMLButtonElement
+  // 主行动按钮由 dialogShell 抽成固定底栏；用 form 属性关联表单，既是原生 submit，
+  // 也保留密码框按 Enter 的隐式提交路径。
+  const btn = el('button', { class: 'btn primary', type: 'submit', form: 'set-master-form' }, '启用加密保管') as HTMLButtonElement
   const form = el(
     'form',
     {
+      id: 'set-master-form',
       onsubmit: (ev: Event) => {
         ev.preventDefault()
         msg.className = 'msg'
