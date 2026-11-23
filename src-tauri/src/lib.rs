@@ -172,6 +172,10 @@ struct ShellPrefsInner {
     hotkey: Option<String>,
 }
 
+/// 托盘图标的 id。只有一处写、多处读，拼错一个字符就等于「托盘永远不存在」，
+/// close_to_tray 会被下面的故障保护静默压掉 —— 所以提成常量，别用字面量。
+const TRAY_ID: &str = "main-tray";
+
 /// 唤出主窗口（托盘左键 / 全局热键 / 第二个启动实例都走这里）：显示、从最小化恢复、给焦点。
 fn show_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -181,9 +185,38 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// 托盘图标此刻真的在系统通知区吗（`tray_by_id` 命中）。
+fn tray_available(app: &AppHandle) -> bool {
+    app.tray_by_id(TRAY_ID).is_some()
+}
+
+/// 纯决策：「关窗隐藏到托盘」这次到底能不能生效。
+///
+/// 三个条件缺一不可：托盘图标**真的建成了**（`tray_available`）、用户要它可见
+/// （`tray_enabled`）、用户勾了关窗即隐藏（`requested`）。少了第一道就会出最坏的那种
+/// 事故：`build_tray` 失败（拿不到图标、系统通知区拒绝接入）时点 X，窗口被 ShowWindow
+/// (SW_HIDE) 藏进一个没有任何入口能唤回的地方 —— 托盘菜单没了、左键单击没了，全局热键
+/// 若也没注册成功，用户只能去任务管理器杀进程。宁可退回「X = 退出」这个诚实的行为。
+///
+/// 抽成纯函数是因为这条判据值得逐个组合测试（见文件尾 `mod shell_rules_tests`），
+/// 而不必为它拉起一个窗口。
+fn effective_close_to_tray(tray_available: bool, tray_enabled: bool, requested: bool) -> bool {
+    tray_available && tray_enabled && requested
+}
+
 /// 托盘图标 + 菜单。条目语义是前端的事，托盘只做壳层三件事：唤出、上锁请求（emit 给前端，
 /// 上不上锁由 doLock 按会话状态决定）、退出。托盘 UI 是真机自动化的盲区，菜单两条留人验。
+///
+/// **debug 专属失败注入**：`LOCALOTP_TEST_FAIL_TRAY=1` 让本函数在最前面就返回 Err，
+/// 用来在真窗口脚本里实跑「托盘没了会怎样」这条故障路径（apply 必须报错、X 必须退出、
+/// 绝不留下无家可归的隐藏窗口）。它与 `LOCALOTP_VAULT_DIR` 同一条边界：只在
+/// `#[cfg(debug_assertions)]` 下存在，release 产物里这段代码根本不参与编译，
+/// 正式用户没有任何旁路。
 fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(debug_assertions)]
+    if std::env::var("LOCALOTP_TEST_FAIL_TRAY").is_ok_and(|v| v == "1") {
+        return Err("LOCALOTP_TEST_FAIL_TRAY=1：按测试要求模拟托盘构建失败".into());
+    }
     let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "立即上锁", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
@@ -192,7 +225,7 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .default_window_icon()
         .cloned()
         .ok_or("没有应用图标，无法构建托盘")?;
-    TrayIconBuilder::with_id("main-tray")
+    TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip("LocalOTP · 本机保管库")
         .menu(&menu)
@@ -233,14 +266,27 @@ fn shell_apply_settings(
     hotkey_enabled: bool,
     hotkey_accelerator: String,
 ) -> Result<(), String> {
-    // 托盘可见性（托盘在启动时已构建，前端可随时开/关）
-    if let Some(tray) = app.tray_by_id("main-tray") {
+    // 托盘可见性（托盘在启动时已构建，前端可随时开/关）。
+    //
+    // 故障保护（本轮实锤项）：**图标没建成 = tray_by_id 打不到**，这时
+    //  1) 用户要托盘就得当场 Err —— 不许悄悄"成功"而面板显示「托盘图标：开」；
+    //  2) 「关窗隐藏到托盘」一律强制 false —— 藏进一个没有任何唤回入口的角落比直接退出
+    //     严重得多（托盘菜单没了、左键没了，只剩全局热键这一条也许没注册成功的活路）。
+    // 判据不依赖启动时的记账，直接问壳层现在的真实状态：setup 里的 build_tray 失败是
+    // 静默降级（不拦启动），只有 tray_by_id 说有没有。
+    let tray = app.tray_by_id(TRAY_ID);
+    let tray_available = tray.is_some();
+    if !tray_available && tray_enabled {
+        return Err("系统托盘图标不可用（构建失败或通知区拒绝接入），无法开启「系统托盘图标」。".to_string());
+    }
+    if let Some(tray) = tray {
         tray.set_visible(tray_enabled)
             .map_err(|e| format!("托盘可见性更新失败：{e}"))?;
     }
 
-    // 双保险：没有托盘图标就没有「藏进托盘」这个语义
-    let close_to_tray = tray_enabled && close_to_tray;
+    // 双保险：没有托盘图标就没有「藏进托盘」这个语义（判据抽成 effective_close_to_tray
+    // 是为了能在 cargo test -p localotp 里逐个组合验，不必为它拉窗口）
+    let close_to_tray = effective_close_to_tray(tray_available, tray_enabled, close_to_tray);
 
     // 托盘可见性已生效，关窗标志与它同属一个子项，先落状态：热键段若失败提前 Err，
     // 已生效的托盘与关窗标志仍是记账一致的事实，前端报错只关乎热键。
@@ -335,7 +381,11 @@ pub fn run() {
                     .lock()
                     .map(|p| p.close_to_tray)
                     .unwrap_or(false);
-                if close_to_tray {
+                // 落账的标志 + 此刻的真实托盘，两个都要成立才敢 hide：apply 之后托盘若因
+                // 故消失（图标被系统回收、托盘线程炸了），只查标志就会造出一个谁也唤不回
+                // 的隐藏窗口。tray_by_id 是内存查表，关窗这种低频路径上代价可忽略。
+                let hide = effective_close_to_tray(tray_available(window.app_handle()), true, close_to_tray);
+                if hide {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -358,10 +408,25 @@ pub fn run() {
             };
             app.manage(store);
             app.manage(ShellPrefs::default());
+            // 失败注入：只有 debug 构建认这个变量（与 LOCALOTP_VAULT_DIR 同一条边界），
+            // 让真窗口脚本能实跑「托盘没了」这条故障路径 —— apply 必须当场报错、X 必须
+            // 真的退出、绝不留无家可归的隐藏窗口。release 产物里这段不参与编译。
+            #[cfg(debug_assertions)]
+            let tray_build: Result<(), Box<dyn std::error::Error>> =
+                if std::env::var("LOCALOTP_TEST_FAIL_TRAY").as_deref() == Ok("1") {
+                    Err("LOCALOTP_TEST_FAIL_TRAY=1：按测试要求模拟 build_tray 失败".into())
+                } else {
+                    build_tray(app)
+                };
+            #[cfg(not(debug_assertions))]
+            let tray_build = build_tray(app);
             // 托盘失败不拦启动：托盘是默认可见性增强，不是出码能力的组成部分，
             // 让出码器因图标问题整体不可用与失败比例不相称。失败没有日志通道，
             // 结果是托盘静默缺失（窗口功能不受影响）——这是选定的降级，不是疏忽。
-            if let Err(e) = build_tray(app) {
+            // 但它不再是**裸奔**的降级：shell_apply_settings 每次都用 tray_by_id 问一遍
+            // 真实状态，缺图标时既拒开托盘（Err 上屏）也把「关窗即隐藏」强制成 false，
+            // 关窗路径再拿同一判据兜一道 —— 静默缺失不会升级成"窗口回不来"。
+            if let Err(e) = tray_build {
                 let _ = e;
             }
             Ok(())
@@ -389,3 +454,47 @@ pub fn run() {
 }
 
 mod clock;
+
+/// 壳层故障保护的判据测试。只测纯函数 —— 托盘/窗口行为要拉起真窗口才看得见，
+/// 那是 `tools/tray-check.ps1` 的活（它可以用 `LOCALOTP_TEST_FAIL_TRAY=1` 注入失败态）；
+/// 这里钉死的是「什么条件下允许 hide」这条规则本身。
+#[cfg(test)]
+mod shell_rules_tests {
+    use super::effective_close_to_tray;
+
+    #[test]
+    fn tray_unavailable_blocks_hide_even_when_every_switch_is_on() {
+        // 这是本轮收口的核心：tray_by_id 打不到（build_tray 失败 / 通知区不可用）时，
+        // payload 与请求怎么写都不能让窗口 hide —— 没有图标就没有唤回入口。
+        for tray_enabled in [false, true] {
+            for requested in [false, true] {
+                assert!(
+                    !effective_close_to_tray(false, tray_enabled, requested),
+                    "tray_available=false, tray_enabled={tray_enabled}, requested={requested} 竟被允许隐藏"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tray_available_still_requires_both_requests() {
+        assert!(!effective_close_to_tray(true, false, false));
+        assert!(!effective_close_to_tray(true, false, true));
+        assert!(!effective_close_to_tray(true, true, false));
+        assert!(effective_close_to_tray(true, true, true));
+    }
+
+    #[test]
+    fn truth_table_admits_exactly_one_combination() {
+        let true_cases: Vec<_> = [false, true]
+            .into_iter()
+            .flat_map(|a| {
+                [false, true].into_iter().flat_map(move |b| {
+                    [false, true].into_iter().map(move |c| (a, b, c))
+                })
+            })
+            .filter(|(a, b, c)| effective_close_to_tray(*a, *b, *c))
+            .collect();
+        assert_eq!(true_cases, vec![(true, true, true)]);
+    }
+}

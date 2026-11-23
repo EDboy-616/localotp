@@ -76,7 +76,9 @@ export const DEFAULT_SETTINGS: VaultSettings = {
   lockOnBlur: true,
   sntpEnabled: true,
   sntpServers: ['pool.ntp.org', 'ntp.aliyun.com', 'cn.pool.ntp.org'],
-  theme: 'system',
+  // 0.4.0 起出厂主题是「晨光纸白（light）」：首帧由 index.html 的 data-theme="light" 钉住，
+  // 库未解锁读不到设置时也按 light 兜底；显式选了 system/dark 的旧库解锁后照常切换。
+  theme: 'light',
   clipboardClearMs: 15_000,
   // 托盘与自启：托盘默认开（只多一个图标，不改任何窗口行为），其余三项全部默认关 ——
   // 出厂时 X 还是退出、不写注册表、不占全局热键，既有窗口语义与脚本路径逐字节不变。
@@ -249,7 +251,8 @@ export function validatePayload(input: unknown): ValidateResult {
     lockOnBlur: bool(s.lockOnBlur, DEFAULT_SETTINGS.lockOnBlur),
     sntpEnabled: bool(s.sntpEnabled, DEFAULT_SETTINGS.sntpEnabled),
     sntpServers: servers.length > 0 ? servers : [...DEFAULT_SETTINGS.sntpServers],
-    theme: themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'system' ? themeRaw : 'system',
+    // 缺失/非法 theme 一律回落 light（0.4.0 起的出厂观感）；显式 system/dark 原样保留
+    theme: themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'system' ? themeRaw : 'light',
     clipboardClearMs: Math.max(0, Math.round(num(s.clipboardClearMs, DEFAULT_SETTINGS.clipboardClearMs))),
     trayEnabled: bool(s.trayEnabled, DEFAULT_SETTINGS.trayEnabled),
     closeToTray: bool(s.closeToTray, DEFAULT_SETTINGS.closeToTray),

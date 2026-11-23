@@ -309,7 +309,7 @@ describe('B2 validatePayload 对抗性条目', () => {
     expect(res.ok).toBe(true)
     if (res.ok) {
       expect(res.payload.settings.autoLockSeconds).toBe(0) // max(0, round(-5))
-      expect(res.payload.settings.theme).toBe('system')
+      expect(res.payload.settings.theme).toBe('light') // 0.4.0 起非法 theme 回落 light
       expect(res.payload.settings.sntpServers.length).toBeGreaterThan(0) // 回默认表
       expect(res.payload.settings.clipboardClearMs).toBe(0)
     }

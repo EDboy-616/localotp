@@ -138,8 +138,18 @@ describe('validatePayload', () => {
     expect(r.ok).toBe(true)
     if (!r.ok) return
     expect(r.payload.settings.autoLockSeconds).toBe(60)
-    expect(r.payload.settings.theme).toBe('system')
+    // 0.4.0 起：缺失/非法 theme 回落 light（出厂观感），显式 system/dark 才保留
+    expect(r.payload.settings.theme).toBe('light')
     expect(r.payload.settings.sntpServers).toEqual(['a.example'])
+  })
+
+  it('theme=system/dark 显式值原样保留；缺 theme 回落 light（新库默认）', () => {
+    const kept = validatePayload(wrap({ settings: { theme: 'dark' } }))
+    expect(kept.ok && kept.payload.settings.theme).toBe('dark')
+    const sys = validatePayload(wrap({ settings: { theme: 'system' } }))
+    expect(sys.ok && sys.payload.settings.theme).toBe('system')
+    const absent = validatePayload(wrap({ settings: {} }))
+    expect(absent.ok && absent.payload.settings.theme).toBe('light')
   })
 
   it('负数自动锁被夹到 0（= 不自动锁，但绝不解释成「立刻锁」）', () => {

@@ -54,9 +54,11 @@
 }
 
 /* 夜色纸 —— 方向A 的深色变体：同一套版式，暖纸换成暖炭。
-   「跟随系统」走 prefers-color-scheme，「夜色纸（深色）」走 data-theme=dark。 */
+   首帧由 index.html 的 data-theme="light" 钉住浅色；「跟随系统」由 JS 把 data-theme
+   设成 'system' 后才交给 prefers-color-scheme，「夜色纸（深色）」走 data-theme=dark。
+   所以深色只在这两个属性值下出现 —— 库没解锁、设置没读到时永远是浅色。 */
 @media (prefers-color-scheme: dark){
-  :root:not([data-theme='light']){
+  :root[data-theme='system']{
     color-scheme:dark;
     --bg:#181714;
     --surface:#201e1a;
@@ -142,12 +144,13 @@ kbd{
   border:1px solid var(--line-strong);background:var(--surface);
   border-radius:var(--radius-s);padding:7px 14px;
   font-weight:600;font-size:13px;letter-spacing:.01em;white-space:nowrap;
+  transition:border-color var(--dur-1),background var(--dur-1),box-shadow var(--dur-1);
 }
-.btn:hover{border-color:var(--text-3)}
+.btn:hover{border-color:var(--text-3);box-shadow:var(--shadow-1)}
 .btn:active{transform:translateY(1px)}
 .btn .ic{width:15px;height:15px}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.btn.primary:hover{background:var(--accent-strong);border-color:var(--accent-strong)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);box-shadow:0 1px 2px rgba(15,118,110,.30)}
+.btn.primary:hover{background:var(--accent-strong);border-color:var(--accent-strong);box-shadow:0 2px 6px rgba(15,118,110,.32)}
 .btn.primary.done{background:var(--accent-strong);border-color:var(--accent-strong)}
 .btn.primary:disabled{opacity:.55;cursor:default}
 .btn.ghost{border-color:transparent;background:transparent}
@@ -219,10 +222,10 @@ h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(
 .entry{
   background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-l);
   box-shadow:var(--shadow-1);padding:16px 20px 14px;
-  transition:border-color var(--dur-1),box-shadow var(--dur-1);
+  transition:border-color var(--dur-1),box-shadow var(--dur-1),transform var(--dur-1);
 }
-.entry:hover{border-color:var(--line-strong)}
-.entry.open{border-color:var(--accent-line);box-shadow:var(--shadow-2)}
+.entry:hover{border-color:var(--line-strong);box-shadow:var(--shadow-2);transform:translateY(-1px)}
+.entry.open{border-color:var(--accent-line);box-shadow:var(--shadow-2);transform:none}
 .entry-top{position:relative;padding-right:40px}
 .entry-hit{
   display:grid;grid-template-columns:auto 1fr auto;align-items:center;
@@ -238,7 +241,7 @@ h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(
   background:hsl(var(--bh,150) 34% 91%);color:hsl(var(--bh,150) 42% 25%);font-weight:600;font-size:15px;
 }
 @media (prefers-color-scheme: dark){
-  :root:not([data-theme='light']) .mono-badge{background:hsl(var(--bh,150) 22% 23%);color:hsl(var(--bh,150) 42% 74%)}
+  :root[data-theme='system'] .mono-badge{background:hsl(var(--bh,150) 22% 23%);color:hsl(var(--bh,150) 42% 74%)}
 }
 :root[data-theme='dark'] .mono-badge{background:hsl(var(--bh,150) 22% 23%);color:hsl(var(--bh,150) 42% 74%)}
 .entry-id{display:flex;flex-direction:column;gap:1px}
@@ -295,10 +298,57 @@ h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(
 .noresult button{color:var(--accent);font-weight:600;margin-top:6px}
 .noresult button:hover{text-decoration:underline}
 
+/* 空库首屏的三步引导：同一张「纸卡」，中间是步骤，尾部是两个主行动 */
+.empty-guide{
+  margin-top:8px;padding:34px 36px 30px;text-align:left;
+  background:var(--surface);border:1px dashed var(--line-strong);border-radius:var(--radius-l);
+}
+.empty-guide>b{font-size:17px;margin-bottom:2px}
+.empty-lede{margin:6px 0 14px;color:var(--text-2);font-size:13px}
+.empty-steps{margin:0 0 18px;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px;counter-reset:step}
+.empty-steps li{
+  counter-increment:step;display:flex;gap:12px;align-items:baseline;
+  font-size:13px;color:var(--text-2);line-height:1.65;padding:10px 14px;
+  background:var(--surface-2);border-radius:12px;
+}
+.empty-steps li::before{
+  content:counter(step);flex:none;width:22px;height:22px;border-radius:99px;
+  display:grid;place-items:center;background:var(--accent-dim);color:var(--accent-strong);
+  font-weight:700;font-size:12px;transform:translateY(3px);
+}
+.empty-steps b{color:var(--text);font-weight:600}
+.empty-actions{display:flex;gap:10px;flex-wrap:wrap}
+.empty-actions .btn{padding:9px 16px}
+
 /* 列脚 */
 .colfoot{margin-top:28px;border-top:1px solid var(--line);padding:16px 2px 44px;color:var(--text-3);font-size:12.5px;line-height:1.8}
 .colfoot p{margin:6px 0 0}
 .foot-path{font-size:12px;word-break:break-all}
+
+/* 可折叠诊断行（锁屏脚注）：默认只露一行摘要，展开才见完整路径 */
+details.diag{margin-top:10px;font-size:12.5px}
+details.diag summary{
+  cursor:pointer;color:var(--text-3);font-weight:600;list-style:none;
+  display:inline-flex;align-items:center;gap:6px;padding:2px 4px;border-radius:6px;
+}
+details.diag summary::-webkit-details-marker{display:none}
+details.diag summary::before{content:'▸';font-size:10px;transition:transform var(--dur-1)}
+details.diag[open] summary::before{transform:rotate(90deg)}
+details.diag summary:hover{color:var(--text-2)}
+details.diag .foot-path{display:block;margin-top:6px;padding:8px 10px;background:var(--surface-2);border-radius:8px}
+
+/* 库文件路径行（备份中心）：常驻 + 一键复制 */
+.path-row{
+  display:flex;align-items:center;gap:10px;margin-top:10px;
+  padding:8px 10px;background:var(--surface-2);border-radius:10px;
+}
+.path-text{flex:1;min-width:0;font-size:12px;word-break:break-all;color:var(--text-2)}
+.path-row .btn{flex:none}
+
+/* 设置面板里的路径行：路径 + 复制小按钮并排 */
+.path-line{display:flex;align-items:center;gap:6px}
+.path-line .field-hint{flex:1;min-width:0;word-break:break-all;margin-top:0}
+.path-line .iconbtn{flex:none;width:26px;height:26px}
 
 /* ================= 备份中心 ================= */
 .section-caps{margin:24px 0 10px}
@@ -307,12 +357,19 @@ h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(
   padding:14px;border:1px solid var(--line);border-radius:16px;
   background:var(--surface);box-shadow:var(--shadow-1);margin-bottom:10px;
 }
+/* 来源卡是原生 button（键盘可达）：重置按钮默认样式，保留 .opt 的卡片观感 */
+button.opt{
+  width:100%;text-align:left;font:inherit;color:inherit;cursor:pointer;
+  transition:border-color var(--dur-1),box-shadow var(--dur-1),transform var(--dur-1);
+}
+button.opt:hover{border-color:var(--accent-line);box-shadow:var(--shadow-2)}
+button.opt:active{transform:translateY(1px)}
 .opt-icon{width:42px;height:42px;border-radius:12px;background:var(--surface-2);display:grid;place-items:center;color:var(--text-2);flex:none}
 .opt-icon .ic{width:18px;height:18px}
 .opt-body{flex:1;min-width:0}
 .opt-t{font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .plan{font-size:12px;letter-spacing:.06em;color:var(--text-2);border:1px solid var(--line-strong);border-radius:99px;padding:1px 8px;font-weight:600;white-space:nowrap}
-.opt-d{color:var(--text-2);font-size:14px;margin-top:3px;line-height:1.65}
+.opt-d{display:block;color:var(--text-2);font-size:14px;margin-top:3px;line-height:1.65}
 .opt-go{margin-left:auto;align-self:center;flex:none}
 .opt.disabled{opacity:.75}
 #view-backup .warn-note{margin-top:16px}
@@ -352,12 +409,18 @@ h1 .count{font-family:var(--font-body);font-size:15px;font-weight:500;color:var(
 .kbd-row .chip{cursor:default}
 
 /* ================= 对话框 ================= */
-.scrim{position:fixed;inset:0;z-index:70;background:rgba(43,40,34,.32);display:flex;align-items:flex-start;justify-content:center;padding:48px 20px;overflow-y:auto;animation:fadeIn var(--dur-1) ease}
+.scrim{
+  position:fixed;inset:0;z-index:70;background:rgba(43,40,34,.32);
+  backdrop-filter:blur(2.5px);-webkit-backdrop-filter:blur(2.5px);
+  display:flex;align-items:flex-start;justify-content:center;padding:48px 20px;overflow-y:auto;
+  animation:fadeIn var(--dur-1) ease;
+}
 .dialog{
-  width:min(560px,100%);background:var(--surface);border-radius:20px;
+  width:min(560px,100%);background:var(--surface);border:1px solid var(--line);border-radius:20px;
   box-shadow:var(--shadow-pop);padding:20px 24px 24px;
   animation:pop var(--dur-2) ease;
 }
+.dialog:focus{outline:none}
 @keyframes fadeIn{from{opacity:0}}
 @keyframes pop{from{opacity:0;transform:translateY(10px) scale(.985)}}
 @keyframes fadeOut{to{opacity:0}}

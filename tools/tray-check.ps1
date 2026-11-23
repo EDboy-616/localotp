@@ -11,23 +11,32 @@
        → 窗口重新可见且前台进程是 localotp；
     E. 填非法热键串保存 → 面板出现明确报错、对话框不自动收起、注册表未被改动（诚实失败）；
     F. 改回合法串 → 保存成功；
-    G. 勾「开机自启」保存 → HKCU\...\Run 出现名称含 localotp 的值 → 取消 → 值消失；
+    G. 勾「开机自启」保存 → HKCU\...\Run 出现**精确值名 LocalOTP** 的值 → 取消 → 值消失；
     H. 加密会话：设主口令 → WM_CLOSE 藏托盘 → 隐藏态探针确认落在解锁屏（锁走 blur，
        实测 visibilityState 保持 'visible'、visibilitychange 永不触发——tao 的 hide 不动
        WebView2 controller）→ 热键唤出仍在解锁屏 → 输口令回列表；
     I. 全部还原后关窗 → 进程退出（X=退出的既有语义还在；仅限脚本自己拉起的实例）。
 
+  注册表安全（本轮收口）：G 段会通过产品写/删 HKCU Run 的自启值。开跑前先查**精确值名
+  LocalOTP**（tauri-plugin-autostart → auto-launch 0.6 落笔的名字 = package_info().name =
+  productName）：已存在就拒绝开跑并明说「会覆盖真实自启配置」—— 那是用户真实生效的开机
+  自启项，验收脚本无权覆盖或删除。要用真机硬跑只能加 -SkipAutostart：G 段整体跳过、
+  **不计完整通过**（failures +1），并在收尾断言既有值逐字节未动。只认精确值名，
+  「名称含 localotp」的同名变体与用户其它启动项一概不碰；异常中断留下的、指向本仓库
+  debug exe 的 LocalOTP 值会在 finally 里清掉（内容不匹配就不删，报出来留人处理）。
+
   前置：debug 产物要存在（先跑一次 pnpm tauri dev 或 cargo build）。dev server 不在听
   就自己拉起 pnpm dev，已在听就复用（别人的 dev server 不动不收）；脚本自己拉起实例时
   带 LOCALOTP_VAULT_DIR=<临时目录>（只有 debug 构建认这个变量），跑完自己收掉。
 
-  用法： pwsh -NoProfile -File tools/tray-check.ps1 [-Keep]
+  用法： pwsh -NoProfile -File tools/tray-check.ps1 [-Keep] [-SkipAutostart]
 #>
 param(
   [int]$Port = 9223,
   [string]$Match = '5173',
   [string]$VaultDir = (Join-Path $env:TEMP 'lotp-tray-check'),
-  [switch]$Keep
+  [switch]$Keep,
+  [switch]$SkipAutostart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -260,11 +269,56 @@ function Close-MainWindow {
 
 function Test-Visible { [bool][Native.ShellKeys]::IsWindowVisible($script:hwnd) }
 
-function Get-RunKeyEntries {
-  $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-  if (-not (Test-Path $key)) { return @() }
-  $props = (Get-ItemProperty -Path $key).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' }
-  return @($props | Where-Object { $_.Name -match 'localotp' })
+# ── HKCU Run 自启值（本轮收口：只认精确值名，绝不覆盖/删除用户既有值）──
+# 值名口径：tauri-plugin-autostart 2.7 → auto-launch 0.6 写的是 package_info().name
+# （= tauri.conf.json 的 productName = "LocalOTP"），落在 HKCU\...\Run。注册表值名
+# 不区分大小写，用 -ieq 精确比对；旧实现按「名称含 localotp」匹配，会把用户自己的
+# LocalOTP-backup / MyLocalOTP 之类变体卷进来，E.3/G.2/I.1 的断言也会跟着误判。
+$RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$AutostartValueName = 'LocalOTP'
+$OwnedDebugExe = (Join-Path $root 'src-tauri\target\debug\localotp.exe').ToLowerInvariant()
+
+function Get-RunKeyNames {
+  $key = Get-Item -LiteralPath $RunKeyPath -ErrorAction SilentlyContinue
+  if ($null -eq $key) { return @() }
+  return @($key.GetValueNames() | Where-Object { $_ -ieq $AutostartValueName })
+}
+
+# 快照：值名 → 内容。内容只参与比较/哈希，任何路径都不打印（值里是 exe 命令行，不算凭据，
+# 但「不回显」是本仓库脚本的一贯口径）。
+function Get-RunKeySnapshot {
+  $names = Get-RunKeyNames
+  $out = @{}
+  if ($names.Count -gt 0) {
+    $key = Get-Item -LiteralPath $RunKeyPath
+    foreach ($n in $names) { $out[$n] = [string]$key.GetValue($n, '') }
+  }
+  return $out
+}
+
+function Test-SnapshotEqual([hashtable]$a, [hashtable]$b) {
+  if ($a.Count -ne $b.Count) { return $false }
+  foreach ($k in $a.Keys) {
+    if (-not $b.ContainsKey($k)) { return $false }
+    if ([string]$a[$k] -cne [string]$b[$k]) { return $false }
+  }
+  return $true
+}
+
+# ── 开跑前的注册表安全预检：已有同名自启值就拒绝（或 -SkipAutostart 跳过 G 段）──
+$script:preExistingRun = Get-RunKeySnapshot
+$script:skipAutostart = $false
+if ($script:preExistingRun.Count -gt 0) {
+  if ($SkipAutostart) {
+    $script:skipAutostart = $true
+    Write-Output '！HKCU Run 已存在名为 LocalOTP 的自启值（内容不打印）。'
+    Write-Output '  已按 -SkipAutostart 跳过 G 段：绝不覆盖或删除它，本项不计完整通过。'
+  } else {
+    Write-Output '✗ HKCU\Software\Microsoft\Windows\CurrentVersion\Run 已存在名为 LocalOTP 的自启值。'
+    Write-Output '  G 段要写/删同名值 —— 继续跑会覆盖真实自启配置，这条线不能碰。'
+    Write-Output '  处理：先在应用设置里取消开机自启，或加 -SkipAutostart 跳过 G 段（不计完整通过）。'
+    exit 2
+  }
 }
 
 # 设置面板里的壳层控件按「标签文字」定位（新控件只许追加在 servers 之后，绝不挪既有索引）
@@ -388,33 +442,44 @@ try {
   }
   Check 'E.1 非法热键串保存后面板出现明确报错（不静默吞）' $errShown ''
   Check 'E.2 对话框没有自动收起（错误必须被看见）' ([bool](Eval "!!document.querySelector('.scrim')")) ''
-  Check 'E.3 注册表仍无自启键（失败路径不碰注册表）' ((Get-RunKeyEntries).Count -eq 0) ''
+  Check 'E.3 注册表仍无 LocalOTP 自启值（失败路径不碰注册表）' ((Get-RunKeyNames).Count -eq 0) ''
 
   # ── F. 改回合法串，恢复成功 ──
   $state = Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true
   $t = Text
   Check 'F.1 改回 Ctrl+Alt+O 保存成功' ($t -notmatch '壳层未能生效') ''
 
-  # ── G. 开机自启：注册表写 → 删 ──
-  [void](OpenSettings)
-  [void](Set-ShellControls $true $true $true $true 'Ctrl+Alt+O' $true)
-  $entry = $null
-  for ($i = 0; $i -lt 10; $i++) {
-    $e = Get-RunKeyEntries
-    if ($e.Count -gt 0) { $entry = $e[0]; break }
-    Start-Sleep -Milliseconds 500
-  }
-  Check 'G.1 HKCU Run 出现名称含 localotp 的自启值' ($null -ne $entry) ''
-  if ($entry) { Write-Output "   自启值名：$($entry.Name)（值内容是当前 exe 路径，不打印）" }
+  # ── G. 开机自启：注册表写 → 删（-SkipAutostart 时整段跳过，不计完整通过）──
+  if ($script:skipAutostart) {
+    Write-Output '  （-SkipAutostart：G 段跳过，绝不写/删注册表里的 LocalOTP 自启值）'
+    $script:failures++
+    Write-Output '  SKIP  G.1-G.2（-SkipAutostart 模式按约定不计完整通过）'
+  } else {
+    [void](OpenSettings)
+    [void](Set-ShellControls $true $true $true $true 'Ctrl+Alt+O' $true)
+    $entryName = $null
+    for ($i = 0; $i -lt 10; $i++) {
+      $names = Get-RunKeyNames
+      if ($names.Count -gt 0) { $entryName = $names[0]; break }
+      Start-Sleep -Milliseconds 500
+    }
+    Check 'G.1 HKCU Run 出现精确值名 LocalOTP 的自启值' ($null -ne $entryName) ''
+    if ($entryName) { Write-Output "   自启值名：$entryName（值内容是当前 exe 路径，不打印）" }
+    # 写下来的值必须指向本仓库的 debug exe —— 不是的话说明动到了别的东西，立刻红
+    if ($entryName) {
+      $v = [string](Get-ItemPropertyValue -LiteralPath $RunKeyPath -Name $entryName)
+      Check 'G.1b 自启值指向本仓库 debug exe（只比对路径，不打印值）' ($v.ToLowerInvariant().Contains($OwnedDebugExe)) ''
+    }
 
-  [void](OpenSettings)
-  [void](Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true)
-  $gone = $false
-  for ($i = 0; $i -lt 10; $i++) {
-    if ((Get-RunKeyEntries).Count -eq 0) { $gone = $true; break }
-    Start-Sleep -Milliseconds 500
-  }
-  Check 'G.2 取消勾选后自启值消失' $gone ''
+    [void](OpenSettings)
+    [void](Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true)
+    $gone = $false
+    for ($i = 0; $i -lt 10; $i++) {
+      if ((Get-RunKeyNames).Count -eq 0) { $gone = $true; break }
+      Start-Sleep -Milliseconds 500
+    }
+    Check 'G.2 取消勾选后自启值消失' $gone ''
+  } # end G 段 else（-SkipAutostart 跳过）
 
   # ── H. 加密会话：WM_CLOSE 藏托盘必须落在解锁屏（blur 路径的实锤断言）──
   # 评审探针实证：tao 的 hide 只 ShowWindow(SW_HIDE)，不动 WebView2 controller，
@@ -489,7 +554,7 @@ try {
   [void](Set-ShellControls $true $false $false $false 'Ctrl+Alt+O' $true)
   $lockLog = [string](Eval "JSON.stringify(window.__lockLog)")
   Write-Host "   还原保存反馈：$($script:lastSaveMsg) | 保存点击前已锁屏：$($script:lockBefore) | 事件日志：$lockLog"
-  Check 'I.1 还原后注册表无残留' ((Get-RunKeyEntries).Count -eq 0) ''
+  Check 'I.1 还原后注册表无 LocalOTP 残留' ((Get-RunKeyNames).Count -eq 0) ''
   Check 'I.1b 还原保存报「已保存。」且壳层已按还原值执行' ($script:lastSaveMsg -eq '已保存。') $script:lastSaveMsg
 
   Bring-ToFront
@@ -518,6 +583,26 @@ try {
     Write-Output '（已收掉自己拉起的 dev server）'
   }
   if (-not $Keep) { Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue }
+
+  # ── 注册表收尾（与开跑预检同一套读取函数）──
+  $afterRun = Get-RunKeySnapshot
+  if ($script:skipAutostart) {
+    # -SkipAutostart 模式：用户既有值必须逐字节原样（同一函数前后各导一次，只比较不打印）
+    Check 'Z.1 -SkipAutostart 模式下既有 LocalOTP 值逐字节未动' (Test-SnapshotEqual $script:preExistingRun $afterRun) ''
+  } elseif ($script:preExistingRun.Count -eq 0 -and $afterRun.Count -gt 0) {
+    # 开跑前没有、跑完留下了 = 异常中断（G 段 enable 后没走到 disable）。
+    # 只删指向本仓库 debug exe 的那条；内容对不上就留着并报出来，绝不误删用户配置。
+    $owned = $false
+    foreach ($v in $afterRun.Values) { if ($v.ToLowerInvariant().Contains($OwnedDebugExe)) { $owned = $true } }
+    if ($owned) {
+      Remove-ItemProperty -LiteralPath $RunKeyPath -Name $AutostartValueName -ErrorAction SilentlyContinue
+      Write-Output '（收尾：清掉本次运行写下的 LocalOTP 自启值 —— 只删指向本仓库 debug exe 的那条）'
+    } else {
+      Write-Output '！收尾发现 LocalOTP 自启值但不指向本仓库 debug exe，不删（可能是你自己的配置），请人工确认。'
+      $script:failures++
+    }
+  }
+  # 开跑前就有的值（-SkipAutostart 之外的路径到不了这里 —— 预检会 exit 2）：永远不碰
 }
 
 Write-Output ''

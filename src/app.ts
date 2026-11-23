@@ -56,6 +56,17 @@ import { candidatesFromQrTexts } from './core/qrimport.js'
 import { decodeQrImages, type QrImageOutcome } from './qrdecode.js'
 import { detectPlatform, type Platform, type ProbeResult, type ShellPrefsView } from './platform.js'
 import { qrToDataUrl } from './qr.js'
+import { autostartPendingAfter, decideAutostartPush } from './autostart.js'
+import { createModalLockGate } from './system-modal.js'
+import {
+  saveOutcomeText,
+  saveTextFile as saveTextFileCore,
+  type SaveFileHandle,
+  type SaveOutcome,
+  type SavePayload,
+  type SavePickerOptions,
+  type SaveWritable,
+} from './save.js'
 
 const platform: Platform = detectPlatform()
 
@@ -241,15 +252,25 @@ function buildShell(): void {
     ),
     el(
       'nav',
-      { class: 'tabs', 'aria-label': '界面切换' },
-      el('button', { class: 'tab on', 'data-view': 'entries', onclick: () => switchTab('entries') }, icon('i-list'), '条目'),
-      el('button', { class: 'tab', 'data-view': 'backup', onclick: () => switchTab('backup') }, icon('i-archive'), '备份中心'),
+      { class: 'tabs', role: 'tablist', 'aria-label': '界面切换' },
+      el(
+        'button',
+        { class: 'tab on', role: 'tab', 'aria-selected': 'true', 'aria-controls': 'view-main', 'data-view': 'entries', onclick: () => switchTab('entries') },
+        icon('i-list'),
+        '条目',
+      ),
+      el(
+        'button',
+        { class: 'tab', role: 'tab', 'aria-selected': 'false', 'aria-controls': 'view-backup', 'data-view': 'backup', onclick: () => switchTab('backup') },
+        icon('i-archive'),
+        '备份中心',
+      ),
     ),
     el(
       'div',
       { class: 'top-actions' },
       el('button', { class: 'btn primary', id: 'btn-add', title: '添加验证码', onclick: () => openSheet({ kind: 'add' }) }, icon('i-plus'), el('span', { class: 'act-label' }, '添加')),
-      el('button', { class: 'iconbtn', id: 'btn-mask', title: '遮住验证码', onclick: () => toggleMask() }, icon('i-eye')),
+      el('button', { class: 'iconbtn', id: 'btn-mask', title: '遮住验证码', 'aria-label': '遮住验证码', 'aria-pressed': String(model.mask), onclick: () => toggleMask() }, icon('i-eye')),
       // 滑杆图标（i-tune）不再像齿轮/太阳那样歧义；窄窗只露图标，宽窗带「设置」文字。
       el('button', { class: 'btn ghost', id: 'btn-settings', title: '设置', onclick: () => openSheet({ kind: 'settings' }) }, icon('i-tune'), el('span', { class: 'act-label' }, '设置')),
       el('button', { class: 'btn ghost', id: 'btn-lock', title: '立即上锁（Ctrl+L）', onclick: () => void doLock() }, icon('i-lock'), el('span', { class: 'act-label' }, '上锁'), el('kbd', {}, 'Ctrl+L')),
@@ -262,7 +283,7 @@ function buildShell(): void {
     // —— 主列表 ——
     el(
       'div',
-      { class: 'col animate', id: 'view-main' },
+      { class: 'col animate', id: 'view-main', role: 'tabpanel', 'aria-label': '验证码条目' },
       el(
         'div',
         { class: 'pagehead' },
@@ -301,11 +322,13 @@ function buildShell(): void {
       el(
         'footer',
         { class: 'colfoot' },
-        el('span', { id: 'foot-path' }, '正在查询库文件位置…'),
+        // 主列表不铺绝对路径（跨机器开发、截图与演示都露用户名）：通用一句话，
+        // 完整路径只在 备份中心（可复制）与 设置面板 里出现。
+        el('span', { id: 'foot-path' }, '数据只存在这台电脑的应用数据目录 · 完整路径在「备份中心」与「设置」里'),
       ),
     ),
     // —— 备份中心 ——
-    el('div', { class: 'col', id: 'view-backup', hidden: true }),
+    el('div', { class: 'col', id: 'view-backup', role: 'tabpanel', 'aria-label': '备份中心', hidden: true }),
   )
 
   // —— 锁定 gate ——
@@ -368,8 +391,14 @@ function buildShell(): void {
         'div',
         { class: 'gate-foot' },
         '连续输错会先被限速再验证。',
-        el('br'),
-        el('span', { class: 'mono foot-path', id: 'lock-path' }, ''),
+        // 库文件绝对路径收进可折叠诊断行：锁屏是给别人也看得见的屏，默认不铺路径
+        //（截图/演示不露用户名，vault.lotp 也不会在这里断行）；要排查时一键展开。
+        el(
+          'details',
+          { class: 'diag' },
+          el('summary', {}, '库文件位置（诊断）'),
+          el('span', { class: 'mono foot-path', id: 'lock-path' }, ''),
+        ),
       ),
     ),
   )
@@ -440,7 +469,11 @@ function switchTab(tab: Tab): void {
     void backup.offsetWidth
     if (tab === 'backup') backup.classList.add('animate')
   }
-  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', (t as HTMLElement).dataset.view === tab))
+  document.querySelectorAll('.tab').forEach((t) => {
+    const on = (t as HTMLElement).dataset.view === tab
+    t.classList.toggle('on', on)
+    t.setAttribute('aria-selected', String(on))
+  })
 }
 
 function renderAll(): void {
@@ -562,21 +595,55 @@ function renderEntries(): void {
   const list = visibleEntries()
   if (list.length === 0) {
     const empty = model.payload !== null && model.payload.entries.length === 0
-    host.appendChild(
-      el(
-        'div',
-        { class: 'empty' },
-        el('b', {}, empty ? '库里还没有条目' : '没有匹配的条目'),
-        empty
-          ? el('div', {}, '点右上角「添加」录入第一枚。')
-          : el('div', {}, `关键词「${model.query}」没命中任何条目。`, el('br'), el('button', { onclick: () => { model.query = ''; const s = $('search') as HTMLInputElement | null; if (s) s.value = ''; renderEntries() } }, '清除搜索')),
-      ),
-    )
+    if (empty) {
+      // 空库首屏：给明确的下一步（添加 / 导入 / 三步闭环），零预置条目、零示例种子。
+      // 搜索框与路径脚注在这个状态下没有意义，一并隐藏（renderEntries 同时管它们）。
+      host.appendChild(
+        el(
+          'div',
+          { class: 'empty empty-guide' },
+          el('b', {}, '库里还没有条目'),
+          el('p', { class: 'empty-lede' }, '三步把「录入 → 加密 → 备份」走完，全程不出这台电脑：'),
+          el(
+            'ol',
+            { class: 'empty-steps' },
+            el('li', {}, el('b', {}, '录入'), '——粘贴 otpauth:// 链接或 Base32 密钥，添加第一枚验证码'),
+            el('li', {}, el('b', {}, '加密'), '——设定主口令，整座库用 AES-256-GCM 落盘'),
+            el('li', {}, el('b', {}, '备份'), '——在备份中心把 vault.lotp 拷到 U 盘或另一块盘'),
+          ),
+          el(
+            'div',
+            { class: 'empty-actions' },
+            el('button', { class: 'btn primary', onclick: () => openSheet({ kind: 'add' }) }, icon('i-plus'), '添加第一枚验证码'),
+            el('button', { class: 'btn', onclick: () => openSheet({ kind: 'import' }) }, icon('i-import'), '从备份导入…'),
+          ),
+        ),
+      )
+    } else {
+      host.appendChild(
+        el(
+          'div',
+          { class: 'empty' },
+          el('b', {}, '没有匹配的条目'),
+          el('div', {}, `关键词「${model.query}」没命中任何条目。`, el('br'), el('button', { onclick: () => { model.query = ''; const s = $('search') as HTMLInputElement | null; if (s) s.value = ''; renderEntries() } }, '清除搜索')),
+        ),
+      )
+    }
+    syncEmptyChrome(empty)
     return
   }
+  syncEmptyChrome(false)
   if (model.openId !== null && !list.some((e) => e.id === model.openId)) model.openId = null
   for (const e of list) host.appendChild(entryCard(e))
   void refreshCodes(true)
+}
+
+/** 空库首屏的周边收纳：搜索线与路径脚注此时没有意义，藏起来；有条目/在搜索时恢复。 */
+function syncEmptyChrome(emptyVault: boolean): void {
+  const search = document.querySelector<HTMLElement>('.searchline')
+  if (search) search.hidden = emptyVault
+  const foot = $('foot-path')?.parentElement
+  if (foot) foot.hidden = emptyVault
 }
 
 function entryCard(e: TotpEntry): HTMLElement {
@@ -606,6 +673,8 @@ function entryCard(e: TotpEntry): HTMLElement {
         {
           class: 'entry-hit',
           title: '展开/收起详情',
+          'aria-expanded': String(open),
+          'aria-controls': `drawer-${e.id}`,
           onclick: () => {
             model.openId = open ? null : e.id
             renderEntries()
@@ -624,6 +693,7 @@ function entryCard(e: TotpEntry): HTMLElement {
       el('button', {
         class: 'iconbtn copy-mini',
         title: '复制验证码',
+        'aria-label': '复制验证码',
         onclick: (ev: Event) => {
           ev.stopPropagation()
           void copyEntry(e)
@@ -640,7 +710,7 @@ function entryCard(e: TotpEntry): HTMLElement {
     const secretText = revealed ? entry.secretBase32.replace(/(.{4})/g, '$1 ').trim() : '•••• •••• •••• •••• ••••'
     return el(
       'div',
-      { class: 'drawer' },
+      { class: 'drawer', id: `drawer-${entry.id}`, role: 'region', 'aria-label': `${entry.issuer || entry.accountName} 详情` },
       el(
         'div',
         { class: 'drawer-in' },
@@ -663,9 +733,9 @@ function entryCard(e: TotpEntry): HTMLElement {
                 el(
                   'div',
                   { class: 'd-tools' },
-                  el('button', { class: 'iconbtn', title: entry.pinned ? '取消置顶' : '置顶', onclick: () => void togglePin(entry) }, icon('i-pin')),
-                  el('button', { class: 'iconbtn', title: '编辑', onclick: () => openSheet({ kind: 'edit', id: entry.id }) }, icon('i-edit')),
-                  el('button', { class: 'iconbtn', title: '删除', onclick: () => openSheet({ kind: 'delete', id: entry.id }) }, icon('i-trash')),
+                  el('button', { class: 'iconbtn', title: entry.pinned ? '取消置顶' : '置顶', 'aria-pressed': String(entry.pinned), onclick: () => void togglePin(entry) }, icon('i-pin')),
+                  el('button', { class: 'iconbtn', title: '编辑', 'aria-label': '编辑', onclick: () => openSheet({ kind: 'edit', id: entry.id }) }, icon('i-edit')),
+                  el('button', { class: 'iconbtn', title: '删除', 'aria-label': '删除', onclick: () => openSheet({ kind: 'delete', id: entry.id }) }, icon('i-trash')),
                 ),
               ),
               el(
@@ -911,6 +981,18 @@ async function persist(next: VaultPayload, opts: { silent?: boolean; rerender?: 
  */
 let shellPrefsApplied: ShellPrefsView | null = null
 
+/**
+ * 「开机自启」上一次朝哪个目标写过 OS 且**没成功**（null = 没有待补的尝试）。
+ *
+ * 与库里的 `settings.autostartEnabled` 是两件事：后者是**期望值**（权威、进 .lotp），
+ * 前者是本会话对「注册表真写成什么样」的记账。混用就会说谎：`persist()` 先把新期望写进
+ * 库，紧跟其后的 `setAutostart` IPC 失败，用户重开面板再保存时 `next === 库内旧值` →
+ * 按库值判「没变化」→ 静默跳过注册表 → 面板照样报「已保存。」，而启动项从未落地。
+ * 分开记账之后，只要还挂着一次失败的尝试，下一次保存就必须重试补写。
+ * 判定内核与回归用例：`src/autostart.ts` / `tests/autostart.test.ts`。
+ */
+let autostartPending: boolean | null = null
+
 function currentShellPrefs(): ShellPrefsView | null {
   const s = model.payload?.settings
   if (!s) return null
@@ -980,6 +1062,8 @@ function applyMaskButton(): void {
   const btn = $('btn-mask')
   if (!btn) return
   btn.title = model.mask ? '显示验证码' : '遮住验证码'
+  btn.setAttribute('aria-label', model.mask ? '显示验证码' : '遮住验证码')
+  btn.setAttribute('aria-pressed', String(model.mask))
   btn.classList.toggle('on', model.mask)
   clear(btn)
   btn.appendChild(icon(model.mask ? 'i-eye-off' : 'i-eye'))
@@ -1010,6 +1094,9 @@ async function doLock(): Promise<void> {
   model.payload = null
   model.codes.clear()
   model.sheet = null
+  // 上锁会连对话框一起拆：焦点归还栈里记的都是正被移除的对话框里的元素，
+  // 留着只会在 150ms 后把焦点塞给已断开的节点 —— 清空，让锁定屏自己接管焦点。
+  dialogFocusStack.length = 0
   closeDialog()
   model.notice = null
   model.query = ''
@@ -1030,10 +1117,64 @@ function stopPreviewTimer(): void {
   }
 }
 
+// —— 对话框焦点管理 ——
+// 打开：把触发元素记进栈、背景 inert、焦点移入对话框（优先表单控件）；
+// Tab/Shift+Tab 在对话框内循环；关闭：焦点归还触发元素（触发元素已被移除时
+// 沿栈回退到仍连着文档的那一个 —— 设置→换主口令 的嵌套链不丢焦）。
+type DialogFocusRecord = { trigger: HTMLElement | null }
+const dialogFocusStack: DialogFocusRecord[] = []
+
+function focusablesWithin(root: ParentNode): HTMLElement[] {
+  const nodes = Array.from(
+    root.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+  )
+  return nodes.filter((n) => !n.hasAttribute('disabled') && n.getClientRects().length > 0)
+}
+
+function setModalInert(on: boolean): void {
+  for (const id of ['top', 'stage', 'view-locked', 'view-boot']) {
+    const n = $(id)
+    if (n) n.inert = on
+  }
+}
+
+function focusDialog(scrim: HTMLElement): void {
+  const dialog = scrim.querySelector<HTMLElement>('.dialog')
+  if (!dialog) return
+  const all = focusablesWithin(dialog)
+  // 首选表单控件（口令/名称框），其次内容区第一个可聚焦元素；都没有就让对话框本体接住焦点
+  const target = all.find((n) => n.matches('input, textarea, select')) ?? all.find((n) => n.closest('.dialog-head') === null)
+  ;(target ?? dialog).focus()
+}
+
+function installFocusTrap(scrim: HTMLElement): void {
+  scrim.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key !== 'Tab') return
+    const dialog = scrim.querySelector('.dialog')
+    if (!dialog) return
+    const items = focusablesWithin(dialog)
+    if (items.length === 0) return
+    const first = items[0] as HTMLElement
+    const last = items[items.length - 1] as HTMLElement
+    const active = document.activeElement
+    const inside = active instanceof HTMLElement && dialog.contains(active)
+    if (ev.shiftKey) {
+      if (!inside || active === first) {
+        ev.preventDefault()
+        last.focus()
+      }
+    } else if (!inside || active === last) {
+      ev.preventDefault()
+      first.focus()
+    }
+  })
+}
+
 function openSheet(sheet: Sheet): void {
   model.sheet = sheet
   const host = $('dialog-host')
   if (!host) return
+  dialogFocusStack.push({ trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null })
   clear(host)
   const body =
     sheet.kind === 'add'
@@ -1060,7 +1201,10 @@ function openSheet(sheet: Sheet): void {
     { class: 'scrim', onclick: (ev: MouseEvent) => { if (ev.target === ev.currentTarget) closeDialog() } },
     body,
   )
+  installFocusTrap(scrim)
   host.appendChild(scrim)
+  setModalInert(true)
+  focusDialog(scrim)
 }
 
 function closeDialog(): void {
@@ -1070,15 +1214,28 @@ function closeDialog(): void {
   const scrim = host.firstElementChild as HTMLElement | null
   if (!scrim) {
     model.sheet = null
+    setModalInert(false)
     return
   }
   scrim.classList.add('closing')
   const closing = scrim
+  const focusRecord = dialogFocusStack.pop() ?? null
   window.setTimeout(() => {
     // 只清理「正在收起」的这一层：若 150ms 内已开新对话框（如 设置→换主口令），别把它误删
     if ($('dialog-host')?.firstElementChild === closing) {
       clear(host)
       model.sheet = null
+      setModalInert(false)
+      // 焦点归还触发元素；触发元素已随旧对话框移除时沿栈回退（嵌套链不丢焦）
+      let rec = focusRecord
+      while (rec) {
+        const t = rec.trigger
+        if (t && t.isConnected) {
+          t.focus()
+          break
+        }
+        rec = dialogFocusStack.pop() ?? null
+      }
     }
   }, 150)
 }
@@ -1086,12 +1243,12 @@ function closeDialog(): void {
 function dialogShell(title: string, sub: string, ...content: unknown[]): HTMLElement {
   return el(
     'div',
-    { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: -1 },
     el(
       'div',
       { class: 'dialog-head' },
       el('div', {}, el('h2', {}, title), sub ? el('p', { class: 'sub' }, sub) : null),
-      el('button', { class: 'iconbtn', title: '关闭', onclick: () => closeDialog() }, icon('i-x')),
+      el('button', { class: 'iconbtn', title: '关闭', 'aria-label': '关闭', onclick: () => closeDialog() }, icon('i-x')),
     ),
     ...content,
   )
@@ -1099,28 +1256,40 @@ function dialogShell(title: string, sub: string, ...content: unknown[]): HTMLEle
 
 type Field = { node: HTMLElement; input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement }
 
+/** 表单控件唯一 id 的发号器：label[for] 与控件程序化关联（可访问名称）用。 */
+let fieldSeq = 0
+function fieldId(prefix: string): string {
+  fieldSeq += 1
+  return `${prefix}-${fieldSeq}`
+}
+
+/** 对话框/表单的消息槽位：常驻一行高，role=alert 让错误被读屏立刻播报。 */
+function msgSlot(): HTMLElement {
+  return el('p', { class: 'msg', role: 'alert' })
+}
+
 function field(label: string, value: string, attrs: Record<string, unknown> = {}): Field {
-  const input = el('input', { type: 'text', value, ...attrs }) as HTMLInputElement
-  return { node: el('div', { class: 'field-block' }, el('label', {}, label), input), input }
+  const input = el('input', { type: 'text', id: fieldId('f'), value, ...attrs }) as HTMLInputElement
+  return { node: el('div', { class: 'field-block' }, el('label', { for: input.id }, label), input), input }
 }
 
 function area(label: string, value: string, attrs: Record<string, unknown> = {}): Field {
-  const input = el('textarea', { value, ...attrs }) as HTMLTextAreaElement
-  return { node: el('div', { class: 'field-block' }, el('label', {}, label), input), input }
+  const input = el('textarea', { id: fieldId('f'), value, ...attrs }) as HTMLTextAreaElement
+  return { node: el('div', { class: 'field-block' }, el('label', { for: input.id }, label), input), input }
 }
 
 function numberField(label: string, value: number, min: number, max: number): Field {
-  const input = el('input', { type: 'number', value: String(value), min: String(min), max: String(max), step: '1' }) as HTMLInputElement
-  return { node: el('div', { class: 'field-block' }, el('label', {}, label), input), input }
+  const input = el('input', { type: 'number', id: fieldId('f'), value: String(value), min: String(min), max: String(max), step: '1' }) as HTMLInputElement
+  return { node: el('div', { class: 'field-block' }, el('label', { for: input.id }, label), input), input }
 }
 
 function selectField(label: string, options: [string, string][], value: string, id?: string): Field {
   const input = el(
     'select',
-    id ? { id } : {},
+    { id: id ?? fieldId('f') },
     ...options.map(([v, t]) => el('option', { value: v, selected: v === value }, t)),
   ) as HTMLSelectElement
-  return { node: el('div', { class: 'field-block' }, el('label', {}, label), input), input }
+  return { node: el('div', { class: 'field-block' }, el('label', { for: input.id }, label), input), input }
 }
 
 function num(f: Field, fallback: number): number {
@@ -1145,7 +1314,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
     epoch: numberField('起点 T0（Unix 秒）', entry?.epoch ?? 0, -2_147_483_648, 2_147_483_647),
     note: field('备注（可空）', entry?.note ?? '', { placeholder: '什么时候换的、恢复码放在哪' }),
   }
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
   const preview = el('div', { class: 'pv', hidden: true }, el('div', { class: 'pv-code mono', id: 'pv-code' }, '······'), el('div', { class: 'pv-cap', id: 'pv-cap' }, ''))
 
   // 恢复码缺口提醒（v1.1 第 4 项）：非阻塞一行提示，渲染在 issuer 字段正下方，
@@ -1460,7 +1629,7 @@ function sheetSettings(): HTMLElement {
       if (cb) cb.checked = false
     }
   })
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
 
   const save = el(
     'button',
@@ -1499,6 +1668,9 @@ function sheetSettings(): HTMLElement {
             msg.textContent = text
             // 报错时停在面板里不自动收起 —— 失败必须被看见，不能一条「已保存」糊弄过去
           }
+          // 两条 OS 副作用（壳层托盘/热键、注册表自启项）各自独立尝试、失败一起报：
+          // 早退会让"热键串写错"连带把用户刚勾的自启项静默丢掉，而库里两项都已经是新值了
+          const faults: string[] = []
           const pushed = await pushShellSettings({
             trayEnabled: next.trayEnabled,
             closeToTray: next.closeToTray,
@@ -1506,19 +1678,44 @@ function sheetSettings(): HTMLElement {
             hotkeyAccelerator: next.hotkeyAccelerator,
           })
           if (pushed.status === 'failed') {
-            showErr(`设置已写入保管库，但壳层未能生效：${pushed.error}（热键串写错或被别的程序占用？改回再存一次。）`)
-            return
+            faults.push(`壳层未能生效：${pushed.error}（热键串写错或被别的程序占用？改回再存一次。）`)
           }
-          if (next.autostartEnabled !== s.autostartEnabled) {
+          // 开机自启：判据是「期望值 vs 本会话确认写到 OS 的值」，不是「新值 vs 库里旧值」。
+          // 库里那份在上一步 persist 里已经变成 next 了，拿它当基准会让第一次失败变成永久失败：
+          // 重开面板什么也没改再保存 → next === 库值 → 判「没变化」→ 静默跳过 → 报「已保存。」
+          // 而注册表从头到尾没被碰过。判定内核见 src/autostart.ts（有纯单测）。
+          const autostartDecision = {
+            stored: s.autostartEnabled,
+            desired: next.autostartEnabled,
+            pending: autostartPending,
+          }
+          let autostartNote = ''
+          if (decideAutostartPush(autostartDecision) === 'write') {
             try {
               await platform.shell.setAutostart(next.autostartEnabled)
+              autostartPending = autostartPendingAfter(autostartDecision, true)
+              autostartNote = next.autostartEnabled ? '开机自启项已写入并确认。' : '开机自启项已移除并确认。'
             } catch (err) {
-              showErr(`设置已写入保管库，但开机自启项未能更新：${err instanceof Error ? err.message : String(err)}`)
-              return
+              // 待补记账必须留下：下一次保存（哪怕什么都没改）会重试写注册表，而不是
+              // 静默跳过再报一次「已保存」
+              autostartPending = autostartPendingAfter(autostartDecision, false)
+              faults.push(
+                `开机自启项未能${next.autostartEnabled ? '写入' : '移除'}：` +
+                  `${err instanceof Error ? err.message : String(err)}`,
+              )
             }
           }
+          // （desired !== stored 时 decideAutostartPush 必然回 'write'，不存在"要求改了却被
+          //  跳过"的分支；待补记账只在尝试失败时留下 —— 两条路径都有纯单测兜着）
+          if (faults.length > 0) {
+            showErr(
+              `设置已写入保管库，但${faults.join('；')}。` +
+                `（库里的期望值已记住：重新点「保存设置」会再试一次，在它成功之前这里不报「已保存」。）`,
+            )
+            return
+          }
           msg.className = 'msg ok'
-          msg.textContent = '已保存。'
+          msg.textContent = autostartNote === '' ? '已保存。' : `已保存。${autostartNote}`
           applyTheme()
           renderTimebase()
           // 存一次不必再点关闭：600ms 后自动收起（若用户已转去别的对话框则不抢）
@@ -1530,16 +1727,30 @@ function sheetSettings(): HTMLElement {
     '保存设置',
   )
 
+  // 设置面板保留完整路径（它是三个路径出口之一），并给一个复制小按钮 ——
+  // 与备份中心同一动作链：复制去文件管理器粘贴，拷走 vault.lotp 就是备份。
   const pathNode = el('p', { class: 'field-hint' }, '正在查询库文件位置…')
+  const pathCopy = el('button', { class: 'copy-mini iconbtn', title: '复制库文件路径', 'aria-label': '复制库文件路径', hidden: true }, icon('i-copy'))
+  pathCopy.addEventListener('click', () => {
+    const text = pathNode.textContent ?? ''
+    const p = text.startsWith('库文件：') ? text.slice('库文件：'.length) : ''
+    if (p === '') return
+    void copyOneTimeCode(p, { clearAfterMs: 0 }).then((r) => {
+      if (r.ok) toast('库文件路径已复制', 'ok')
+      else toast(`复制失败：${r.error ?? '未知原因'}`, 'err')
+    })
+  })
   void platform.vaultPath().then((p) => {
     pathNode.textContent = p ? `库文件：${p}` : '浏览器模式：没有落盘文件'
+    pathCopy.hidden = !p
   })
+  const pathLine = el('div', { class: 'path-line' }, pathNode, pathCopy)
 
   // 加密保管区：未启用给「设定主口令」入口；已启用给 KDF/路径/换主口令
   const vaultSection = model.vaultExists
     ? [
         el('div', { class: 'chips-row' }, el('span', { class: 'chip' }, kdfText)),
-        pathNode,
+        pathLine,
       ]
     : [
         el(
@@ -1615,7 +1826,7 @@ function sheetMaster(): HTMLElement {
   const oldF = el('input', { type: 'password', autocomplete: 'current-password', placeholder: '当前口令' }) as HTMLInputElement
   const newF = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '至少 8 位' }) as HTMLInputElement
   const confirmF = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再输一遍' }) as HTMLInputElement
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
   const btn = el('button', { class: 'btn primary', type: 'button' }, '换口令并重新加密')
   btn.addEventListener('click', () =>
     void (async () => {
@@ -1663,7 +1874,7 @@ function sheetMaster(): HTMLElement {
 function sheetSetMaster(): HTMLElement {
   const newF = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '至少 8 位，建议一句只有你记得住的话' }) as HTMLInputElement
   const confirmF = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再输一遍' }) as HTMLInputElement
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
   const btn = el('button', { class: 'btn primary', type: 'submit' }, '启用加密保管') as HTMLButtonElement
   const form = el(
     'form',
@@ -1756,7 +1967,15 @@ function pickFileText(accept: string): Promise<PickedFile> {
   return new Promise((resolve) => {
     const input = el('input', { type: 'file', accept }) as HTMLInputElement
     input.style.display = 'none'
+    // 原生选择框会抢走窗口焦点：期间不许触发失焦锁（见 src/system-modal.ts）。
+    // settled 保证 enter/exit 成对 —— 反复 exit 会把别的对话框的抑制一起撤掉。
+    let settled = false
+    modalGate.enter()
     const finish = (r: PickedFile): void => {
+      if (settled) return
+      settled = true
+      modalGate.exit()
+      model.lastActivity = Date.now()
       input.remove()
       resolve(r)
     }
@@ -1771,7 +1990,13 @@ function pickFileText(accept: string): Promise<PickedFile> {
     // Chromium 113+ 支持 cancel 事件；用户按 Esc 取消时兑现 Promise
     input.addEventListener('cancel', () => finish({ ok: false, error: null }))
     document.body.appendChild(input)
-    input.click()
+    // click() 若同步抛错，change/cancel 谁都不会来，闸门会悬在半开 —— 失焦锁被永久
+    // 抑制比原来的 bug 更糟，所以这里补一次 finish 把 enter/exit 收平。
+    try {
+      input.click()
+    } catch (err) {
+      finish({ ok: false, error: err instanceof Error ? err.message : String(err) })
+    }
   })
 }
 
@@ -1786,7 +2011,14 @@ function pickFileBytes(accept: string): Promise<PickedBytes> {
   return new Promise((resolve) => {
     const input = el('input', { type: 'file', accept, multiple: true }) as HTMLInputElement
     input.style.display = 'none'
+    // 与 pickFileText 同一条闸门：原生选择框抢焦点不算用户切走（成对撤销见 settled）
+    let settled = false
+    modalGate.enter()
     const finish = (r: PickedBytes): void => {
+      if (settled) return
+      settled = true
+      modalGate.exit()
+      model.lastActivity = Date.now()
       input.remove()
       resolve(r)
     }
@@ -1807,44 +2039,94 @@ function pickFileBytes(accept: string): Promise<PickedBytes> {
     })
     input.addEventListener('cancel', () => finish({ ok: false, error: null }))
     document.body.appendChild(input)
-    input.click()
+    // click() 若同步抛错，change/cancel 谁都不会来，闸门会悬在半开 —— 失焦锁被永久
+    // 抑制比原来的 bug 更糟，所以这里补一次 finish 把 enter/exit 收平。
+    try {
+      input.click()
+    } catch (err) {
+      finish({ ok: false, error: err instanceof Error ? err.message : String(err) })
+    }
   })
 }
 
 /**
- * 文本落盘：showSaveFilePicker 优先（WebView2 = Chromium 内核 + 安全上下文，支持 File System
- * Access API），Blob + a[download] 兜底。兜底路径指定不了目录、也感知不到取消 —— 这是浏览器
- * 下载通道的固有形态，如实处理，不假装保存成功；返回 'saved' 只代表「请求已发出」。
+ * 系统级模态框（原生保存框 / 文件选择框）期间的失焦锁闸门。判定内核在
+ * `src/system-modal.ts`（纯函数、有单测），这里只持有那一枚实例。
  */
-async function saveTextFile(name: string, mime: string, text: string): Promise<'saved' | 'cancelled'> {
-  const picker = (window as unknown as {
-    showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<{
-      createWritable: () => Promise<{ write: (b: Blob) => Promise<void>; close: () => Promise<void> }>
-    }>
-  }).showSaveFilePicker
-  if (typeof picker === 'function') {
-    const ext = name.slice(name.lastIndexOf('.') + 1)
-    try {
-      const handle = await picker({
-        suggestedName: name,
-        types: [{ description: ext.toUpperCase(), accept: { [mime]: [`.${ext}`] } }],
-      })
-      const stream = await handle.createWritable()
-      await stream.write(new Blob([text], { type: mime }))
-      await stream.close()
-      return 'saved'
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return 'cancelled'
-      // 其余失败（权限、实现差异）落到 Blob 下载兜底
-    }
+const modalGate = createModalLockGate()
+
+/**
+ * 在闸门里跑一段会打开系统对话框的流程：期间窗口被 OS 对话框抢走焦点不算「用户切走」，
+ * 不触发失焦锁；无论正常结束、取消还是抛异常都必然撤销抑制（finally），所以用户真的
+ * 开着 lockOnBlur 时它一直有效 —— 这条路径绝不顺手改设置。
+ */
+async function withModalGate<T>(run: () => Promise<T>): Promise<T> {
+  modalGate.enter()
+  try {
+    return await run()
+  } finally {
+    modalGate.exit()
+    // 在对话框里翻文件夹是真实活动：空闲锁从这一刻重新计时，不把对话框耗掉的时间
+    // 算成「用户发呆」而立刻锁屏（那等于用另一种方式踢用户出去）
+    model.lastActivity = Date.now()
   }
+}
+
+/** 原生保存框的真实签名（lib.dom 没有这段类型，按用到的一层声明）。 */
+type FsWritableLike = { write: (data: Blob) => Promise<void>; close: () => Promise<void> }
+type FsHandleLike = { createWritable: () => Promise<FsWritableLike> }
+type FsPickerLike = (options: SavePickerOptions) => Promise<FsHandleLike>
+
+function nativeSavePicker(): FsPickerLike | null {
+  const w = window as unknown as { showSaveFilePicker?: FsPickerLike }
+  if (typeof w.showSaveFilePicker !== 'function') return null
+  // bind(window)：Web API 绑定在 Window 上，裸调用（旧实现就是裸调）可能直接
+  // "Illegal invocation" —— 那会被上层 catch 当成"picker 坏了"悄悄落到下载兜底，
+  // 真机可用性（HANDOFF 遗留 1）就永远验不出来。绑上 this 才给它公平的运行机会。
+  return w.showSaveFilePicker.bind(w)
+}
+
+/** 兜底下载通道：Blob + a[download]。指定不了目录，也感知不到取消 —— 所以只算「已触发」。 */
+function downloadViaAnchor(name: string, mime: string, text: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: mime }))
   const a = el('a', { href: url, download: name })
   document.body.appendChild(a)
   a.click()
   a.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
-  return 'saved'
+}
+
+/**
+ * 文本落盘（三态判定在 `src/save.ts`，这里是平台适配层）：showSaveFilePicker 优先
+ * （WebView2 = Chromium 内核 + 安全上下文，支持 File System Access API），Blob + a[download]
+ * 兜底。返回值只在 picker 走完 close() 时才是 'saved'；兜底路径是 'requested'，
+ * 调用方必须按 `saveOutcomeText` 的文案说人话，不许把「已触发下载」讲成「已保存」。
+ */
+async function saveTextFile(name: string, mime: string, text: string): Promise<SaveOutcome> {
+  const picker = nativeSavePicker()
+  return await withModalGate(() =>
+    saveTextFileCore(name, mime, text, {
+      picker: picker
+        ? async (options: SavePickerOptions): Promise<SaveFileHandle> => {
+            const handle = await picker(options)
+            return {
+              createWritable: async (): Promise<SaveWritable> => {
+                const stream = await handle.createWritable()
+                return {
+                  write: async (payload: SavePayload): Promise<void> => {
+                    await stream.write(new Blob([payload.text], { type: payload.mime }))
+                  },
+                  close: async (): Promise<void> => {
+                    await stream.close()
+                  },
+                }
+              },
+            }
+          }
+        : null,
+      download: downloadViaAnchor,
+    }),
+  )
 }
 
 // —— 导入并排 ——（查重键 / planImport / migrationCandidates 的实现在 src/core/import.ts；
@@ -1872,6 +2154,22 @@ function renderBackup(): void {
   )
   if (model.vaultExists) {
     host.appendChild(el('div', { class: 'section-caps caps' }, '库文件'))
+    // 「看库文件位置」从 4 秒 toast 改成常驻路径行 + 复制按钮：『首选备份 = 拷走
+    // vault.lotp』这条动作链在界面内闭合，不用用户掐着秒去读 toast。
+    const pathText = el('span', { class: 'path-text mono', id: 'backup-path' }, '正在查询库文件位置…')
+    const copyBtn = el('button', { class: 'btn small', id: 'btn-copy-path', title: '复制库文件完整路径' }, icon('i-copy'), '复制路径')
+    copyBtn.addEventListener('click', () => {
+      const p = pathText.textContent ?? ''
+      if (p === '' || p.startsWith('正在查询') || p.startsWith('浏览器模式')) {
+        toast('还没有可复制的库文件路径', 'warn')
+        return
+      }
+      // 路径不是机密：clearAfterMs=0 = 不安排自动覆盖（复用既有剪贴板通路，不新增 Rust 面）
+      void copyOneTimeCode(p, { clearAfterMs: 0 }).then((r) => {
+        if (r.ok) toast('库文件路径已复制', 'ok')
+        else toast(`复制失败：${r.error ?? '未知原因'}`, 'err')
+      })
+    })
     host.appendChild(
       el(
         'div',
@@ -1882,14 +2180,13 @@ function renderBackup(): void {
           { class: 'opt-body' },
           el('div', { class: 'opt-t' }, '库文件快照（.lotp）'),
           el('div', { class: 'opt-d' }, '在文件管理器里把 vault.lotp 复制到 U 盘或另一块盘 —— 整份是密文。'),
-        ),
-        el(
-          'button',
-          { class: 'btn small opt-go', onclick: () => void platform.vaultPath().then((p) => toast(p ?? '浏览器模式：没有落盘文件', 'ok')) },
-          '看库文件位置',
+          el('div', { class: 'path-row' }, pathText, copyBtn),
         ),
       ),
     )
+    void platform.vaultPath().then((p) => {
+      pathText.textContent = p ?? '浏览器模式：没有落盘文件'
+    })
   } else {
     host.appendChild(
       el(
@@ -1990,30 +2287,33 @@ function sheetImport(): HTMLElement {
 
 function showImportChooser(stage: HTMLElement): void {
   clear(stage)
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
+  // 三张来源卡是**原生 button**（不是带 onclick 的 div）：键盘 Tab 可达、Enter/Space
+  // 原生激活，读屏念的是按钮角色。io-check/release-check 用 `.dialog .opt` 按文本找卡
+  // 再 .click() —— class 与文本保持不变，照样走通。
   stage.appendChild(
     el(
-      'div',
-      { class: 'opt', style: 'cursor:pointer', onclick: () => void runAegisImport(stage) },
-      el('span', { class: 'opt-icon' }, icon('i-file')),
+      'button',
+      { class: 'opt opt-btn', type: 'button', onclick: () => void runAegisImport(stage) },
+      el('span', { class: 'opt-icon', 'aria-hidden': 'true' }, icon('i-file')),
       el(
-        'div',
+        'span',
         { class: 'opt-body' },
-        el('div', { class: 'opt-t' }, 'Aegis 备份文件（.json）'),
-        el('div', { class: 'opt-d' }, '明文与加密 vault 都收，加密的需要备份口令。比 Aegis 官方更严：缺 period/algo/digits 的条目会点名拒收。'),
+        el('span', { class: 'opt-t' }, 'Aegis 备份文件（.json）'),
+        el('span', { class: 'opt-d' }, '明文与加密 vault 都收，加密的需要备份口令。比 Aegis 官方更严：缺 period/algo/digits 的条目会点名拒收。'),
       ),
     ),
   )
   stage.appendChild(
     el(
-      'div',
-      { class: 'opt', style: 'cursor:pointer', onclick: () => showMigrationInput(stage) },
-      el('span', { class: 'opt-icon' }, icon('i-qr')),
+      'button',
+      { class: 'opt opt-btn', type: 'button', onclick: () => showMigrationInput(stage) },
+      el('span', { class: 'opt-icon', 'aria-hidden': 'true' }, icon('i-qr')),
       el(
-        'div',
+        'span',
         { class: 'opt-body' },
-        el('div', { class: 'opt-t' }, 'Google 迁移链接 / data 文本'),
-        el('div', { class: 'opt-d' }, 'otpauth-migration://offline?data=… 或裸 Base64；可多行粘贴或选 .txt。'),
+        el('span', { class: 'opt-t' }, 'Google 迁移链接 / data 文本'),
+        el('span', { class: 'opt-d' }, 'otpauth-migration://offline?data=… 或裸 Base64；可多行粘贴或选 .txt。'),
       ),
     ),
   )
@@ -2021,14 +2321,14 @@ function showImportChooser(stage: HTMLElement): void {
   // tools/io-check.ps1 的 [2]/[3] 段按这两个词在卡里找目标，不能被这卡截胡。
   stage.appendChild(
     el(
-      'div',
-      { class: 'opt', style: 'cursor:pointer', onclick: () => void runQrImport(stage) },
-      el('span', { class: 'opt-icon' }, icon('i-import')),
+      'button',
+      { class: 'opt opt-btn', type: 'button', onclick: () => void runQrImport(stage) },
+      el('span', { class: 'opt-icon', 'aria-hidden': 'true' }, icon('i-import')),
       el(
-        'div',
+        'span',
         { class: 'opt-body' },
-        el('div', { class: 'opt-t' }, '二维码图片（.png / .jpg）'),
-        el('div', { class: 'opt-d' }, '从截图或相册导出的图片里识别 otpauth:// 与 GA 迁移链接，可多选；解码在本机 WebAssembly 里跑，不上传。'),
+        el('span', { class: 'opt-t' }, '二维码图片（.png / .jpg）'),
+        el('span', { class: 'opt-d' }, '从截图或相册导出的图片里识别 otpauth:// 与 GA 迁移链接，可多选；解码在本机 WebAssembly 里跑，不上传。'),
       ),
     ),
   )
@@ -2128,7 +2428,7 @@ function showAegisPassStage(stage: HTMLElement, fileText: string): void {
     },
     '显示',
   )
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
   const btn = el('button', { class: 'btn primary', type: 'submit' }, '解密并读取') as HTMLButtonElement
   const form = el(
     'form',
@@ -2171,7 +2471,7 @@ function showMigrationInput(stage: HTMLElement): void {
     rows: '6',
     placeholder: 'otpauth-migration://offline?data=…\n也可以每行一段裸 data Base64（兼容裸 + 与 %2B 两种 percent 形态）',
   }) as HTMLTextAreaElement
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
 
   const runParse = (): void => {
     const lines = ta.value
@@ -2411,14 +2711,14 @@ function showAegisPassForm(stage: HTMLElement): void {
   clear(stage)
   const entries = model.payload?.entries ?? []
   if (entries.length === 0) {
-    stage.appendChild(el('p', { class: 'msg err' }, '库里还没有条目可导出。'))
+    stage.appendChild(el('p', { class: 'msg err', role: 'alert' }, '库里还没有条目可导出。'))
     return
   }
   if (!platform.aegis.available) {
     stage.appendChild(
       el(
         'p',
-        { class: 'msg err', style: 'white-space:normal' },
+        { class: 'msg err', role: 'alert', style: 'white-space:normal' },
         '浏览器模式没有 Aegis 加解密通道（scrypt 与双层 AES-256-GCM 在桌面壳的 Rust 侧）。加密导出请用桌面版；「Aegis 明文 JSON」出口不受影响。',
       ),
     )
@@ -2426,7 +2726,7 @@ function showAegisPassForm(stage: HTMLElement): void {
   }
   const pass = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '给这份备份文件设口令（至少 8 位）' }) as HTMLInputElement
   const confirm = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '再输一遍' }) as HTMLInputElement
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
   const form = el(
     'form',
     {
@@ -2469,7 +2769,7 @@ function showAegisPassForm(stage: HTMLElement): void {
 
 function showAegisConfirm(stage: HTMLElement, dbJson: unknown, excluded: readonly Exclusion[], passphrase: string): void {
   clear(stage)
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
   const btn = el('button', { class: 'btn primary', type: 'button' }, '加密并保存…') as HTMLButtonElement
   const know =
     excluded.length > 0
@@ -2503,14 +2803,26 @@ function showAegisConfirm(stage: HTMLElement, dbJson: unknown, excluded: readonl
         try {
           const container = await platform.aegis.encryptVault(JSON.stringify(dbJson), passphrase)
           const name = `aegis-backup-${todayStamp()}.json`
-          const saved = await saveTextFile(name, 'application/json', container)
-          if (saved === 'cancelled') {
+          const outcome = await saveTextFile(name, 'application/json', container)
+          const copy = saveOutcomeText(outcome, name)
+          const retry = (): void => {
             btn.disabled = gate()
             btn.textContent = '加密并保存…'
+          }
+          // 取消 = 静默回到可重试；兜底下载 = 只说「已触发」，两者都不算备份完成、
+          // 都不关对话框（关了就等于告诉用户"事情办完了"）
+          if (copy === null) {
+            retry()
+            return
+          }
+          if (outcome !== 'saved') {
+            msg.className = 'msg warn'
+            msg.textContent = copy
+            retry()
             return
           }
           closeDialog()
-          toast(`已保存 ${name} —— 建议立刻用「导入」回读这份文件验证一次`, 'ok')
+          toast(`${copy} —— 建议立刻用「导入」回读这份文件验证一次`, 'ok')
         } catch (err) {
           msg.className = 'msg err'
           msg.textContent = err instanceof Error ? err.message : String(err)
@@ -2530,12 +2842,12 @@ function sheetExportMigration(): HTMLElement {
   )
   const entries = model.payload?.entries ?? []
   if (entries.length === 0) {
-    stage.appendChild(el('p', { class: 'msg err' }, '库里还没有条目可导出。'))
+    stage.appendChild(el('p', { class: 'msg err', role: 'alert' }, '库里还没有条目可导出。'))
     return dialog
   }
   const res = encodeMigrationUri(entries, { batchId: newBatchId() })
   if (!res.ok) {
-    stage.appendChild(el('p', { class: 'msg err' }, res.error))
+    stage.appendChild(el('p', { class: 'msg err', role: 'alert' }, res.error))
     return dialog
   }
   const masked = `otpauth-migration://offline?data=••••（共 ${res.uri.length} 字符，内容是未加密种子）`
@@ -2579,7 +2891,7 @@ function sheetExportMigration(): HTMLElement {
     qrImg,
     el('p', { class: 'pv-cap', style: 'color:var(--warn);font-weight:600' }, '二维码内容即未加密种子本体 —— 注意周围环境（旁观者 / 屏摄 / 投屏）'),
   )
-  const qrMsg = el('p', { class: 'msg err', hidden: true })
+  const qrMsg = el('p', { class: 'msg err', role: 'alert', hidden: true })
   let qrShown = false
   const hideQr = (): void => {
     qrImg.removeAttribute('src') // 从 DOM 撤掉 dataURL：里面就是种子本体
@@ -2662,9 +2974,12 @@ function sheetExportMigration(): HTMLElement {
     'click',
     () =>
       void (async () => {
-        const saved = await saveTextFile(`otpauth-migration-${todayStamp()}.txt`, 'text/plain', `${res.uri}\n`)
-        if (saved === 'cancelled') return
-        toast('已保存迁移链接 .txt —— 内容是未加密种子，按口令同等级对待', 'ok')
+        const name = `otpauth-migration-${todayStamp()}.txt`
+        const outcome = await saveTextFile(name, 'text/plain', `${res.uri}\n`)
+        const copy = saveOutcomeText(outcome, name)
+        // 取消就静默留在对话框里；兜底下载只报「已触发」，措辞跟着判定走，不冒充落盘确认
+        if (copy === null) return
+        toast(`${copy} —— 内容是未加密种子，按口令同等级对待`, outcome === 'saved' ? 'ok' : 'warn')
       })(),
   )
   return dialog
@@ -2679,15 +2994,15 @@ function sheetExportPlain(): HTMLElement {
   )
   const entries = model.payload?.entries ?? []
   if (entries.length === 0) {
-    stage.appendChild(el('p', { class: 'msg err' }, '库里还没有条目可导出。'))
+    stage.appendChild(el('p', { class: 'msg err', role: 'alert' }, '库里还没有条目可导出。'))
     return dialog
   }
   const build = buildAegisDbJson(entries, { newUuid })
   if (!build.ok) {
-    stage.appendChild(el('p', { class: 'msg err' }, build.error))
+    stage.appendChild(el('p', { class: 'msg err', role: 'alert' }, build.error))
     return dialog
   }
-  const msg = el('p', { class: 'msg' })
+  const msg = msgSlot()
   const btn = el('button', { class: 'btn primary', type: 'button' }, '保存明文文件…') as HTMLButtonElement
   const plainKnow = checkboxRow('我明确需要明文文件并知晓其中是未加密种子', '拿到这份文件的任何人（包括同步盘、回收站）都能直接算码', false)
   const know =
@@ -2720,10 +3035,24 @@ function sheetExportPlain(): HTMLElement {
     () =>
       void (async () => {
         const name = `aegis-plain-backup-${todayStamp()}.json`
-        const saved = await saveTextFile(name, 'application/json', buildAegisPlainFile(build.dbJson))
-        if (saved === 'cancelled') return
+        const outcome = await saveTextFile(name, 'application/json', buildAegisPlainFile(build.dbJson))
+        const copy = saveOutcomeText(outcome, name)
+        const retry = (): void => {
+          btn.disabled = gate()
+          btn.textContent = '保存明文文件…'
+        }
+        if (copy === null) {
+          retry()
+          return
+        }
+        if (outcome !== 'saved') {
+          msg.className = 'msg warn'
+          msg.textContent = copy
+          retry()
+          return
+        }
         closeDialog()
-        toast(`已保存 ${name} —— 这是未加密种子本体，别放同步盘；建议用完即删`, 'ok')
+        toast(`${copy} —— 这是未加密种子本体，别放同步盘；建议用完即删`, 'ok')
       })(),
   )
   return dialog
@@ -2749,9 +3078,13 @@ function renderLocked(): void {
 }
 
 function applyTheme(): void {
-  const theme = model.payload?.settings.theme ?? 'system'
-  if (theme === 'system') document.documentElement.removeAttribute('data-theme')
-  else document.documentElement.setAttribute('data-theme', theme)
+  // 主题三态：light（出厂/兜底）、dark、system（跟系统）。首帧由 index.html 的
+  // data-theme="light" 钉住 —— 库没解锁读不到设置时一律浅色兜底，解锁后按库值应用；
+  // 显式选了 system/dark 的用户解锁前会短暂浅色，这是「不新增 localStorage 偏好层」
+  // 的既定取舍（那层会跟加密库状态分叉）。system 不再删属性而是显式标记，
+  // CSS 只在 data-theme=system|dark 下走深色 —— 首帧预绘制不可能再是暗底。
+  const theme = model.payload?.settings.theme ?? 'light'
+  document.documentElement.setAttribute('data-theme', theme)
 }
 
 // ---------------------------------------------------------------- 循环与事件
@@ -2773,13 +3106,17 @@ function startLoops(): void {
     window.addEventListener(ev, mark, { passive: true })
   }
 
+  // 系统对话框（原生保存框 / 文件选择框）抢焦点不是「用户切走」：modalGate 期间抑制失焦锁，
+  // 对话框一关（含取消与异常）就撤销 —— 用户真开着的 lockOnBlur 一点没被动过。
   window.addEventListener('blur', () => {
-    if (model.vaultExists && model.payload?.settings.lockOnBlur) void doLock()
+    if (!model.vaultExists || !model.payload?.settings.lockOnBlur) return
+    if (!modalGate.shouldLockOnBlur()) return
+    void doLock()
   })
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      if (model.vaultExists && model.payload?.settings.lockOnBlur) void doLock()
+      if (model.vaultExists && model.payload?.settings.lockOnBlur && modalGate.shouldLockOnBlur()) void doLock()
     } else {
       // 从睡眠/切回来：墙钟可能已经飘了一个量级，立刻重新对表
       mark()
@@ -2835,12 +3172,10 @@ async function boot(): Promise<void> {
   // 托盘菜单「立即上锁」的通路：壳层 emit → 这里 doLock()。
   // doLock 对未设防会话与锁定屏本就 no-op，收到多余请求不会误动作。
   void platform.shell.onLock(() => void doLock())
-  void platform.vaultPath().then((p) => {
+  void platform.vaultPath().then(() => {
     const node = $('foot-path')
-    if (node) {
-      node.textContent = p ?? '浏览器模式：没有落盘文件'
-      if (p) node.className = 'mono foot-path'
-    }
+    // 主列表脚注保持通用文案（不写绝对路径）：boot 时不再用真实路径覆盖它
+    if (node) node.textContent = '数据只存在这台电脑的应用数据目录 · 完整路径在「备份中心」与「设置」里'
   })
   try {
     const [status, label] = await Promise.all([platform.vault.status(), platform.kdfLabel()])

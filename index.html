@@ -1,5 +1,8 @@
 <!doctype html>
-<html lang="zh-CN">
+<!-- data-theme="light" 钉在最早的节点上：JS（app.ts boot）要等 IPC 才能读到库内设置，
+     首帧绝不能跟着系统深色预绘制成暗底再闪白。库未解锁/没读到设置时一律浅色兜底，
+     解锁后 applyTheme 按库值切 light/dark/system（system 由 CSS 的 prefers-color-scheme 接管）。 -->
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
