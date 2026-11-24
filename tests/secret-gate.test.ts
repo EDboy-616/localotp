@@ -76,6 +76,7 @@ function fixtures(): Fixture[] {
   return [
     // ── 必须报 ──
     { name: 's1-upper.txt', content: `密钥：${FAKE}\n`, expect: 'S1' },
+    { name: 's1-recovery-field.txt', content: `recoveryCodes=${fakeSeed(48)}\n`, expect: 'S1' },
     { name: 's1-lower.txt', content: `key ${FAKE.toLowerCase()} end\n`, expect: 'S1' },
     { name: 's1-space.txt', content: `key ${groupEvery(FAKE.toLowerCase(), 5, ' ')} end\n`, expect: 'S1' },
     { name: 's1-hyphen.txt', content: `key=${groupEvery(FAKE.toLowerCase(), 4, '-')}\n`, expect: 'S1' },
@@ -172,6 +173,7 @@ function runGateWithStdin(input: string): GateRun {
     const stdout = execFileSync('node', ['scripts/check-no-secret.mjs', '--stdin'], {
       cwd: ROOT,
       encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
       input,
     })
     return { status: 0, stdout, stderr: '' }
@@ -184,7 +186,7 @@ function runGateWithStdin(input: string): GateRun {
 /** 全仓模式（无参数 → git ls-files），与 pnpm check:secrets 同一条命令路径。 */
 function runGateWholeRepo(): GateRun {
   try {
-    const stdout = execFileSync('node', ['scripts/check-no-secret.mjs'], { cwd: ROOT, encoding: 'utf8' })
+    const stdout = execFileSync('node', ['scripts/check-no-secret.mjs'], { cwd: ROOT, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
     return { status: 0, stdout, stderr: '' }
   } catch (err) {
     const e = err as { status?: number; stdout?: unknown; stderr?: unknown }
@@ -226,6 +228,17 @@ describe('泄密闸门 —— 负向夹具必须报、演示常量必须放行',
     expect(r.stderr).not.toContain(FAKE)
     expect(r.stderr).not.toContain(FAKE.toLowerCase())
     expect(r.stderr).toContain('只报长度不回显')
+  })
+
+  it('恢复码字段名不开白名单，合成 Base32 仍报 S1 且不回显', () => {
+    const code = fakeSeed(48)
+    const p = join(dir, 'recovery-codes.txt')
+    writeFileSync(p, `recoveryCodes=${code}\n`, 'utf8')
+    const r = runGateWithStdin(p)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toMatch(/S1 /)
+    expect(r.stderr).not.toContain(code)
+    expect(r.stderr).toMatch(/长度.*48|48.*长度/)
   })
 
   it('闸门扫全仓仍然通过（改了判据不能把仓库扫红）', () => {

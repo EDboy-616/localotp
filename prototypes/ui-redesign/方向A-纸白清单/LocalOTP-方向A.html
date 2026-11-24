@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LocalOTP · 纸白清单</title>
+<style>
+:root{
+  --bg:#f6f5f1; --surface:#fffefb; --surface-2:#f1f2ed; --fg:#18211f; --muted:#5b6662; --faint:#65706c;
+  --line:#e2e4dd; --accent:#0f766e; --accent-soft:#e5f2ef; --danger:#b42318;
+  --font-body:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+  --font-code:"Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  --radius:14px; --shadow:0 18px 60px rgba(31,42,38,.10);
+}
+*{box-sizing:border-box} html,body{margin:0;min-height:100%;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:14px}
+button,input{font:inherit} button{cursor:pointer} button:focus-visible,input:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 34%,transparent);outline-offset:2px}
+.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.app{min-height:100vh;display:flex;flex-direction:column}
+.top{height:76px;display:flex;align-items:center;gap:24px;padding:0 40px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--surface) 82%,transparent)}
+.brand{display:flex;align-items:center;gap:11px;min-width:190px}
+.brand-mark{width:30px;height:30px;border-radius:9px;background:var(--fg);display:grid;place-items:center;color:var(--surface)}
+.brand-mark svg{width:18px;height:18px;stroke-width:1.8}
+.brand-name{font-weight:600;font-size:16px;letter-spacing:-.01em}
+.search{position:relative;flex:1;max-width:520px}
+.search .icon{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--faint)}
+.search input{width:100%;height:42px;border:1px solid var(--line);border-radius:11px;background:var(--surface);padding:0 14px 0 42px;color:var(--fg)}
+.search input::placeholder{color:var(--faint)}
+.actions{display:flex;align-items:center;gap:8px;margin-left:auto}
+.icon-btn{width:40px;height:40px;border:0;border-radius:10px;background:transparent;color:var(--muted);display:grid;place-items:center}
+.icon-btn:hover{background:var(--surface-2);color:var(--fg)}
+.btn{height:42px;border:1px solid var(--line);border-radius:11px;background:var(--surface);color:var(--fg);padding:0 16px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:550}
+.btn:hover{background:var(--surface-2)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:white}
+.btn.primary:hover{background:#0b655e}
+main{width:min(940px,calc(100% - 64px));margin:0 auto;padding:54px 0 40px;flex:1}
+.page-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:22px}
+h1{margin:0;font-size:26px;line-height:1.2;letter-spacing:-.02em;font-weight:600}
+.count{color:var(--faint);font-size:13px;margin-left:9px;font-weight:400}
+.status{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-size:12px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.list{border-top:1px solid var(--line)}
+.row{position:relative;display:grid;grid-template-columns:minmax(220px,1fr) auto 92px 36px;align-items:center;gap:24px;min-height:92px;padding:12px 8px 12px 4px;border-bottom:1px solid var(--line)}
+.row:hover{background:color-mix(in srgb,var(--surface) 70%,transparent)}
+.identity{display:flex;align-items:center;gap:14px;min-width:0}
+.mono{width:38px;height:38px;border-radius:11px;background:var(--surface-2);color:var(--muted);display:grid;place-items:center;font-size:13px;font-weight:600;flex:none}
+.names{min-width:0}
+.issuer{font-size:15px;font-weight:550;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.account{font-size:12.5px;color:var(--muted);line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.code-btn{border:0;background:transparent;padding:8px 10px;border-radius:9px;display:flex;align-items:center;gap:12px;color:var(--fg)}
+.code-btn:hover{background:var(--surface-2)}
+.code{font-family:var(--font-code);font-size:29px;line-height:1;letter-spacing:.055em;font-variant-numeric:tabular-nums;font-weight:500}
+.copy-ic{color:var(--faint);width:16px;height:16px;opacity:0;transition:opacity .15s}
+.code-btn:hover .copy-ic,.code-btn:focus-visible .copy-ic{opacity:1}
+.timer{display:flex;align-items:center;justify-content:flex-end;gap:9px;color:var(--muted);font-family:var(--font-code);font-size:12px}
+.ring{--p:64;width:22px;height:22px;border-radius:50%;background:conic-gradient(var(--accent) calc(var(--p)*1%),var(--line) 0);display:grid;place-items:center}
+.ring:after{content:"";width:16px;height:16px;border-radius:50%;background:var(--bg)}
+.more{position:relative}
+.more-btn{width:34px;height:34px;border:0;border-radius:9px;background:transparent;color:var(--faint);display:grid;place-items:center}
+.more-btn:hover{background:var(--surface-2);color:var(--fg)}
+.menu{position:absolute;right:0;top:38px;z-index:5;min-width:132px;padding:6px;border:1px solid var(--line);border-radius:11px;background:var(--surface);box-shadow:0 12px 34px rgba(24,33,31,.12)}
+.menu[hidden]{display:none}
+.menu button{display:block;width:100%;border:0;background:transparent;text-align:left;padding:9px 10px;border-radius:7px;color:var(--fg);font-size:13px}
+.menu button:hover{background:var(--surface-2)} .menu button.danger{color:var(--danger)}
+.empty{padding:80px 20px;text-align:center;color:var(--muted)}
+footer{width:min(940px,calc(100% - 64px));margin:0 auto;padding:20px 0 28px;display:flex;align-items:center;justify-content:space-between;color:var(--faint);font-size:12px}
+.foot-actions{display:flex;gap:18px}
+.link-btn{border:0;background:transparent;color:var(--muted);padding:4px 0;min-height:24px;font-size:12px}
+.link-btn:hover{color:var(--fg)}
+.toast{position:fixed;left:50%;bottom:30px;transform:translate(-50%,12px);padding:11px 16px;border-radius:10px;background:var(--fg);color:var(--surface);font-size:13px;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:50}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+dialog{width:min(440px,calc(100% - 32px));border:1px solid var(--line);border-radius:18px;background:var(--surface);color:var(--fg);padding:0;box-shadow:var(--shadow)}
+dialog::backdrop{background:rgba(24,33,31,.24);backdrop-filter:blur(3px)}
+.dialog-head{display:flex;align-items:center;justify-content:space-between;padding:22px 24px 0}
+.dialog-head h2{font-size:18px;margin:0;letter-spacing:-.01em}
+.dialog-body{padding:20px 24px 24px}
+.field{display:block;margin-bottom:16px}
+.field span{display:block;font-size:12.5px;color:var(--muted);margin-bottom:7px}
+.field input{width:100%;height:42px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px;color:var(--fg)}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:22px}
+.setting-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 0;border-bottom:1px solid var(--line)}
+.setting-row:last-of-type{border-bottom:0}
+.setting-row strong{display:block;font-size:14px;font-weight:550}
+.setting-row small{display:block;color:var(--muted);margin-top:3px;font-size:12px}
+.switch{appearance:none;width:38px;height:22px;border-radius:20px;background:var(--line);position:relative;transition:background-color .15s;flex:none;cursor:pointer}
+.switch:after{content:"";position:absolute;width:16px;height:16px;left:3px;top:3px;border-radius:50%;background:white;box-shadow:0 1px 3px rgba(0,0,0,.18);transition:.15s}
+.switch:checked{background:var(--accent)} .switch:checked:after{transform:translateX(16px)}
+.lock-screen{position:fixed;inset:0;background:var(--bg);display:grid;place-items:center;z-index:40}
+.lock-screen[hidden]{display:none}
+.lock-card{text-align:center}
+.lock-card .brand-mark{margin:0 auto 18px;width:46px;height:46px;border-radius:14px}
+.lock-card h2{font-size:22px;margin:0 0 8px} .lock-card p{color:var(--muted);margin:0 0 22px}
+@media(max-width:760px){.top{padding:0 20px;gap:12px}.brand{min-width:auto}.brand-name{display:none}.search{max-width:none}main,footer{width:calc(100% - 40px)}.row{grid-template-columns:minmax(112px,1fr) auto 30px;gap:10px}.issuer,.account{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.4}.timer{display:none}.code{font-size:25px}.copy-ic{display:none}footer{gap:12px}.status{display:none}}
+</style>
+</head>
+<body data-variant="纸白清单">
+<svg class="sprite" aria-hidden="true"><defs>
+<symbol id="i-brand" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v5h4M10 12h5M10 16h5"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--surface)"/><circle cx="15" cy="17" r="2.5" fill="var(--surface)"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="i-backup" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 15v5h14v-5"/></symbol>
+</defs></svg>
+<div class="app">
+  <header class="top">
+    <div class="brand"><div class="brand-mark"><svg class="icon"><use href="#i-brand"/></svg></div><div class="brand-name">LocalOTP</div></div>
+    <label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" placeholder="搜索" aria-label="搜索验证码"></label>
+    <div class="actions">
+      <button class="icon-btn" id="lock" aria-label="立即上锁" title="立即上锁"><svg class="icon"><use href="#i-lock"/></svg></button>
+      <button class="icon-btn" data-open-settings aria-label="设置" title="设置"><svg class="icon"><use href="#i-settings"/></svg></button>
+      <button class="btn primary" id="add"><svg class="icon"><use href="#i-plus"/></svg>添加</button>
+    </div>
+  </header>
+  <main>
+    <div class="page-head"><h1>验证码<span class="count" id="count">6 条</span></h1><span class="status"><span class="dot"></span>离线可用</span></div>
+    <section class="list" id="list" aria-label="验证码列表"></section>
+  </main>
+  <footer><span>本地保管 · 数据不出这台电脑</span><div class="foot-actions"><button class="link-btn" id="backup">备份</button><button class="link-btn" data-open-settings>设置</button></div></footer>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<div class="lock-screen" id="lockScreen" hidden><div class="lock-card"><div class="brand-mark"><svg class="icon"><use href="#i-brand"/></svg></div><h2>LocalOTP 已锁定</h2><p>验证码已隐藏</p><button class="btn primary" id="unlock">解锁</button></div></div>
+<dialog id="addDialog">
+  <form id="addForm">
+    <div class="dialog-head"><h2>添加验证码</h2><button type="button" class="icon-btn" data-close aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></div>
+    <div class="dialog-body">
+      <label class="field"><span>名称</span><input name="issuer" required placeholder="例如 GitHub"></label>
+      <label class="field"><span>账号</span><input name="account" required placeholder="例如 demo@example.com"></label>
+      <label class="field"><span>密钥</span><input name="secret" required autocomplete="off" placeholder="粘贴密钥或 otpauth 链接"></label>
+      <div class="dialog-actions"><button type="button" class="btn" data-close>取消</button><button class="btn primary" type="submit">保存</button></div>
+    </div>
+  </form>
+</dialog>
+<dialog id="settingsDialog">
+  <div class="dialog-head"><h2>设置</h2><button class="icon-btn" data-close aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></div>
+  <div class="dialog-body">
+    <label class="setting-row"><span><strong>失焦锁定</strong><small>切换窗口后隐藏验证码</small></span><input class="switch" type="checkbox" checked></label>
+    <label class="setting-row"><span><strong>自动清除剪贴板</strong><small>复制 15 秒后覆盖</small></span><input class="switch" type="checkbox" checked></label>
+    <label class="setting-row"><span><strong>开机自启</strong><small>登录 Windows 后启动</small></span><input class="switch" type="checkbox"></label>
+    <div class="dialog-actions"><button class="btn" id="settingsBackup"><svg class="icon"><use href="#i-backup"/></svg>备份中心</button><button class="btn primary" data-close>完成</button></div>
+  </div>
+</dialog>
+<dialog id="backupDialog">
+  <div class="dialog-head"><h2>备份中心</h2><button class="icon-btn" data-close aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></div>
+  <div class="dialog-body"><p style="margin:0;color:var(--muted);line-height:1.7">加密备份可迁移到另一台电脑。迁移链接与明文文件包含未加密种子。</p><div class="dialog-actions"><button class="btn" id="importBtn">导入</button><button class="btn primary" id="exportBtn">导出加密备份</button></div></div>
+</dialog>
+<script>
+const entries=[
+ {id:1,issuer:'GitHub',account:'demo@github.com',code:'482 913',remain:18},
+ {id:2,issuer:'Google',account:'demo@example.com',code:'731 204',remain:27},
+ {id:3,issuer:'Microsoft',account:'demo@outlook.com',code:'905 661',remain:9},
+ {id:4,issuer:'AWS',account:'demo-account',code:'246 880',remain:22},
+ {id:5,issuer:'Cloudflare',account:'demo@example.com',code:'618 337',remain:14},
+ {id:6,issuer:'Binance',account:'demo-user',code:'574 092',remain:4}
+];
+const list=document.getElementById('list'),count=document.getElementById('count'),search=document.getElementById('search'),toast=document.getElementById('toast');
+let toastTimer;
+function notify(text){toast.textContent=text;toast.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove('show'),1600)}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function render(){const q=search.value.trim().toLowerCase();const rows=entries.filter(e=>(e.issuer+' '+e.account).toLowerCase().includes(q));count.textContent=rows.length+' 条';list.innerHTML=rows.length?rows.map(e=>`<article class="row" data-id="${e.id}"><div class="identity"><div class="mono">${escapeHtml(e.issuer.slice(0,1).toUpperCase())}</div><div class="names"><div class="issuer">${escapeHtml(e.issuer)}</div><div class="account">${escapeHtml(e.account)}</div></div></div><button class="code-btn" data-copy="${e.id}" aria-label="复制 ${escapeHtml(e.issuer)} 验证码"><span class="code">${escapeHtml(e.code)}</span><svg class="icon copy-ic"><use href="#i-copy"/></svg></button><div class="timer"><span class="ring" style="--p:${Math.round(e.remain/30*100)}"></span><span>${e.remain}s</span></div><div class="more"><button class="more-btn" data-more="${e.id}" aria-label="更多操作"><svg class="icon"><use href="#i-more"/></svg></button><div class="menu" hidden><button data-edit="${e.id}">编辑</button><button data-copy-link="${e.id}">复制链接</button><button class="danger" data-delete="${e.id}">删除</button></div></div></article>`).join(''):'<div class="empty">没有匹配的验证码</div>'}
+async function copyText(text){try{await navigator.clipboard.writeText(text)}catch(e){const t=document.createElement('textarea');t.value=text;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove()}}
+list.addEventListener('click',async ev=>{const copy=ev.target.closest('[data-copy]');if(copy){const e=entries.find(x=>x.id===+copy.dataset.copy);await copyText(e.code.replace(/\s/g,''));notify('已复制');return}const more=ev.target.closest('[data-more]');if(more){const menu=more.parentElement.querySelector('.menu');const wasHidden=menu.hidden;document.querySelectorAll('.menu').forEach(m=>m.hidden=true);menu.hidden=!wasHidden;return}const del=ev.target.closest('[data-delete]');if(del){const i=entries.findIndex(x=>x.id===+del.dataset.delete);entries.splice(i,1);render();notify('已删除');return}const link=ev.target.closest('[data-copy-link]');if(link){const e=entries.find(x=>x.id===+link.dataset.copyLink);await copyText('otpauth://totp/'+encodeURIComponent(e.issuer)+'?secret=DEMOONLY');notify('链接已复制');return}const edit=ev.target.closest('[data-edit]');if(edit){const e=entries.find(x=>x.id===+edit.dataset.edit);document.getElementById('addDialog').showModal();const f=document.getElementById('addForm');f.issuer.value=e.issuer;f.account.value=e.account;f.secret.value='DEMOONLY';f.dataset.edit=e.id}else{document.querySelectorAll('.menu').forEach(m=>m.hidden=true)}});
+search.addEventListener('input',render);
+document.getElementById('add').onclick=()=>{const f=document.getElementById('addForm');f.reset();delete f.dataset.edit;document.getElementById('addDialog').showModal()};
+document.getElementById('addForm').addEventListener('submit',ev=>{ev.preventDefault();const f=ev.currentTarget;const data={issuer:f.issuer.value.trim(),account:f.account.value.trim(),code:String(Math.floor(100000+Math.random()*900000)).replace(/(\d{3})(\d{3})/,'$1 $2'),remain:30};if(f.dataset.edit){const e=entries.find(x=>x.id===+f.dataset.edit);Object.assign(e,data)}else{entries.unshift({id:Date.now(),...data})}f.closest('dialog').close();render();notify('已保存')});
+document.querySelectorAll('[data-open-settings]').forEach(b=>b.onclick=()=>document.getElementById('settingsDialog').showModal());
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+document.getElementById('backup').onclick=()=>document.getElementById('backupDialog').showModal();
+document.getElementById('settingsBackup').onclick=()=>{document.getElementById('settingsDialog').close();document.getElementById('backupDialog').showModal()};
+document.getElementById('exportBtn').onclick=()=>notify('原型：已创建加密备份');
+document.getElementById('importBtn').onclick=()=>notify('原型：请选择备份文件');
+document.getElementById('lock').onclick=()=>document.getElementById('lockScreen').hidden=false;
+document.getElementById('unlock').onclick=()=>document.getElementById('lockScreen').hidden=true;
+render();setInterval(()=>{entries.forEach(e=>{e.remain=e.remain<=1?30:e.remain-1});const rows=[...document.querySelectorAll('.row')];rows.forEach(row=>{const e=entries.find(x=>x.id===+row.dataset.id);if(!e)return;row.querySelector('.timer span:last-child').textContent=e.remain+'s';row.querySelector('.ring').style.setProperty('--p',Math.round(e.remain/30*100))})},1000);
+</script>
+</body>
+</html>

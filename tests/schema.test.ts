@@ -6,7 +6,9 @@ import {
   DEFAULT_SETTINGS,
   makeEntry,
   matchEntry,
+  normalizeRecoveryCodes,
   normalizeSettings,
+  recoveryCodeCount,
   sortEntries,
   validatePayload,
   VAULT_VERSION,
@@ -210,6 +212,61 @@ describe('validatePayload', () => {
     expect(r.ok && r.payload.settings.hotkeyAccelerator).toBe(DEFAULT_HOTKEY_ACCELERATOR)
     const r2 = validatePayload(wrap({ settings: { hotkeyAccelerator: 'Ctrl+Alt+O' } }))
     expect(r2.ok && r2.payload.settings.hotkeyAccelerator).toBe('Ctrl+Alt+O')
+  })
+})
+
+describe('recoveryCodes —— 加密负载内的不透明恢复码（版本保持 1）', () => {
+  const wrap = (over: Record<string, unknown>): unknown => ({ ...createEmptyPayload(), ...over })
+
+  it('旧库缺省保持字段缺席，不补空串/空数组，版本仍为 1', () => {
+    const legacy = { ...entry() }
+    delete legacy.recoveryCodes
+    const r = validatePayload(wrap({ entries: [legacy] }))
+    expect(VAULT_VERSION).toBe(1)
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.payload.version).toBe(1)
+      expect(Object.hasOwn(r.payload.entries[0]!, 'recoveryCodes')).toBe(false)
+      expect(Object.hasOwn(JSON.parse(JSON.stringify(r.payload)).entries[0], 'recoveryCodes')).toBe(false)
+    }
+  })
+
+  it('只去行首尾空白与空行，保留大小写、内部空格与重复项', () => {
+    const normalized = normalizeRecoveryCodes('  AbC-0001  \r\n\r\n x y \nAbC-0001\n')
+    expect(normalized).toBe('AbC-0001\nx y\nAbC-0001')
+    expect(recoveryCodeCount(makeEntry({ secretBase32: LONG, recoveryCodes: normalized }))).toBe(3)
+    expect(recoveryCodeCount(makeEntry({ secretBase32: LONG }))).toBe(0)
+  })
+
+  it('JSON 往返逐项保留大小写、行内空格与重复恢复码，搜索不索引恢复码', () => {
+    const made = makeEntry({ secretBase32: LONG, issuer: 'Example', recoveryCodes: ' AbC-0001\nx y\nAbC-0001 ' })
+    const encoded = JSON.parse(JSON.stringify(wrap({ entries: [made] })))
+    const r = validatePayload(encoded)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const back = validatePayload(JSON.parse(JSON.stringify(r.payload)))
+    expect(back.ok).toBe(true)
+    if (!back.ok) return
+    expect(back.payload.entries[0]!.recoveryCodes?.split('\n')).toEqual(['AbC-0001', 'x y', 'AbC-0001'])
+    expect(matchEntry(back.payload.entries[0]!, 'AbC-0001')).toBe(false)
+    expect(matchEntry(back.payload.entries[0]!, 'x y')).toBe(false)
+  })
+
+  it('makeEntry 支持可选字段：缺省与空输入规范化后都不写键', () => {
+    expect(Object.hasOwn(makeEntry({ secretBase32: LONG }), 'recoveryCodes')).toBe(false)
+    expect(Object.hasOwn(makeEntry({ secretBase32: LONG, recoveryCodes: ' \r\n\n ' }), 'recoveryCodes')).toBe(false)
+    expect(makeEntry({ secretBase32: LONG, recoveryCodes: ' AbC-0001 ' }).recoveryCodes).toBe('AbC-0001')
+  })
+
+  it.each([null, 42, { code: 'AbC-0001' }, ['AbC-0001']])('错误类型明确报损坏且错误不回显值', (bad) => {
+    const r = validatePayload(wrap({ entries: [{ ...entry(), recoveryCodes: bad }] }))
+    expect(r.ok).toBe(false)
+    if (!r.ok) {
+      const message = r.errors.join('；')
+      expect(message).toContain('第 1 条恢复码类型异常：应为字符串')
+      expect(message).not.toContain('AbC-0001')
+      expect(message).not.toContain('"code"')
+    }
   })
 })
 

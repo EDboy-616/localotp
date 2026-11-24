@@ -4,7 +4,9 @@
 
 ## 一句话状态
 
-**v0.4.0（2026-11-24）已具备发版条件：v1.1 第 2/3/4 项「二维码图片识别 / 托盘+自启+全局热键 / 恢复码缺口提醒」已完成并纳入本版；本批新增 UI 现代化与可访问性、导出落盘三态、自启失败重试、托盘缺失故障保护、系统模态框期间抑制失焦锁、泄密闸门扩展，以及统一图标与 NSIS/WiX 中文品牌安装包。当前工作区 `pnpm verify`、tray-check、smoke、io-check、release-check 与正式 `pnpm tauri build` 全部通过；0.4.0 NSIS、中文 MSI 与免安装 exe 已产出。剩余仅是真机人工验收项，见下方「0.4.0 终检结论与人工盲区」；细节与边界见 CHANGELOG [0.4.0]。**
+**v0.5.0（未发布，工作区未提交、未推送）已纳入方向 C「大码双栏」与首次保存/恢复码/建库并发收口：无库首启直接进空列表，桌面端首次实际保存先设主口令并用候选 payload 调 `vault.init`；取消回草稿、失败不转内存；恢复码以可选字符串随主库加密且跨应用导出排除；首次建库使用进程级路径锁、唯一 `create_new` 临时文件与 `hard_link` 不覆盖发布。主界面删除计数/离线小字与页脚备份，备份移到设置，高级参数收进详情。算法、KDF、AES-GCM、LOTP1 布局与 `VAULT_VERSION=1` 未改；普通更新的 `write_atomic` 语义未改。2026-11-25 文档收口复跑 `pnpm verify`（22 文件/396 条、Rust 67 条通过且 1 条 ignored、泄密扫描 162 文件）、`selftest` 28/28 与版本一致性检查均通过；实现轮的 smoke/io-check/tray-check/ui-shots、`pnpm tauri build` 与 release-check 有既有通过记录，本轮未重跑。原生 OS 人工盲区与 0.4.0 旧版二进制降级读写边界仍须在发布前确认。**
+
+**v0.4.0（2026-11-24，历史发版记录）已具备发版条件：v1.1 第 2/3/4 项「二维码图片识别 / 托盘+自启+全局热键 / 恢复码缺口提醒」已完成并纳入本版；本批新增 UI 现代化与可访问性、导出落盘三态、自启失败重试、托盘缺失故障保护、系统模态框期间抑制失焦锁、泄密闸门扩展，以及统一图标与 NSIS/WiX 中文品牌安装包。当前工作区 `pnpm verify`、tray-check、smoke、io-check、release-check 与正式 `pnpm tauri build` 全部通过；0.4.0 NSIS、中文 MSI 与免安装 exe 已产出。剩余仅是真机人工验收项，见下方「0.4.0 终检结论与人工盲区」；细节与边界见 CHANGELOG [0.4.0]。**
 
 **v1.1 第 2 项「二维码识别」已完成（纳入 0.4.0）：导入选择器第三卡「二维码图片（.png / .jpg）」，zxing-wasm 3.1.7 本地解码、wasm 自托管（`?url` 资源 + SHA-256 校验 + `wasm-unsafe-eval` CSP，两处：tauri.conf.json 与 index.html 的 meta —— dev 页面的 CSP 实际来自后者），识别结果走与 Aegis/迁移同一张预览清单（`src/core/qrimport.ts` 纯函数路由，查重/逐条拒绝/知悉全复用）。当前 HEAD 的 io-check [5] 段与 release-check 4b 段已实跑通过。真机盲区：实拍图识别率未量化（见 CHANGELOG [0.4.0]）。**
 
@@ -13,6 +15,18 @@
 **v1.1 第 4 项「恢复码缺口提醒」已完成（纳入 0.4.0）：`src/core/recoveryhint.ts` 纯字符串判定内核（启发式 issuer 子串清单，空 issuer 永不命中）+ `TotpEntry.recoveryHintAckedAt` 可选字段（向后兼容，`VAULT_VERSION` 保持 1；已知降级 = 旧版读新库再写回丢 ack，提示可能复现，仅 UX 无损）+ 导入预览（`planImport` 预写 ack = 预览即送达）与录入/编辑表单（「知道了，不再提醒」条目级 ack 去重）两路非阻塞提醒，出码主路径零改动（抽屉/列表/导出一律不提醒）。当前 HEAD 的 smoke 第 8 段与 io-check [2] 负向控制已实跑通过。同批落地「审查还账 8 项实锤」修复（IPC async 档不再冻 UI、SNTP 毒 T2 设防、解锁后 `vaultExists` 补设、剪贴板读失败覆盖、迁移短种子候选层拒收等，见 CHANGELOG [0.4.0] 修复段）。**
 
 **回归判定（历史环境故障，已根修）：恢复码批之后的一次真窗口回归与基线冒烟曾因 vite dev server 不在 5173 监听而失败，根因是运行前提缺失，不是产品缺陷。三个真窗口脚本后来都已补 `Ensure-DevServer` 自举；这段历史不代表 0.4.0 本轮回归已经通过。**
+
+### 0.5.0 当前收口（2026-11-25，未发布）
+
+- **版本**：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 均为 `0.5.0`；本轮未升版本、未改 UI/算法/加密语义/数据格式版本或 Rust 普通写路径，只收口三份文档。
+- **行为口径**：无库首启直接进空列表；桌面端首次添加/编辑/导入确认先构造候选负载并弹极简主口令框，取消保留草稿且不建库，失败不转内存；`vault.init` 成功即解锁。已有库启动仍先解锁。恢复码只随完整加密 `.lotp` 保存，跨应用导出排除；旧版降级写回会丢 `recoveryCodes`。
+- **文档收口实跑证据**：
+  - `pwsh -NoProfile -Command '$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; pnpm verify'` 退出码 0：环境自检通过，泄密扫描 162 文件，22 个前端测试文件 / 396 条通过，Rust 全工作区 67 条通过且 1 条 ignored，`tsc` 与 `vite build` 通过。
+  - `node scripts/selftest.mjs` 退出码 0：共 28 组向量，不一致 0 组。
+  - 版本一致性脚本输出 `package/tauri/cargo/lock` 均为 `0.5.0`，`consistent: true`。
+- **本轮未执行**：`tools/smoke.ps1`、`tools/io-check.ps1`、`tools/tray-check.ps1`、`tools/ui-shots.ps1`、`tools/release-check.ps1`、`pnpm tauri build`。实现轮已有这些检查的通过记录（含 0.5.0 NSIS 1.98 MiB / 中文 MSI 2.61 MiB），但文档收口不把它们冒充成本轮重跑。
+- **未覆盖项**：除下文原生 OS 人工盲区外，新增一项需发布前确认——用 0.4.0 旧版二进制实际降级读写 0.5.0 新库，验证 `recoveryCodes` 丢失边界；本轮未执行。恢复码不进入 Aegis/Google 迁移/otpauth 导出，因此跨 App 迁移不是完整恢复码备份。
+- **待发布**：在最终提交上重跑四套真窗口脚本、`ui-shots`、`pnpm tauri build` 与 `release-check`，回填 0.5.0 产物体积/SHA-256/签名状态；完成原生 OS 与旧版降级人工验收；发布说明写明首次保存行为变化和恢复码边界；随后按用户指令提交、推送、打 tag 或发布。本轮未执行任何提交/推送/发布动作。
 
 ## 铁律（违反其中任何一条，这个项目的存在理由就没了）
 
@@ -26,6 +40,8 @@
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"   # 每台机器 cargo 都不在 PATH 里，先补
+pnpm check:env     # 固定工具链、当前平台 target、Tauri CLI 与系统前置
+pnpm verify        # 环境 + 泄密扫描 + 前端构建/测试 + Rust 全工作区测试
 pnpm test / pnpm test:rust / pnpm build / pnpm tauri dev / pnpm tauri build
 node scripts\selftest.mjs                     # 28 组官方向量对拍
 node scripts\selftest.mjs <BASE32>            # 额外打印 T−1/T/T+1 现场对码表，可与手机 Aegis 比
@@ -33,6 +49,8 @@ pwsh -NoProfile -File tools\smoke.ps1         # 真窗口端到端冒烟（打 d
 pwsh -NoProfile -File tools\io-check.ps1      # 导入导出真窗口验收（加密 vault 导入/导出全链路）
 pwsh -NoProfile -File tools\release-check.ps1 # 正式构建体检（跑完自己清掉测试库）
 ```
+
+2026-11-24 开发环境基线：Node 24.19.0、pnpm 11.22.0、Rust stable 1.100.0（含 rustfmt/clippy）。Windows target 为 `x86_64-pc-windows-msvc`；Android 的 `aarch64/armv7/x86_64-linux-android*` 与 iOS 的 `aarch64-apple-ios` / `aarch64-apple-ios-sim` / `x86_64-apple-ios` 已安装，`lotp-store` 与 `lotp-aegis` 在六个移动 target 上均 `cargo check` 通过。历史 Rust 代码尚未全量 rustfmt，CI 暂不设格式硬门槛，但 Clippy 已纳入 Windows/macOS 闸门。
 
 `tools/` 里逐个的用途见 `README.md` §9。改任何 `.ps1` 之后先做语法体检（不执行）：
 
@@ -131,6 +149,29 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 - `src/filepick.ts` **不自建闸门** —— 失焦锁抑制的闸门实例必须由 `app.ts` 注入（与保存对话框共用同一个计数器）。模块里再自建一个就会两处计数交错。
 - `pickFilesNative` 里 `settled` 标志是承重的：`change`/`cancel`/`click()` 抛错三条路径都走同一个 `finish`，闸门 `enter`/`exit` 必须成对 —— 半开的闸门意味着失焦锁被永久抑制。
 - 这轮只动了前端内部结构，**真窗口脚本与正式构建未重跑**（开发期 `tsc`/前端测试/`vite build`/`selftest.mjs` 全绿）。要重新发版或对外宣称产物更新，先把 smoke / io-check / tray-check / release-check 与 `pnpm tauri build` 重跑一遍。
+
+### 方向 C「大码双栏」表现层改版（2026-11-24 改版实跑，未提交）
+
+- UI 改版只落在 `src/app.ts`、`src/styles.css`、`index.html`（新增返回箭头 SVG）、五个真窗口脚本与 README/CHANGELOG/HANDOFF；`src/core/`、`src/platform.ts`、Rust、schema、数据格式均未改。随后 0.5.0 文档收口只改三处版本号、Cargo.lock 与文档。未新增群组/分组能力。
+- 第二轮复审的高风险时序已闭合：`smoke.ps1` 在详情仍打开时直接上锁并解锁，再进入设置段；`ui-shots.ps1` 先拍独立详情，关闭并等焦点回退到 `#main-title` 后才拍宽窗主列表、再打开设置，不再让 inert 模态挡住后续操作。
+- 前后端复审逐条修订：页头恢复「标题 / 标题下过滤计数」与右侧离线点，校时/未设防事实移到页脚次级状态；390px 恢复 22px 边距、8px 条目内距、40/44px 控件与 145px 单条；页脚回到内容流并恢复备份/设置（遮码为保留的产品入口，已同步进 C 原型）；品牌/设置图标换成 C 原型；搜索占位恢复「搜索」。另修复筛选计数、锁定同 task 清理与 session epoch 在途结果隔离、Shift+Tab/Esc、页脚 inert、解锁清空搜索。
+- 最终实跑：PowerShell 7 中 `$env:PATH="$env:USERPROFILE\.cargo\bin;$env:PATH"; pnpm verify` 通过（21 个前端测试文件 / 381 条、Rust 全工作区、泄密扫描 162 文件、tsc/vite build）；`node scripts/selftest.mjs` 28/28 一致。
+- `pwsh -NoProfile -File tools\ui-shots.ps1` 最终重跑通过，13 张截图落在 `.zcode/artifacts/ui/`；断言覆盖空库页脚/备份入口、两个导入 ID 各唯一、1040px 双列 43px、720px 单列 39px、主单元透明无阴影、详情倒计时与置顶原位更新、关闭详情焦点回退、普通 region、备份/返回标题焦点、720×560 设置保存按钮可见。复审新增几何断言实跑：宽窗 intro 62.390625px / 列表 y=210.390625；390px intro 31.89px / 列表 y=169.89、列表 x=22 宽 346、码字 x=30、控件 40/44px、单条 145px、页脚在 stage 内容流内。
+- `pwsh -NoProfile -File tools\smoke.ps1` 全部通过：空库页脚、筛选计数 0→1、详情打开时锁定清理、lock Promise 未落定的同一 JS task 内模态/inert 已清、解锁后搜索清空、锁屏非 inert/口令可聚焦、遮码图标与文字、更多菜单方向键、Home、End、Esc、Tab、Shift+Tab、编辑与恢复码提醒、失焦/错口令、校时失败仍出码。`tools/io-check.ps1` 失败 0 项；`tools/tray-check.ps1` 含 A.5b 四个壳层开关与热键串默认几何可见。
+- `pnpm tauri build` 正式构建成功，`pwsh -NoProfile -File tools\release-check.ps1` 全段通过（内嵌界面、满档 scrypt、正式 CSP 下二维码识别与并入）；脚本收尾后实测 app-data junction 已不存在、无 localotp 残留进程。未用 `cargo build --release` 代替。
+- `pwsh -NoProfile -File tools\a11y.ps1 -Process localotp` 在临时库 dev 实例上实跑，UIA 树显示品牌/图标按钮、region 内容、页脚遮码与备份按钮均有可访问名称与几何矩形（空库搜索按设计隐藏）；同一条辅助命令里的页脚 CDP 几何查询因 PowerShell 引号拼接报错，未作为通过证据。
+- stderr 复盘：`pnpm verify` 出现的 19 处临时夹具报告来自 `tests/secret-gate.test.ts` 的预期负向用例，不是仓库泄密；`execFileSync` 在子进程失败时默认把 stderr 透传，导致日志像失败。两个闸门测试 helper 已显式 `stdio: ['pipe','pipe','pipe']`，仍捕获并断言 status/stderr，但不再污染父进程 stderr；复跑 `pnpm verify` 退出码 0，负向夹具报告不再出现。
+- 过程记录：首轮 smoke 抓到两个真实 UI 缺陷（`data-code` 放在包含秒数的按钮上导致取码混入倒计时；`applyMaskButton()` 清空后未重建文字），均已修复并重跑通过。另有一次复用了未刷新的 Vite 进程，重启 dev server 后通过；最终结果来自新起实例。开发期 debug exe 先用 `cargo build --manifest-path src-tauri/Cargo.toml` 生成（`tauri build --debug` 的 bundle 形态走 tauri.localhost，不是 dev 脚本所需的 devUrl）。
+- 未完成/盲区不变：原生文件选择/保存取消、系统模态框下失焦锁、真实重启自启、托盘菜单点击、被占用热键、隐藏 timer、实拍二维码、真实 Aegis 互测与手机对码仍需人肉；本轮没有提交或推送。
+
+### 0.5.0 版本同步轮（2026-11-24 历史记录，已被后续实现轮取代）
+
+以下是版本号同步时的旧记录；其后首次保存/恢复码/建库并发实现轮已重跑并通过，最新证据以上方「0.5.0 当前收口（2026-11-25，未发布）」为准。
+
+- `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处版本号改为 0.5.0；`cargo update --manifest-path src-tauri/Cargo.toml -p localotp` 输出 `Updating localotp v0.4.0 ... -> v0.5.0`，仅更新锁文件本地包，未升级依赖。
+- PowerShell 7 逐项读取三份清单与 Cargo.lock，输出 `package/tauri/cargo/lock` 均为 `0.5.0`，`version consistency: PASS`；`cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-deps --format-version 1` 直接执行退出码 0，输出中本地包为 `localotp` 0.5.0。
+- PowerShell 7 中执行 `$env:PATH="$env:USERPROFILE\.cargo\bin;$env:PATH"; pnpm verify`，退出码 0：环境自检通过、泄密扫描 162 文件、21 个前端测试文件 / 381 条通过、Rust 全工作区 65 条通过且 1 条 ignored、tsc 与 vite build 通过。`node scripts/selftest.mjs` 输出「共 28 组向量，不一致 0 组」。
+- 未重跑真窗口脚本（ui-shots / smoke / io-check / tray-check / release-check），未执行 `pnpm tauri build`；0.5.0 安装包、SHA-256 与正式产物检查仍待发布轮完成。未修改 CI、工具链或算法，未提交、未推送。
 
 ## 0.3.0 未解决清单（终审/终检批输出，2026-11-23 固化）
 

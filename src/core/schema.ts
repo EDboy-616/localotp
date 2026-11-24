@@ -36,6 +36,12 @@ export interface TotpEntry {
    * 旧版应用读新库会丢弃此字段（重写时 ack 丢失 → 提示可能复现），种子与参数不受影响。
    */
   recoveryHintAckedAt: number | null
+  /**
+   * 恢复码原文，一行一个；不透明、区分大小写。仅去每行首尾空白并忽略空行，
+   * 不上转、不去重。字段缺席 = 未记录，不补写旧库；VAULT_VERSION 保持 1。
+   * 仅随主库加密保存，不进入导出、搜索、列表或日志。
+   */
+  recoveryCodes?: string
 }
 
 export interface VaultSettings {
@@ -125,6 +131,18 @@ export interface EntryDraft {
   note?: string
   /** 恢复码提醒已送达标记；缺省 null = 未送达（录入表单未点「知道了」）。 */
   recoveryHintAckedAt?: number | null
+  /** 恢复码原文，一行一个；空串表示未记录。 */
+  recoveryCodes?: string
+}
+
+/** 仅规范化行边界与首尾空白，内容保持不透明、区分大小写。 */
+export function normalizeRecoveryCodes(value: string): string {
+  return value.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '').join('\n')
+}
+
+export function recoveryCodeCount(entry: Pick<TotpEntry, 'recoveryCodes'>): number {
+  const value = (entry.recoveryCodes ?? '').trim()
+  return value === '' ? 0 : value.split(/\r?\n/).length
 }
 
 export function makeEntry(draft: EntryDraft, now = Date.now()): TotpEntry {
@@ -134,6 +152,7 @@ export function makeEntry(draft: EntryDraft, now = Date.now()): TotpEntry {
   if (!Number.isInteger(draft.period ?? DEFAULT_PERIOD) || (draft.period ?? DEFAULT_PERIOD) <= 0) {
     throw new RangeError('period 必须是正整数秒')
   }
+  const recoveryCodes = draft.recoveryCodes === undefined ? undefined : normalizeRecoveryCodes(draft.recoveryCodes)
   return {
     id: newEntryId(),
     kind: 'totp',
@@ -150,6 +169,8 @@ export function makeEntry(draft: EntryDraft, now = Date.now()): TotpEntry {
     updatedAt: now,
     lastUsedAt: null,
     recoveryHintAckedAt: draft.recoveryHintAckedAt ?? null,
+    // 旧条目/未填写草稿保持字段缺席；只有实际有内容才写入，避免旧版降级写回时凭空多字段。
+    ...(recoveryCodes === undefined || recoveryCodes === '' ? {} : { recoveryCodes }),
   }
 }
 
@@ -219,7 +240,13 @@ export function validatePayload(input: unknown): ValidateResult {
       return
     }
     if (id !== '') seenIds.set(id, i)
-    entries.push({
+    if (e.recoveryCodes !== undefined && typeof e.recoveryCodes !== 'string') {
+      errors.push(`第 ${i + 1} 条恢复码类型异常：应为字符串`)
+      return
+    }
+    const normalizedRecoveryCodes =
+      e.recoveryCodes === undefined ? undefined : normalizeRecoveryCodes(e.recoveryCodes as string)
+    const validated: TotpEntry = {
       id: id || newEntryId(),
       kind: 'totp',
       issuer: str(e.issuer),
@@ -237,7 +264,10 @@ export function validatePayload(input: unknown): ValidateResult {
       // 恢复码提醒标记（lastUsedAt 同款写法）：缺席/脏值补 null —— 旧库条目照读不误
       recoveryHintAckedAt:
         typeof e.recoveryHintAckedAt === 'number' && Number.isFinite(e.recoveryHintAckedAt) ? e.recoveryHintAckedAt : null,
-    })
+    }
+    // 缺席必须保持缺席，不补空串；显式字符串才规范化并保留。
+    if (normalizedRecoveryCodes !== undefined) validated.recoveryCodes = normalizedRecoveryCodes
+    entries.push(validated)
   })
 
   const s = (typeof obj.settings === 'object' && obj.settings !== null ? obj.settings : {}) as Record<string, unknown>

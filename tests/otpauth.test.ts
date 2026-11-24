@@ -131,8 +131,12 @@ describe('buildOtpauthUri 往返', () => {
   })
 
   it('非缺省参数写出来，再解析回去等价', () => {
-    const entry = { issuer: 'ACME Co', accountName: 'bob@x.com', secretBase32: LONG, algo: 'SHA512' as const, digits: 8, period: 60, epoch: 1_700_000_000 }
-    const parsed = parseOtpauthUri(buildOtpauthUri(entry))
+    const entry = { issuer: 'ACME Co', accountName: 'bob@x.com', secretBase32: LONG, algo: 'SHA512' as const, digits: 8, period: 60, epoch: 1_700_000_000, note: '主卡', recoveryCodes: 'AbC-0001\nXyZ-0002' }
+    const uri = buildOtpauthUri(entry)
+    expect(uri).not.toContain('recoveryCodes')
+    expect(uri).not.toContain('AbC-0001')
+    expect(uri).not.toContain('XyZ-0002')
+    const parsed = parseOtpauthUri(uri)
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.uri.algo).toBe('SHA512')

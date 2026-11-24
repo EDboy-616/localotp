@@ -383,12 +383,12 @@ Check '0.1 抓到主窗口句柄' ($script:hwnd -ne [IntPtr]::Zero) ''
 try {
   # 必须在 try 内：dev 服务器没跑时这里会 throw，finally 才能收掉自己拉起的实例
   Wait-DevPage
-  # ── 0. 复位：localStorage 清空 + 刷新（未设防会话足够测壳层；不需要主口令）──
+  # ── 0. 复位：localStorage 清空 + 刷新（空会话足够测壳层；不需要主口令）──
   [void](Eval "window.localStorage.clear(); 'ok'")
   [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
   Start-Sleep -Seconds 2
   $t = Text
-  Check '0.2 未设防首屏就绪' ($t -match '未设防') ($t.Substring(0, [Math]::Min(140, $t.Length)))
+  Check '0.2 空库首屏就绪且无未设防小字' (($t -match '库里还没有条目') -and ($t -notmatch '未设防')) ($t.Substring(0, [Math]::Min(140, $t.Length)))
   Bring-ToFront
 
   # ── A. 设置面板渲染 + 既有控件索引回归 ──
@@ -401,6 +401,8 @@ try {
   Check 'A.4 SetSettings 既有索引未移位（sels[0]/cbs[0]/cbs[1]/txts[0] 都在）' (($o.sel -ge 3) -and $o.blur -and $o.sntp -and $o.servers) $state
   $t = Text
   Check 'A.5 区块标题与四个开关文案都在' (($t -match '托盘与自启') -and ($t -match '系统托盘图标') -and ($t -match '开机自启') -and ($t -match '全局热键唤起主窗口')) ''
+  $shellVisible = [bool](Eval "(()=>{const names=['系统托盘图标','关闭按钮隐藏到托盘','开机自启','全局热键唤起主窗口']; const o=document.querySelector('.scrim'); if(!o) return false; const labels=[...o.querySelectorAll('label.check-row')]; const controls=names.map(t=>labels.find(x=>x.textContent.includes(t))?.querySelector('input[type=checkbox]')); const acc=[...o.querySelectorAll('input[type=text]')].find(x=>!!x.closest('.field-block')&&/热键组合/.test(x.closest('.field-block').textContent||'')); return controls.length===4 && controls.every(n=>n && n.getClientRects().length>0 && !n.closest('details:not([open])')) && !!acc && acc.getClientRects().length>0 && !acc.closest('details:not([open])')})()")
+  Check 'A.5b 四个壳层开关与热键串默认几何可见' $shellVisible ''
   # UI 侧联动：勾着「关窗到托盘」去关托盘图标，关窗到托盘必须被当场取消（normalizeSettings 的 UI 前置）
   $state = Set-ShellControls $false $true $false $false '' $false
   $o = $state | ConvertFrom-Json
@@ -492,33 +494,40 @@ try {
   Bring-ToFront
   Poke
   Start-Sleep -Milliseconds 300
-  [void](OpenSettings)
+  [void](Eval "document.getElementById('btn-add').click(); 1")
   Poke
-  [void](ClickText '设定主口令')
+  [void](TypeNth '.dialog input[type=text]' 0 'Tray Demo')
+  [void](TypeNth '.dialog input[type=text]' 1 'demo@example.com')
+  [void](TypeNth '.dialog textarea' 0 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')
+  [void](ClickText '加入保管库')
   $opened = $false
   for ($i = 0; $i -lt 20; $i++) {
-    if ([bool](Eval "!!document.querySelector('.dialog input[type=password]')")) { $opened = $true; break }
+    if ([bool](Eval "!!document.querySelector('.dialog.first-master')")) { $opened = $true; break }
     Poke
     Start-Sleep -Milliseconds 300
   }
-  Check 'H.1 设主口令对话框打开' $opened ''
+  Check 'H.1 首次保存打开主口令对话框' $opened ''
   if ($opened) {
     [void](TypeNth '.dialog input[type=password]' 0 $testPass)
     [void](TypeNth '.dialog input[type=password]' 1 $testPass)
     Poke
-    [void](ClickText '启用加密保管')
+    [void](ClickText '加密保存')
     $vaulted = $false
     for ($i = 0; $i -lt 60; $i++) {
-      if ([bool](Eval "!document.querySelector('.dialog') && document.getElementById('unseated-banner')?.hidden")) { $vaulted = $true; break }
+      if ([bool](Eval "!document.querySelector('.dialog') && !document.getElementById('btn-lock')?.hidden && document.querySelectorAll('article.entry').length === 1")) { $vaulted = $true; break }
       Poke
       Start-Sleep -Milliseconds 500
     }
-    Check 'H.2 加密保管启用（横幅消失 + 库落临时目录）' ($vaulted -and (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
+    Check 'H.2 首次保存加密落盘（候选条目 + 临时库文件）' ($vaulted -and (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
   }
 
   Close-MainWindow
   Start-Sleep -Seconds 2
   Check 'H.3 加密会话窗口已隐藏' (-not (Test-Visible)) ''
+  for ($i = 0; $i -lt 20; $i++) {
+    if ([bool](Eval "document.getElementById('view-locked')?.hidden === false && document.getElementById('stage')?.hidden === true")) { break }
+    Start-Sleep -Milliseconds 500
+  }
   # 隐藏态探针（CDP 同步求值在隐藏窗口下可用，评审已实证）：vis 预期 'visible'
   # （visibilitychange 机制不存在），locked 预期解锁屏已顶上（blur→doLock 生效）。
   # 注意 view-main 是 stage 的子节点，锁定时靠父级 stage.hidden 隐藏，自身 hidden 恒 false。

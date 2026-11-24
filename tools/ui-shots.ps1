@@ -1,13 +1,18 @@
 <#
-  UI 截图套件（v0.4.0 UI 现代化批）：用 CDP + 临时库把关键界面拍成 PNG，
-  供人工视觉评审与像素断言（empty-light.png 的 (10,10) 应为 250,249,247 = --bg #faf9f7；
+  UI 截图套件（方向 C 大码双栏批）：用 CDP + 临时库把关键界面拍成 PNG，
+  供人工视觉评审与像素断言（empty-light.png 的 (10,10) 应为 251,250,247 = --bg #fbfaf7；
   系统深色模式下未解锁仍必须是浅色 —— 首帧主题由 index.html 的 data-theme="light" 钉住）。
 
   覆盖面（≥5 张，全部落在 .zcode/artifacts/ui/）：
-    empty-light.png        未设防空库首屏（三步引导 + 添加/导入按钮，无搜索/无路径）
-    add-recovery-hint.png  添加表单：issuer=GitHub + RFC 演示密钥 → 恢复码缺口提醒 + 出码预览
-    entries-light.png      一条 RFC 演示条目（详情抽屉展开，产品默认 720×760）
-    entries-1040x820.png   发版目标窗口尺寸（计划 1040×820）：≥900px 双列卡流 + 展开卡跨双列
+    empty-light.png        空库首屏（空态单主按钮；备份入口在设置内）
+    add-recovery-hint.png  添加表单：issuer=GitHub + RFC 演示密钥 + 恢复码 textarea + 缺口提醒
+    first-master-light.png 首次实际保存触发的极简主口令模态
+    first-master-cancel-draft.png 取消主口令后完整草稿恢复
+    entries-light.png      一条 RFC 演示条目（无详情遮挡，产品默认 720×760）
+    entries-1040x820.png   1040×820 双列主界面（43px 码字、无卡片背景/阴影）
+    detail-light.png       独立详情模态（持续倒计时 + 置顶原位更新）
+    entries-wide-light.png 关闭详情后的宽窗双列主界面
+    entries-390x844.png   390px 移动几何（22px 边距、40/44px 控件、145px 单条）
     settings-light.png     设置面板（托盘与自启分区）
     settings-720x560.png   minHeight=560 下设置面板：主行动「保存设置」必须固定在首屏底栏
     backup-light.png       备份中心（设主口令后：常驻库文件路径行 + 复制按钮）
@@ -20,8 +25,8 @@
   主口令是一次性字符串（仅存在于临时目录的临时库里），跑完连临时目录一起删。
 
   ⚠ 运行纪律：外部统一串行跑（同一时刻只许一个 localotp 实例，多个 CDP 实例会互相
-  抢 dev server 与临时目录）。2026-11-24 开发期已留有一轮产物（11 张全出，empty-light.png
-  像素 (10,10)=250,249,247）。它会：
+  抢 dev server 与临时目录）。脚本内含空库页脚、43/39px、双列/单列、无卡片、详情倒计时、
+  置顶原位更新与页面焦点断言。它会：
     · 预检：已有 localotp 进程或 CDP 端口被占 → 立刻非零退出，不动任何状态；
     · dev server 已在听就复用（reused，只收自己拉起的 devOwned 进程树）；
     · 自拉 debug exe 带 LOCALOTP_VAULT_DIR=<临时目录>（只有 debug 构建认），跑完全收。
@@ -236,44 +241,90 @@ try {
   Wait-DevPage
   [void](Cdp 'Page.enable' @{})
   [void](Eval "window.localStorage.clear(); 'ok'")
+  # 截图夹具使用正常时基，避免「未校时」异常提示占据主列表上方。
+  $healthyClock = @{ format = 'localotp-clock'; version = 1; offsetMs = 0; driftPpm = 0; measuredAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); source = 'sntp'; confidenceMs = 100; calibratedTrueMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress
+  [IO.File]::WriteAllText((Join-Path $VaultDir 'clock.json'), $healthyClock)
   [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
   Start-Sleep -Seconds 2
   Set-Viewport $Width $Height
 
-  # 1. 未设防空库首屏（系统深色下也必须是浅色：首帧主题由 index.html 钉住）
+  # 1. 空库首屏：无小字、无备份入口、零预置（系统深色下仍由 index.html 钉住浅色）
   $t = [string](Eval 'document.body.innerText')
-  if ($t -notmatch '未设防') { throw "首屏不是未设防态：$($t.Substring(0, [Math]::Min(120, $t.Length)))" }
+  if ($t -notmatch '库里还没有条目') { throw "首屏不是空库态：$($t.Substring(0, [Math]::Min(120, $t.Length)))" }
+  $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.querySelectorAll('article.entry').length === 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && !document.getElementById('entry-count') && !document.querySelector('.live') && !document.getElementById('foot-path') && document.querySelectorAll('#empty-state button').length === 1")
+  if (-not $emptyChrome) { throw '空库单主按钮/无小字/无备份入口断言失败' }
+  Write-Output '  ok  空库单主按钮，主界面无 count/live/footer 小字与备份入口'
   Shot 'empty-light.png'
 
   # 2. 添加表单：GitHub + RFC 6238 附录 B 演示种子 → 恢复码缺口提醒 + 出码预览
   [void](Eval "document.getElementById('btn-add').click(); 1")
   if (-not (Wait-Dom "!!document.querySelector('.dialog input[type=text]')" 10)) { throw '添加对话框没打开' }
   [void](TypeNth '.dialog input[type=text]' 0 'GitHub')
+  [void](TypeNth '.dialog input[type=text]' 1 'demo@example.com')
   [void](TypeNth '.dialog textarea' 0 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')
+  [void](TypeNth '.dialog textarea' 1 "Demo-AbC-0001`nDemo-XyZ-0002")
   if (-not (Wait-Dom "!!document.querySelector('.dialog .pv:not([hidden])')" 15)) { throw '出码预览没出现' }
   Poke
   Shot 'add-recovery-hint.png'
 
-  # 3. 收起提醒、把名称改成非站点名，存入 → 一条 RFC 演示条目。产品自身在 persist
-  #    前就把新卡置为展开态（app.ts 的 openId 赋值在 persist 之前）—— 这里**不要再点**
-  #    .entry-hit，否则等于把刚展开的抽屉收起来（上一轮截图就是这么拍成收起态的）。
+  # 3. 首次保存 → 主口令模态；取消必须回到完整草稿，重试成功后才拍列表。
   [void](ClickText '知道了，不再提醒')
   [void](TypeNth '.dialog input[type=text]' 0 'RFC6238 演示')
   [void](ClickText '加入保管库')
-  if (-not (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length === 1" 20)) { throw '条目没存进去' }
-  if (-not (Wait-Dom "!!document.querySelector('article.entry.open')" 10)) { throw '新条目没有按产品口径落成展开态' }
+  if (-not (Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)) { throw '首次保存没有打开主口令模态' }
+  Shot 'first-master-light.png'
+  [void](ClickText '^取消$')
+  if (-not (Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '添加验证码'" 10)) { throw '取消主口令后未回到草稿' }
+  if (-not [bool](Eval "document.querySelector('.dialog input[type=text]').value === 'RFC6238 演示' && document.querySelectorAll('.dialog textarea')[1].value.includes('Demo-AbC-0001')")) { throw '取消后草稿字段丢失' }
+  Shot 'first-master-cancel-draft.png'
+  [void](ClickText '加入保管库')
+  if (-not (Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)) { throw '重试未打开主口令模态' }
+  [void](TypeNth '.dialog input[type=password]' 0 'ui-shots 一次性口令')
+  [void](TypeNth '.dialog input[type=password]' 1 'ui-shots 一次性口令')
+  [void](ClickText '加密保存')
+  if (-not (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length === 1" 60)) { throw '首次加密保存没完成' }
   Start-Sleep -Milliseconds 600
   Poke
   Shot 'entries-light.png'
 
-  # 3b. 发版目标尺寸 1040×820：≥900px 才会走双列卡流 + .entry.open 跨双列承载抽屉
-  #     （styles.css 的 @media (min-width:900px)），默认 720 宽下这条路径永远拍不到。
+  # 3b. 宽窗双列：码字 43px，单元无卡片背景/阴影。
   Set-Viewport 1040 820
   Start-Sleep -Milliseconds 400
+  $wide = [string](Eval "(()=>{const e=document.querySelector('article.entry'), c=e&&e.querySelector('.entry-code'), s=c&&getComputedStyle(c); const cols=s?getComputedStyle(e.parentElement).gridTemplateColumns.split(' ').length:0; const cs=e&&getComputedStyle(e); return JSON.stringify({code:s&&s.fontSize,cols,bg:cs&&cs.backgroundColor,shadow:cs&&cs.boxShadow})})()")
+  $wm = $wide | ConvertFrom-Json
+  if ($wm.code -ne '43px' -or $wm.cols -ne 2 -or $wm.bg -ne 'rgba(0, 0, 0, 0)' -or $wm.shadow -ne 'none') { throw "宽窗双列/43px/无卡片断言失败：$wide" }
+  Write-Output "  ok  1040px 双列、码字 $($wm.code)、无卡片背景阴影"
+  [void](Eval "document.getElementById('stage').scrollTop=0; 1")
+  $introWide = [string](Eval "(()=>{const i=document.querySelector('.intro').getBoundingClientRect(), g=document.getElementById('entries').getBoundingClientRect(); return JSON.stringify({h:i.height,y:g.top})})()")
+  $iw = $introWide | ConvertFrom-Json
+  if ([Math]::Abs([double]$iw.h - 37.4) -gt 1 -or [Math]::Abs([double]$iw.y - 185.4) -gt 1) { throw "宽窗页头节奏偏离精简后的 C 原型：$introWide" }
+  Write-Output "  ok  宽窗页头高 $($iw.h)px、列表 y=$($iw.y)，与 C 原型一致"
   Poke
   Shot 'entries-1040x820.png'
+
+  # 3c. 独立详情模态：倒计时与置顶原位更新；关闭后再拍宽窗主列表。
+  [void](Eval "document.querySelector('[data-action=entry-detail]').click(); 1")
+  if (-not (Wait-Dom "!!document.querySelector('.dialog[data-detail-id]')" 10)) { throw '详情模态没打开' }
+  if ((Eval 'document.body.innerText') -notmatch '已记录 2 个') { throw '详情未显示恢复码数量' }
+  if (-not [bool](Eval "!!document.querySelector('.dialog .detail-adv')")) { throw '高级参数未收进详情' }
+  $before = [string](Eval "document.querySelector('.dialog .d-meta b').textContent")
+  Start-Sleep -Milliseconds 1200
+  $after = [string](Eval "document.querySelector('.dialog .d-meta b').textContent")
+  if ($before -eq $after) { throw '详情倒计时没有持续更新' }
+  [void](Eval "document.querySelector('.dialog [data-action=toggle-pin]').click(); 1")
+  if (-not (Wait-Dom "document.querySelector('.dialog [data-action=toggle-pin]')?.getAttribute('aria-pressed') === 'true'" 10)) { throw '详情置顶状态未原位更新' }
+  Poke
+  Shot 'detail-light.png'
+  [void](Eval "document.querySelector('.dialog .dialog-head button').click(); 1")
+  if (-not (Wait-Dom "!document.querySelector('.dialog') && document.activeElement?.id === 'main-title'" 10)) { throw '详情关闭后未把焦点回退到页面标题' }
+  Poke
+  Shot 'entries-wide-light.png'
   Set-Viewport $Width $Height
   Start-Sleep -Milliseconds 300
+  $narrow = [string](Eval "(()=>{const e=document.querySelector('article.entry'), c=e&&e.querySelector('.entry-code'); return JSON.stringify({code:c&&getComputedStyle(c).fontSize,cols:e?getComputedStyle(e.parentElement).gridTemplateColumns.split(' ').length:0})})()")
+  $nm = $narrow | ConvertFrom-Json
+  if ($nm.code -ne '39px' -or $nm.cols -ne 1) { throw "720px 应单列且码字为 39px，实际 $narrow" }
+  Write-Output "  ok  720px 单列、码字 $($nm.code)"
 
   # 4. 设置面板
   [void](Eval "document.getElementById('btn-settings').click(); 1")
@@ -294,21 +345,22 @@ try {
   Set-Viewport $Width $Height
   Start-Sleep -Milliseconds 300
 
-  # 5. 设主口令（临时目录里的一次性口令，跑完连库一起删）→ 备份中心出现常驻路径行
-  [void](ClickText '设定主口令')
-  if (-not (Wait-Dom "!!document.querySelector('.dialog input[type=password]')" 10)) { throw '设定主口令对话框没打开' }
-  [void](TypeNth '.dialog input[type=password]' 0 'ui-shots 一次性口令')
-  [void](TypeNth '.dialog input[type=password]' 1 'ui-shots 一次性口令')
-  [void](ClickText '启用加密保管')
-  if (-not (Wait-Dom "!document.querySelector('.dialog') && document.getElementById('unseated-banner')?.hidden" 60)) { throw '加密保管没启用' }
-  [void](ClickText '^备份中心$')
+  # 5. 从设置进入备份中心，出现常驻路径行
+  [void](Eval "document.getElementById('btn-settings').click(); 1")
+  if (-not (Wait-Dom "!!document.getElementById('btn-settings-backup')" 10)) { throw '设置备份入口没出现' }
+  [void](Eval "document.getElementById('btn-settings-backup').click(); 1")
+  if (-not (Wait-Dom "document.getElementById('view-backup')?.hidden === false && document.activeElement?.id === 'backup-title'" 10)) { throw '备份页未主动聚焦标题' }
   if (-not (Wait-Dom "(()=>{const n=document.getElementById('backup-path'); return !!n && n.textContent.length > 0 && !n.textContent.startsWith('正在查询')})()" 15)) { throw '备份中心路径行没就绪' }
+  $regions = [bool](Eval "document.getElementById('view-main')?.getAttribute('role') === 'region' && document.getElementById('view-backup')?.getAttribute('role') === 'region' && !document.querySelector('[role=tablist],[role=tab],[aria-selected]')")
+  if (-not $regions) { throw '页面仍是 tab 语义，未迁移为 region' }
+  Write-Output '  ok  备份页标题获得焦点，两个页面为普通 region'
   Poke
   Shot 'backup-light.png'
 
   # 6. 上锁 → 锁定屏（诊断行默认折叠）
   [void](Eval "document.getElementById('btn-lock').click(); 1")
   if (-not (Wait-Dom "document.getElementById('view-locked')?.hidden === false" 10)) { throw '没进锁定屏' }
+  if (-not [bool](Eval "(()=>{const d=document.querySelector('#view-locked details'); return !!d && !d.open})()")) { throw '锁定屏诊断行默认未折叠' }
   Shot 'locked-light.png'
 
   # 7. 错误态：错误口令 → role=alert 错误行
@@ -321,8 +373,11 @@ try {
   [void](TypeNth '.gate input[type=password]' 0 'ui-shots 一次性口令')
   [void](ClickText '^解锁$')
   if (-not (Wait-Dom "document.getElementById('stage')?.hidden === false" 30)) { throw '解锁失败' }
-  [void](ClickText '^备份中心$')
-  [void](ClickText '^导入…$')
+  [void](Eval "document.getElementById('btn-settings').click(); 1")
+  [void](Wait-Dom "!!document.getElementById('btn-settings-backup')" 10)
+  [void](Eval "document.getElementById('btn-settings-backup').click(); 1")
+  [void](Wait-Dom "document.getElementById('view-backup')?.hidden === false" 10)
+  [void](Eval "document.getElementById('btn-import').click(); 1")
   if (-not (Wait-Dom "document.querySelectorAll('.dialog .opt').length === 3" 10)) { throw '导入选择器没打开' }
   Poke
   Shot 'import-light.png'
@@ -333,7 +388,29 @@ try {
   #    只有 SVG 没有文字，ClickText 匹配不到它。
   [void](Eval "(()=>{const s=document.querySelector('.scrim'); if(s) s.click(); return 1})()")
   Start-Sleep -Milliseconds 400
-  [void](ClickText '^条目$')
+  [void](Eval "document.getElementById('btn-back-entries').click(); 1")
+  if (-not (Wait-Dom "document.getElementById('view-main')?.hidden === false && document.activeElement?.id === 'main-title'" 10)) { throw '返回列表后未聚焦主标题' }
+  Write-Output '  ok  返回列表主动聚焦主标题'
+  Set-Viewport 390 844
+  [void](Eval "document.getElementById('stage').scrollTop=0; 1")
+  Start-Sleep -Milliseconds 400
+  $mobile = [string](Eval @'
+(()=>{const intro=document.querySelector('.intro').getBoundingClientRect(), grid=document.getElementById('entries').getBoundingClientRect(), e=document.querySelector('article.entry'), code=e&&e.querySelector('.entry-code').getBoundingClientRect(), er=e&&e.getBoundingClientRect(), icon=document.querySelector('.top-actions .iconbtn').getBoundingClientRect(), add=document.getElementById('btn-add').getBoundingClientRect(), foot=document.getElementById('foot'), fr=foot.getBoundingClientRect(), more=document.querySelector('.more-btn'); return JSON.stringify({introH:intro.height,listY:grid.top,listX:grid.x,listW:grid.width,codeX:code&&code.x,entryH:er&&er.height,icon:icon.width,add:add.width,footFlow:document.getElementById('stage').contains(foot),footY:fr.top,listBottom:grid.bottom,placeholder:document.getElementById('search').placeholder,footActionH:document.querySelector('.foot-actions').getBoundingClientRect().height,moreHit:getComputedStyle(more,'::after').width})})()
+'@)
+  $mm = $mobile | ConvertFrom-Json
+  if ([Math]::Abs([double]$mm.introH - 31.89) -gt 1 -or [Math]::Abs([double]$mm.listY - 169.89) -gt 1 -or $mm.listX -ne 22 -or $mm.listW -ne 346 -or $mm.codeX -ne 30 -or $mm.icon -ne 40 -or $mm.add -ne 44 -or -not $mm.footFlow -or $mm.placeholder -ne '搜索') { throw "390px 几何/页头/页脚偏离 C 原型：$mobile" }
+  if ([Math]::Abs([double]$mm.entryH - 145) -gt 1) { throw "390px 单条高度应为 145px：$mobile" }
+  if ([double]$mm.footActionH -lt 44 -or $mm.moreHit -ne '44px') { throw "390px 次级控件命中区不足 44px：$mobile" }
+  Write-Output "  ok  390px 页头/22px 边距/40+44px 控件/145px 单条/内容流页脚均符合 C"
+  Write-Output "  ok  390px 页脚动作与更多按钮命中区至少 44px"
+  Poke
+  Shot 'entries-390x844.png'
+  [void](Eval "document.getElementById('btn-settings').click(); 1")
+  if (-not (Wait-Dom "!!document.querySelector('.dialog')" 10)) { throw '390px 设置对话框未打开' }
+  $closeHit = [string](Eval "getComputedStyle(document.querySelector('.dialog-head > .iconbtn'),'::after').width")
+  if ($closeHit -ne '44px') { throw "390px 弹窗关闭按钮命中区不足 44px：$closeHit" }
+  Write-Output '  ok  390px 弹窗关闭按钮命中区至少 44px'
+  [void](Eval "document.querySelector('.dialog .dialog-head button').click(); 1")
   Set-Viewport 360 460
   Start-Sleep -Milliseconds 400
   Poke

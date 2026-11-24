@@ -125,6 +125,52 @@ describe('写入', () => {
   })
 })
 
+describe('首保存候选负载与恢复码契约', () => {
+  it('init(master, candidate) 立即解锁、克隆采用候选且恢复码保留，不需要再 unlock', async () => {
+    const b = makeBackend()
+    const candidate = createEmptyPayload(123)
+    candidate.entries = [makeEntry({ secretBase32: LONG, issuer: 'Example', recoveryCodes: 'AbC-0001\nXyZ-0002' }, 123)]
+    const expected = structuredClone(candidate)
+    await b.init('pw', candidate)
+    candidate.entries[0]!.issuer = 'MUTATED'
+    candidate.entries[0]!.recoveryCodes = 'MUTATED'
+    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1 })
+    expect(await b.read()).toEqual(expected)
+    expect((await b.read()).entries[0]!.recoveryCodes).toBe('AbC-0001\nXyZ-0002')
+  })
+
+  it('恢复码随 write 写回并在 lock/unlock 后保留', async () => {
+    const b = makeBackend()
+    await b.init('pw')
+    const p = createEmptyPayload()
+    p.entries = [makeEntry({ secretBase32: LONG, recoveryCodes: 'AbC-0001\nXyZ-0002' })]
+    await b.write(p)
+    await b.lock()
+    const back = await b.unlock('pw')
+    expect(back.entries[0]!.recoveryCodes).toBe('AbC-0001\nXyZ-0002')
+  })
+
+  it('非法 recoveryCodes 的 init/write 被拒，原数据不变且错误不回显值', async () => {
+    const b = makeBackend()
+    const invalid = createEmptyPayload()
+    invalid.entries = [{ ...makeEntry({ secretBase32: LONG }), recoveryCodes: null } as never]
+    const rejected = await kindOf(b.init('pw', invalid))
+    expect(rejected).toBe('corrupt')
+    expect((await b.status()).exists).toBe(false)
+
+    await b.init('pw')
+    const kept = createEmptyPayload()
+    kept.entries = [makeEntry({ secretBase32: LONG, recoveryCodes: 'AbC-0001' })]
+    await b.write(kept)
+    const changed = structuredClone(kept)
+    changed.entries[0]!.recoveryCodes = ['AbC-0001'] as never
+    const message = await b.write(changed).then(() => '', (err: unknown) => String((err as Error).message))
+    expect(message).toContain('第 1 条恢复码类型异常')
+    expect(message).not.toContain('AbC-0001')
+    expect((await b.read()).entries[0]!.recoveryCodes).toBe('AbC-0001')
+  })
+})
+
 describe('clock.json 侧袋', () => {
   it('初始为 null，写入后读回', async () => {
     const s = createMemorySidecar()

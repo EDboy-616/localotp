@@ -23,7 +23,7 @@ import {
   encodeMigrationUri,
   type MigrationRawEntry,
 } from '../src/core/migration.js'
-import type { TotpEntry } from '../src/core/schema.js'
+import { createEmptyPayload, validatePayload, type TotpEntry } from '../src/core/schema.js'
 
 // —— 公开向量（出处见文件头注释）——————————————————————————————————————
 
@@ -292,6 +292,22 @@ describe('公开向量解码（出处：scito/extract_otp_secrets，见文件头
 // —— roundtrip：解码 → 以原 batch_id 重编码 → 逐字节比对 ——————————————————
 
 describe('roundtrip —— 解码 → 重编码逐字节比对', () => {
+  it('迁移 URI 排除恢复码，完整库 JSON 往返仍保留', () => {
+    const withRecovery = makeEntry({ recoveryCodes: 'AbC-0001\nXyZ-0002' })
+    const enc = encodeMigrationUri([withRecovery], { batchId: 1 })
+    expect(enc.ok).toBe(true)
+    if (!enc.ok) return
+    expect(enc.uri).not.toContain('AbC-0001')
+    expect(enc.uri).not.toContain('XyZ-0002')
+    const decoded = decodeMigrationUri(enc.uri)
+    expect(JSON.stringify(decoded)).not.toContain('recoveryCodes')
+    expect(JSON.stringify(decoded)).not.toContain('AbC-0001')
+    const full = { ...createEmptyPayload(), entries: [withRecovery] }
+    const validated = validatePayload(JSON.parse(JSON.stringify(full)))
+    expect(validated.ok).toBe(true)
+    if (validated.ok) expect(validated.payload.entries[0]!.recoveryCodes).toBe('AbC-0001\nXyZ-0002')
+  })
+
   it('向量二 4 条目 byte-identical（dataB64 与原向量解码结果逐字节一致）', () => {
     const d = decodeMigrationUri(VECTOR_PLUS_PROBLEM)
     expect(d.ok).toBe(true)

@@ -71,7 +71,11 @@ export function createMemoryBackend(seed?: VaultPayload): VaultBackend & { dump(
     async init(master, payload) {
       if (data !== null) throw Object.assign(new Error('vault already exists'), { unlockKind: 'failed' as const })
       if (master.length === 0) throw Object.assign(new Error('empty master'), { unlockKind: 'failed' as const })
-      data = payload ?? createEmptyPayload()
+      const candidate = payload ?? createEmptyPayload()
+      const checked = validatePayload(candidate)
+      if (!checked.ok) throw Object.assign(new Error(checked.errors.join('；')), { unlockKind: 'corrupt' as const })
+      // 与 Tauri init 一致：先校验、再序列化式克隆采用，外部修改候选对象不能别名进库。
+      data = structuredClone(checked.payload)
       key = master
       unlocked = true
     },

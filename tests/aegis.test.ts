@@ -326,7 +326,7 @@ describe('buildAegisDbJson：字段口径', () => {
   const inject = { newUuid: () => '00000000-0000-4000-8000-000000000009' }
 
   it('基本条目：type/uuid/name/issuer/icon/info 五键按官方 toJson 口径落位', () => {
-    const entry = makeEntry({ secretBase32: RFC6238_SECRET, issuer: 'GitHub', accountName: 'a@b.c', note: '主卡' })
+    const entry = makeEntry({ secretBase32: RFC6238_SECRET, issuer: 'GitHub', accountName: 'a@b.c', note: '主卡', recoveryCodes: 'AbC-0001\nXyZ-0002' })
     const r = buildAegisDbJson([entry], inject)
     expect(r.ok).toBe(true)
     if (!r.ok) return
@@ -348,6 +348,13 @@ describe('buildAegisDbJson：字段口径', () => {
     })
     const json = r.dbJson as { entries: Array<Record<string, unknown>> }
     expect(Object.keys(json.entries[0] as object)).not.toContain('favorite') // 非置顶不写 favorite
+    const dbText = JSON.stringify(r.dbJson)
+    const plainText = buildAegisPlainFile(r.dbJson)
+    for (const exported of [dbText, plainText]) {
+      expect(exported).not.toContain('recoveryCodes')
+      expect(exported).not.toContain('AbC-0001')
+      expect(exported).not.toContain('XyZ-0002')
+    }
   })
 
   it('`e_…` 兜底形态 id 不复用，经 inject.newUuid 换标准 v4', () => {

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalOTP · 精简 UI 方向</title>
+<style>
+:root{--bg:#f4f3ef;--surface:#fffefb;--fg:#1d2421;--muted:#626d67;--line:#dfe2db;--accent:#0f766e;--accent-soft:#e5f2ef;--font-body:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;--font-code:"Cascadia Mono",Consolas,monospace;--shadow:0 20px 60px rgba(29,36,33,.08)}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}button,a{font:inherit}a{color:inherit}.wrap{width:min(1320px,calc(100% - 64px));margin:0 auto;padding:54px 0 64px}.mast{display:flex;align-items:flex-end;justify-content:space-between;gap:32px;padding-bottom:30px;border-bottom:1px solid var(--line)}.eyebrow{font-family:var(--font-code);font-size:12px;letter-spacing:.08em;color:var(--accent);text-transform:uppercase;margin-bottom:12px}.mast h1{margin:0;font-size:38px;line-height:1.1;letter-spacing:-.035em;font-weight:600}.mast p{margin:12px 0 0;color:var(--muted);font-size:14px;line-height:1.6}.rec{border:1px solid var(--line);background:var(--surface);border-radius:14px;padding:14px 18px;min-width:230px}.rec strong{display:block;font-size:13px;margin-bottom:5px}.rec span{color:var(--muted);font-size:12.5px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;margin-top:34px}.card{background:var(--surface);border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:var(--shadow)}.card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:22px 22px 16px}.titleline{display:flex;align-items:center;gap:10px}.key{width:28px;height:28px;border-radius:8px;background:var(--fg);color:var(--surface);display:grid;place-items:center;font-family:var(--font-code);font-size:12px}.card h2{margin:0;font-size:18px;letter-spacing:-.01em}.tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:20px;padding:4px 9px;white-space:nowrap}.tag.rec-tag{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,var(--line));background:var(--accent-soft)}.shot{margin:0 14px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#e9e9e4;height:390px;display:grid;place-items:center}.shot img{display:block;width:100%;height:100%;object-fit:contain;background:#e9e9e4}.shot.mobile{height:500px}.shot.mobile img{width:auto;max-width:100%}.card-body{padding:18px 22px 22px}.desc{margin:0 0 16px;color:var(--muted);font-size:13px;line-height:1.65;min-height:44px}.card-foot{display:flex;align-items:center;justify-content:space-between;gap:14px}.switch{display:inline-flex;border:1px solid var(--line);border-radius:9px;padding:3px;background:var(--bg)}.switch button{border:0;background:transparent;color:var(--muted);border-radius:6px;padding:6px 10px;font-size:12px}.switch button.on{background:var(--surface);color:var(--fg);box-shadow:0 1px 4px rgba(0,0,0,.08)}.open{display:inline-flex;align-items:center;gap:7px;text-decoration:none;font-size:13px;font-weight:550;color:var(--accent);min-height:24px;padding:3px 0}.open:hover{text-decoration:underline}.note{margin-top:34px;padding-top:22px;border-top:1px solid var(--line);color:var(--muted);font-size:14px;line-height:1.7}@media(max-width:900px){.wrap{width:calc(100% - 36px);padding-top:34px}.mast{align-items:flex-start;flex-direction:column}.grid{grid-template-columns:1fr}.shot{height:auto;aspect-ratio:16/10}.shot.mobile{height:500px;aspect-ratio:auto}.mast h1{font-size:31px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="mast"><div><div class="eyebrow">LocalOTP / UI exploration</div><h1>更少信息，更快出码</h1><p>同一套演示数据，四种浅色方向。重点比较：主验证码是否第一眼可见、账号信息是否够用、次要功能是否退后。</p></div><div class="rec"><strong>建议先看 A · 纸白清单</strong><span>最接近“打开就用”，也最容易落到现有 Tauri 界面。</span></div></header>
+  <main class="grid">
+    <article class="card" data-variant="纸白清单">
+      <div class="card-head"><div class="titleline"><span class="key">A</span><h2>纸白清单</h2></div><span class="tag rec-tag">推荐</span></div>
+      <figure class="shot" data-shot="A"><img src="renders/A-1440.png" alt="纸白清单桌面预览"></figure>
+      <div class="card-body"><p class="desc">单列、细线、无卡片。验证码与账号形成稳定阅读路径；状态、备份、设置全部退到边角。</p><div class="card-foot"><div class="switch" data-switch="A"><button class="on" data-mode="desktop">桌面</button><button data-mode="mobile">窄屏</button></div><a class="open" href="方向A-纸白清单/LocalOTP-方向A.html">打开交互原型 →</a></div></div>
+    </article>
+    <article class="card" data-variant="原生工具">
+      <div class="card-head"><div class="titleline"><span class="key">B</span><h2>原生工具</h2></div><span class="tag">Windows 感</span></div>
+      <figure class="shot" data-shot="B"><img src="renders/B-1440.png" alt="原生工具桌面预览"></figure>
+      <div class="card-body"><p class="desc">左侧窄导航、紧凑列表、轻选中态。更像系统自带工具，功能入口明确，但视觉存在感最低。</p><div class="card-foot"><div class="switch" data-switch="B"><button class="on" data-mode="desktop">桌面</button><button data-mode="mobile">窄屏</button></div><a class="open" href="方向B-原生工具/LocalOTP-方向B.html">打开交互原型 →</a></div></div>
+    </article>
+    <article class="card" data-variant="大码双栏">
+      <div class="card-head"><div class="titleline"><span class="key">C</span><h2>大码双栏</h2></div><span class="tag">阅读优先</span></div>
+      <figure class="shot" data-shot="C"><img src="renders/C-1440.png" alt="大码双栏桌面预览"></figure>
+      <div class="card-body"><p class="desc">验证码字号最大，双栏提升一屏容量；没有卡片和彩色徽章。适合账号较多、经常扫一眼就复制的用法。</p><div class="card-foot"><div class="switch" data-switch="C"><button class="on" data-mode="desktop">桌面</button><button data-mode="mobile">窄屏</button></div><a class="open" href="方向C-大码双栏/LocalOTP-方向C.html">打开交互原型 →</a></div></div>
+    </article>
+    <article class="card" data-variant="紧凑账本">
+      <div class="card-head"><div class="titleline"><span class="key">D</span><h2>紧凑账本</h2></div><span class="tag">高密度</span></div>
+      <figure class="shot" data-shot="D"><img src="renders/D-1440.png" alt="紧凑账本桌面预览"></figure>
+      <div class="card-body"><p class="desc">更像一张本地账本：序号、细线、等宽数字。信息最紧凑，风格最强，但柔和度和亲和力最低。</p><div class="card-foot"><div class="switch" data-switch="D"><button class="on" data-mode="desktop">桌面</button><button data-mode="mobile">窄屏</button></div><a class="open" href="方向D-紧凑账本/LocalOTP-方向D.html">打开交互原型 →</a></div></div>
+    </article>
+  </main>
+  <div class="note">四个原型都可实际搜索、添加、复制、打开设置/备份和锁定。页面中的账号与验证码均为演示数据，不含真实凭据。设计审计已在 1440px 与 390px 下通过，无横向溢出、无控制台错误。</div>
+</div>
+<script>
+document.querySelectorAll('[data-switch]').forEach(group=>{group.addEventListener('click',ev=>{const btn=ev.target.closest('button[data-mode]');if(!btn)return;const key=group.dataset.switch,mode=btn.dataset.mode,shot=document.querySelector('[data-shot="'+key+'"]'),img=shot.querySelector('img');group.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===btn));shot.classList.toggle('mobile',mode==='mobile');img.src='renders/'+key+'-'+(mode==='mobile'?'390':'1440')+'.png';img.alt=(mode==='mobile'?'窄屏':'桌面')+'预览';})});
+</script>
+</body>
+</html>

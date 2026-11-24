@@ -70,15 +70,17 @@ try {
   $p = Start-Process -FilePath $exe -PassThru
   Write-Output "已拉起正式构建 (pid $($p.Id))"
 
-  for ($i = 0; $i -lt 30; $i++) {
+  $page = $null
+  for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
     try {
       $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -TimeoutSec 2
-      $page = $targets | Where-Object { $_.type -eq 'page' } | Select-Object -First 1
+      # WebView2 可能先暴露 about:blank；必须等真正的内嵌资源页，不能把首个 page 当就绪。
+      $page = $targets | Where-Object { $_.type -eq 'page' -and $_.url -like '*tauri.localhost*' } | Select-Object -First 1
       if ($page) { break }
     } catch { }
   }
-  if (-not $page) { throw '连不上正式构建的调试端口' }
+  if (-not $page) { throw '连不上正式构建的内嵌资源调试页' }
   Write-Output "页面：$($page.url)"
   Check '1.1 界面来自二进制内嵌资源（不是 localhost:5173）' ($page.url -match 'tauri\.localhost') $page.url
 
@@ -136,43 +138,53 @@ try {
   }
   function Text { [string](Eval 'document.body.innerText') }
 
-  # ── 2. 首启：未设防会话 ──────────────────────────────
+  # ── 2. 首启：空会话、零预置、无小字 ──────────────────────────────
   $t = ''
-  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; $t = Text; if ($t -match '未设防') { break } }
-  Check '2.1 首屏直接是主列表（未设防会话）' ($t -match '未设防') ($t.Substring(0, [Math]::Min(120, $t.Length)))
-  Check '2.2 明说条目只存在内存' ($t -match '条目只存在内存') ''
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; $t = Text; if ($t -match '库里还没有条目') { break } }
+  Check '2.1 首屏直接是空列表' ($t -match '库里还没有条目') ($t.Substring(0, [Math]::Min(120, $t.Length)))
+  Check '2.2 不显示未设防/内存小字' ($t -notmatch '未设防|条目只存在内存') ''
   Check '2.3 没有残留占位' ($t -notmatch '正在初始化') ''
-  Check '2.4 横幅给出设定主口令的入口' ($t -match '现在就设定主口令') ''
+  Check '2.4 空态只有添加主按钮' ([bool](Eval "document.querySelectorAll('#empty-state button').length === 1")) ''
+  $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('entry-count')")
+  Check '2.5 空库无备份入口与计数小字' $emptyChrome ''
+  [void](Eval "document.getElementById('btn-settings').click(); 1")
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ([bool](Eval "!!document.getElementById('btn-settings-backup')")) { break } }
+  Check '2.6 空库时设置备份入口可达且仍未建库' (([bool](Eval "!!document.getElementById('btn-settings-backup')")) -and (-not (Test-Path $vault))) ''
+  [void](Eval "document.querySelector('.dialog .dialog-head button').click(); 1")
+  Start-Sleep -Milliseconds 400
 
-  # ── 3. 设置里启用加密保管：正式产物必须用满档 scrypt ──
+  # ── 3. 首次实际保存：候选条目 + 极简主口令，正式产物必须用满档 scrypt ──
   [void](Eval "document.getElementById('btn-settings').click(); 1")
   for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '加密保管未启用') { break } }
-  Check '3.0 设置里给出加密保管入口' ((Text) -match '加密保管未启用') ''
-  Write-Output ("   点击：" + (Click '设定主口令'))
-  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '启用加密保管') { break } }
+  Check '3.0 设置不再提供桌面空库设口令旁路' ((Text) -match '首次保存条目时设置主口令') ''
+  [void](Eval "document.querySelector('.dialog .dialog-head button').click(); 1")
+  Start-Sleep -Milliseconds 400
+  [void](Eval "document.getElementById('btn-add').click(); 1")
+  Start-Sleep -Milliseconds 800
+  [void](TypeNth '.dialog input' 0 'RFC6238 演示')
+  [void](TypeNth '.dialog input' 1 'vector@example.com')
+  [void](TypeNth '.dialog textarea' 0 $DemoSecret)
+  Start-Sleep -Milliseconds 800
+  Write-Output ("   点击：" + (Click '加入保管库'))
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '设置主口令') { break } }
   $t = Text
-  Check '3.1 KDF 写的是满档 N=2^17（不是 debug 的 2^14）' ($t -match 'N=2\^17') ''
+  Check '3.1 首次保存打开极简主口令对话框' ($t -match '设置主口令') ''
   Check '3.2 明说没有忘记密码这条路' ($t -match '忘记') ''
-  # 必须带 .dialog / .gate 作用域：解锁屏的字段 boot 时就常驻 DOM（hidden），裸选择器的
-  # ns[0] 会命中隐藏框，focus() 恒 NOFOCUS（smoke.ps1 的同类调用早就是作用域写法）
   $a = TypeNth '.dialog input[type=password]' 0 $Master
   $b = TypeNth '.dialog input[type=password]' 1 $Master
   Check '3.3 两个口令框都收到了完整字符' ($a -and $b) ''
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  Write-Output ("   点击：" + (Click '启用加密保管'))
-  # 完成信号 = 对话框关闭 + 未设防横幅消失。「库里还没有条目」是对话框背后条目页的空态
-  # 文案，派生期间就可见 —— 等它会在派生中途 break，把中间态当完成态（3.4/4.1 连锁假失败）。
+  Write-Output ("   点击：" + (Click '加密保存'))
   for ($i = 0; $i -lt 120; $i++) {
     Start-Sleep -Milliseconds 500
-    $done = [bool](Eval "(!document.querySelector('.dialog')) && (document.getElementById('unseated-banner')?.hidden === true)")
+    $done = [bool](Eval "(!document.querySelector('.dialog')) && (document.getElementById('btn-lock')?.hidden === false) && document.querySelectorAll('article.entry').length === 1")
     if ($done) { break }
   }
   $sw.Stop()
   Write-Output ("   派生 + 落盘耗时 {0:N1}s" -f $sw.Elapsed.TotalSeconds)
-  Check '3.4 启用后落到空列表（横幅消失）' (((Text) -match '库里还没有条目') -and ((Text) -notmatch '未设防')) ''
+  Check '3.4 候选条目直接加密保存并回到列表' ([bool](Eval "document.querySelectorAll('article.entry').length === 1 && !document.querySelector('.dialog')")) ''
   Check '3.5 库文件真的落在 %APPDATA% 里' (Test-Path $vault) $vault
 
-  # PowerShell 7 的 Get-Content 已经没有 -Encoding Byte，直接读字节再取前一段
   $head = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($vault), 0, 400)
   Check '3.6 文件头是 LOTP1' ($head.StartsWith('LOTP1')) ''
   Check '3.7 文件头里的 KDF 是 log_n:17 / key_len:32' ($head -match '"log_n":17' -and $head -match '"key_len":32') ($head -replace '\s+', ' ')
@@ -180,14 +192,6 @@ try {
   Write-Output ("   header = " + $flat.Substring(0, [Math]::Min(200, $flat.Length)))
 
   # ── 4. 出码仍然与独立实现一致 ───────────────────────────
-  Write-Output ("   点击：" + (Click '^\s*[+＋]\s*$|^加入|^新增|^添加'))
-  Start-Sleep -Milliseconds 800
-  [void](TypeNth '.dialog input' 0 'RFC6238 演示')
-  [void](TypeNth '.dialog input' 1 'vector@example.com')
-  [void](TypeNth '.dialog textarea' 0 $DemoSecret)
-  Start-Sleep -Milliseconds 800
-  Write-Output ("   点击：" + (Click '加入保管库'))
-  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ((Text) -match '验证码 1 条') { break } }
   $shown = [string](Eval "(()=>{const n=document.querySelector('[data-code]'); return n?n.textContent.replace(/\s/g,''):''})()")
   $node = (& node (Join-Path $root 'scripts\selftest.mjs') $DemoSecret 2>$null) -join "`n"
   $steps = @([regex]::Matches($node, '^\s+T\S*\s+(\d{6})', 'Multiline') | ForEach-Object { $_.Groups[1].Value })
@@ -226,9 +230,11 @@ try {
   Check '4b.0 CSP（如以 meta 下发）带 wasm-unsafe-eval' (($cspMeta -eq '') -or ($cspMeta -match 'wasm-unsafe-eval')) $cspMeta
   # 后台窗口会冻结 IPC 回调，等条件时必须泵真实事件（与 smoke/io-check 同一手法）
   [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1")
-  [void](Eval "(()=>{const b=document.querySelector('button.tab[data-view=backup]'); if(b) b.click(); return 1})()")
-  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1"); if ((Text) -match '进出库的所有通道') { break } }
-  [void](Eval "(()=>{const b=[...document.querySelectorAll('button.opt-go')].find(x=>/\u5bfc\u5165/.test(x.textContent)); if(b) b.click(); return 1})()")
+  [void](Eval "document.getElementById('btn-settings').click(); 1")
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1"); if ([bool](Eval "!!document.getElementById('btn-settings-backup')")) { break } }
+  [void](Eval "document.getElementById('btn-settings-backup').click(); 1")
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1"); if ([bool](Eval "document.getElementById('view-backup')?.hidden === false && !!document.getElementById('btn-import')")) { break } }
+  [void](Eval "document.getElementById('btn-import').click(); 1")
   for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; [void](Eval "document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); 1"); if ([bool](Eval "!!document.querySelector('.dialog .opt')")) { break } }
   [void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
   Start-Sleep -Milliseconds 700
@@ -244,7 +250,7 @@ try {
   $entriesNow = [int](Eval "document.querySelectorAll('article.entry').length")
   Check '4b.3 识别 → 预览 → 并入全链路落库（2 条）' ($entriesNow -eq 2) "entries=$entriesNow"
   # 回到条目页：后面 5.x 的解锁断言看的是条目卡文案，4b 把应用留在了备份中心会匹配不到
-  [void](Eval "(()=>{const b=document.querySelector('button.tab[data-view=entries]'); if(b) b.click(); return 1})()")
+  [void](Eval "document.getElementById('btn-back-entries').click(); 1")
 
   # ── 5. 上锁 / 解锁（满档 scrypt 的真实等待时间） ────────
   [void](Eval "window.dispatchEvent(new Event('blur')); 1")
@@ -261,7 +267,7 @@ try {
   (Text) -split "`n" | Select-Object -First 14 | ForEach-Object { "     | $_" }
 } finally {
   if ($ws) { $ws.Dispose() }
-  Get-Process localotp -ErrorAction SilentlyContinue | Stop-Process -Force
+  if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
   Remove-Item 'env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS' -ErrorAction SilentlyContinue
   # 把测试库清掉，首启留给真正的用户
   foreach ($f in @($vault, "$vault.bak", (Join-Path $dir 'clock.json'))) {

@@ -3,9 +3,11 @@
 //! 语义（库里有哪些字段、条目合不合法）**不在这里** —— 那是前端 `src/core/schema.ts`
 //! 的职责，本 crate 只把负载当成一段 UTF-8 JSON 字节。这样库格式的权威定义只有一处。
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rand::RngCore as _;
 use zeroize::Zeroizing;
@@ -21,6 +23,84 @@ pub const CLOCK_FILE: &str = "clock.json";
 const THROTTLE_AFTER: u32 = 3;
 const THROTTLE_STEP_MS: u64 = 500;
 const THROTTLE_MAX_MS: u64 = 5_000;
+static INIT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 进程级首次建库互斥。Store 实例锁看不见同目录的另一个实例，所以键是
+/// 规范化后的库文件绝对路径，而不是实例地址。硬链接与 create_new 仍是最终兜底。
+fn init_lock_for(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut key = canonical.join(VAULT_FILE).to_string_lossy().into_owned();
+    if cfg!(windows) {
+        key = key.to_lowercase();
+    }
+    let mut table = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    table
+        .entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+/// 只清理本次 create_new 创建的文件；绝不按文件名模式或固定 tmp 名清理。
+struct InitTemp {
+    path: PathBuf,
+}
+
+impl Drop for InitTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn create_init_temp(target: &Path, bytes: &[u8]) -> Result<InitTemp, StoreError> {
+    let nonce = random_bytes(16);
+    let nonce = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let seq = INIT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_extension(format!(
+        "lotp.init-{}-{seq}-{nonce}.tmp",
+        std::process::id()
+    ));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|source| StoreError::Io {
+            context: format!("独占创建 {:?}", tmp),
+            source,
+        })?;
+    let cleanup = InitTemp { path: tmp.clone() };
+    f.write_all(bytes).map_err(|source| StoreError::Io {
+        context: format!("写入 {:?}", tmp),
+        source,
+    })?;
+    f.sync_all().map_err(|source| StoreError::Io {
+        context: "刷盘失败".into(),
+        source,
+    })?;
+    drop(f);
+    Ok(cleanup)
+}
+
+fn publish_init(tmp: &InitTemp, target: &Path) -> Result<(), StoreError> {
+    if target.exists() {
+        return Err(StoreError::Invalid("库已存在，不会被覆盖".into()));
+    }
+    // 同目录、同文件系统上的原子不覆盖发布；不支持硬链接就失败关闭，
+    // 绝不退回会覆盖目标文件的 rename。
+    std::fs::hard_link(&tmp.path, target).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::AlreadyExists {
+            StoreError::Invalid("库已存在，不会被覆盖".into())
+        } else {
+            StoreError::Io {
+                context: format!("不覆盖发布 {:?}", target),
+                source,
+            }
+        }
+    })
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Status {
@@ -100,7 +180,11 @@ impl Store {
                 let sealed = envelope::unseal(&bytes)?;
                 Ok(Status {
                     exists: true,
-                    state: if self.is_locked() { "locked" } else { "unlocked" },
+                    state: if self.is_locked() {
+                        "locked"
+                    } else {
+                        "unlocked"
+                    },
                     format_version: Some(sealed.version),
                 })
             }
@@ -120,19 +204,27 @@ impl Store {
 
     /// 建库。**已存在时绝不覆盖**（覆盖等于把用户的库删了）。
     pub fn init(&self, master: &str, payload_json: &str) -> Result<(), StoreError> {
-        if self.vault_path().exists() {
-            return Err(StoreError::Invalid("库已存在，不会被覆盖".into()));
-        }
+        std::fs::create_dir_all(&self.dir).map_err(|source| StoreError::Io {
+            context: format!("创建目录 {:?}", self.dir),
+            source,
+        })?;
+        // 同一目录的多个 Store 共享这把进程级路径锁；派生与发布全程持锁。
+        let init_lock = init_lock_for(&self.dir);
+        let _init_guard = init_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.assert_payload_json(payload_json)?;
         // 派生用的 salt 必须就是写进文件头的那个 salt —— 之前这里各生成各的，
         // 结果建库当场能读（内存里有 key），重新解锁却永远 BadKey。契约测试抓到的。
         let (key, salt) = self.derive_new(master)?;
         let header = self.fresh_header_with(salt)?;
         let bytes = envelope::seal(&key, &header, payload_json.as_bytes())?;
-        self.write_atomic(&bytes)?;
+        let tmp = create_init_temp(&self.vault_path(), &bytes)?;
+        // 故意在独占临时文件创建并刷盘之后再查目标：负向测试覆盖真正的发布竞争，
+        // 也避免「提前看到目标就返回」掩盖临时文件清理问题。
+        publish_init(&tmp, &self.vault_path())?;
         // 建库即视为已解锁（首启流程：设口令 → 立刻进空库，不再要一次口令）
         *self.lock_state()? = Some(Unlocked { key, header });
         self.reset_attempts();
+        // InitTemp 的 Drop 在这里清理自身 tmp；清理失败不会把已发布结果误报为失败。
         Ok(())
     }
 
@@ -195,7 +287,8 @@ impl Store {
         // 用内存里的 key 重新解一遍磁盘内容：磁盘被外部改过就报错，而不是拿缓存糊过去。
         let plain = envelope::open(&state.key, &sealed)?;
         drop(g);
-        String::from_utf8(plain.to_vec()).map_err(|_| StoreError::Corrupt("库内容不是 UTF-8".into()))
+        String::from_utf8(plain.to_vec())
+            .map_err(|_| StoreError::Corrupt("库内容不是 UTF-8".into()))
     }
 
     pub fn write(&self, payload_json: &str) -> Result<(), StoreError> {
@@ -233,9 +326,11 @@ impl Store {
 
     pub fn clock_load(&self) -> Result<Option<String>, StoreError> {
         match std::fs::read(self.clock_path()) {
-            Ok(bytes) => Ok(Some(
-                String::from_utf8(bytes).map_err(|_| StoreError::Corrupt("clock.json 不是 UTF-8".into()))?,
-            )),
+            Ok(bytes) => {
+                Ok(Some(String::from_utf8(bytes).map_err(|_| {
+                    StoreError::Corrupt("clock.json 不是 UTF-8".into())
+                })?))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(source) => Err(StoreError::Io {
                 context: "读取 clock.json".into(),
@@ -249,8 +344,8 @@ impl Store {
             return Err(StoreError::Invalid("clock.json 太大".into()));
         }
         // 只接受 JSON 对象，拒绝把别的东西塞进这个明文文件
-        let v: serde_json::Value =
-            serde_json::from_str(raw).map_err(|e| StoreError::Invalid(format!("clock.json 不是合法 JSON：{e}")))?;
+        let v: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|e| StoreError::Invalid(format!("clock.json 不是合法 JSON：{e}")))?;
         if !v.is_object() {
             return Err(StoreError::Invalid("clock.json 必须是一个对象".into()));
         }
@@ -262,10 +357,11 @@ impl Store {
             context: "创建 clock.json".into(),
             source,
         })?;
-        f.write_all(raw.as_bytes()).map_err(|source| StoreError::Io {
-            context: "写入 clock.json".into(),
-            source,
-        })?;
+        f.write_all(raw.as_bytes())
+            .map_err(|source| StoreError::Io {
+                context: "写入 clock.json".into(),
+                source,
+            })?;
         f.sync_all().ok();
         Ok(())
     }

@@ -1,7 +1,7 @@
 /**
- * 界面层 —— 方向A「晨光纸白」。
- *   纸白底、单列卡流、卡底时间轨、点击条目卡内联展开详情抽屉；
- *   深青是唯一强调色，只落在选中卡 / 当前格 / 主按钮 / 焦点环。
+ * 界面层 —— 方向C「大码双栏」。
+ *   纸白底、透明分隔双栏、大码与秒数同排、更多菜单收纳次要操作；
+ *   条目详情独立模态，备份入口收进设置。
  *
  * 所有算码逻辑都在 `src/core/`，所有落盘与加密都在 `src-tauri/`。这个文件里出现 `secret`
  * 变量的地方只有「解析用户刚输入的内容」与「算码」两处，不做任何持久化。
@@ -29,6 +29,8 @@ import {
   createEmptyPayload,
   makeEntry,
   matchEntry,
+  normalizeRecoveryCodes,
+  recoveryCodeCount,
   sortEntries,
   validatePayload,
   type TotpEntry,
@@ -115,13 +117,6 @@ function normalizeIssuer(issuer: string): string {
   return ISSUER_ALIASES[key] ?? issuer.trim()
 }
 
-/** issuer 哈希 → 12 档色相（CSS --bh）；同一 issuer 稳定同色，纯本地计算零网络。 */
-function badgeHue(key: string): number {
-  let h = 5381
-  for (let i = 0; i < key.length; i++) h = ((h << 5) + h + key.charCodeAt(i)) >>> 0
-  return (h % 12) * 30
-}
-
 type View = 'boot' | 'locked' | 'app'
 type Tab = 'entries' | 'backup'
 
@@ -129,13 +124,27 @@ type Sheet =
   | { kind: 'add' }
   | { kind: 'edit'; id: string }
   | { kind: 'settings' }
+  | { kind: 'detail'; id: string }
   | { kind: 'master' }
-  | { kind: 'setMaster' }
+  | { kind: 'firstMaster' }
+  | { kind: 'resumeDraft'; draft: PendingDraft }
   | { kind: 'delete'; id: string }
   | { kind: 'import' }
   | { kind: 'exportAegis' }
   | { kind: 'exportMigration' }
   | { kind: 'exportPlain' }
+
+interface PendingDraft {
+  payload: VaultPayload
+  title: string
+  sub: string
+  body: Node[]
+  returnTab: Tab
+  resumePreview?: () => void
+}
+
+let pendingDraft: PendingDraft | null = null
+let firstMasterBusy = false
 
 interface CodeCache {
   code: string
@@ -153,8 +162,6 @@ interface Model {
   payload: VaultPayload | null
   query: string
   mask: boolean
-  /** 当前展开详情抽屉的条目 id；null = 全部收起。 */
-  openId: string | null
   /** 已点开「显示」的密钥槽（条目 id 集合）。 */
   revealed: Set<string>
   calib: 'idle' | 'running' | 'done' | 'failed'
@@ -174,7 +181,6 @@ const model: Model = {
   payload: null,
   query: '',
   mask: false,
-  openId: null,
   revealed: new Set<string>(),
   calib: 'idle',
   calibError: null,
@@ -183,6 +189,12 @@ const model: Model = {
   notice: null,
   lastActivity: Date.now(),
   unlockError: null,
+}
+
+/** 单调会话代次：锁定立即使所有在途异步结果失效。 */
+let sessionEpoch = 0
+function sessionIsCurrent(epoch: number): boolean {
+  return epoch === sessionEpoch && model.view === 'app'
 }
 
 // ---------------------------------------------------------------- DOM 小工具
@@ -249,32 +261,18 @@ function buildShell(): void {
       'div',
       { class: 'brand' },
       icon('i-brand', 'brand-mark'),
-      el('div', {}, el('div', { class: 'brand-name' }, 'LocalOTP'), el('div', { class: 'brand-sub' }, '本地保管库 · 数据不出这台电脑')),
+      el('div', { class: 'brand-name' }, 'LocalOTP'),
     ),
-    el(
-      'nav',
-      { class: 'tabs', role: 'tablist', 'aria-label': '界面切换' },
-      el(
-        'button',
-        { class: 'tab on', role: 'tab', 'aria-selected': 'true', 'aria-controls': 'view-main', 'data-view': 'entries', onclick: () => switchTab('entries') },
-        icon('i-list'),
-        '条目',
-      ),
-      el(
-        'button',
-        { class: 'tab', role: 'tab', 'aria-selected': 'false', 'aria-controls': 'view-backup', 'data-view': 'backup', onclick: () => switchTab('backup') },
-        icon('i-archive'),
-        '备份中心',
-      ),
-    ),
+    el('label', { class: 'top-search' }, el('input', {
+      id: 'search', type: 'search', placeholder: '搜索', 'aria-label': '搜索名称或账号',
+      oninput: (ev: Event) => { model.query = (ev.target as HTMLInputElement).value; renderEntries() },
+    })),
     el(
       'div',
       { class: 'top-actions' },
-      el('button', { class: 'btn primary', id: 'btn-add', title: '添加验证码', onclick: () => openSheet({ kind: 'add' }) }, icon('i-plus'), el('span', { class: 'act-label' }, '添加')),
-      el('button', { class: 'iconbtn', id: 'btn-mask', title: '遮住验证码', 'aria-label': '遮住验证码', 'aria-pressed': String(model.mask), onclick: () => toggleMask() }, icon('i-eye')),
-      // 滑杆图标（i-tune）不再像齿轮/太阳那样歧义；窄窗只露图标，宽窗带「设置」文字。
-      el('button', { class: 'btn ghost', id: 'btn-settings', title: '设置', onclick: () => openSheet({ kind: 'settings' }) }, icon('i-tune'), el('span', { class: 'act-label' }, '设置')),
-      el('button', { class: 'btn ghost', id: 'btn-lock', title: '立即上锁（Ctrl+L）', onclick: () => void doLock() }, icon('i-lock'), el('span', { class: 'act-label' }, '上锁'), el('kbd', {}, 'Ctrl+L')),
+      el('button', { class: 'iconbtn', id: 'btn-lock', title: '立即上锁（Ctrl+L）', 'aria-label': '立即上锁', onclick: () => void doLock() }, icon('i-lock')),
+      el('button', { class: 'iconbtn', id: 'btn-settings', title: '设置', 'aria-label': '设置', onclick: () => openSheet({ kind: 'settings' }) }, icon('i-settings')),
+      el('button', { class: 'add-btn', id: 'btn-add', title: '添加验证码', 'aria-label': '添加验证码', onclick: () => openSheet({ kind: 'add' }) }, icon('i-plus')),
     ),
   )
 
@@ -284,52 +282,28 @@ function buildShell(): void {
     // —— 主列表 ——
     el(
       'div',
-      { class: 'col animate', id: 'view-main', role: 'tabpanel', 'aria-label': '验证码条目' },
+      { class: 'col animate', id: 'view-main', role: 'region', 'aria-labelledby': 'main-title' },
       el(
         'div',
         { class: 'pagehead' },
-        el('span', { class: 'caps', id: 'head-caps' }, '本机保管库 · 除 SNTP 对表外不联网'),
-        el('div', { class: 'title-row' }, el('h1', {}, '验证码 ', el('span', { class: 'count', id: 'entry-count' }, '0 条'))),
-        el('div', { class: 'timebase', id: 'timebase' }),
-        el(
-          'div',
-          { class: 'warn-note', id: 'unseated-banner', hidden: true },
-          icon('i-alert'),
-          el(
-            'span',
-            {},
-            '条目还没加密落盘。',
-            el('button', { class: 'linklike', onclick: () => openSheet({ kind: 'setMaster' }) }, '现在就设定主口令 →'),
+        el('div', { class: 'intro' },
+          el('div', { class: 'intro-title' },
+            el('h1', { id: 'main-title', tabindex: -1 }, '验证码'),
           ),
         ),
       ),
-      el(
-        'div',
-        { class: 'searchline' },
-        icon('i-search'),
-        el('input', {
-          id: 'search',
-          type: 'search',
-          placeholder: '搜索名称或账号',
-          'aria-label': '搜索条目',
-          oninput: (ev: Event) => {
-            model.query = (ev.target as HTMLInputElement).value
-            renderEntries()
-          },
-        }),
-        el('kbd', {}, '/'),
-      ),
+      el('button', { class: 'clock-alert', id: 'clock-alert', hidden: true, onclick: () => openSettingsClock() }, icon('i-clock'), el('span', { id: 'clock-alert-text' }, '时基异常')),
       el('div', { class: 'entries', id: 'entries', 'aria-label': '条目列表' }),
-      el(
-        'footer',
-        { class: 'colfoot' },
-        // 主列表不铺绝对路径（跨机器开发、截图与演示都露用户名）：通用一句话，
-        // 完整路径只在 备份中心（可复制）与 设置面板 里出现。
-        el('span', { id: 'foot-path' }, '数据只存在这台电脑的应用数据目录 · 完整路径在「备份中心」与「设置」里'),
+    ),
+    // —— 备份中心（只从设置进入）——
+    el('div', { class: 'col', id: 'view-backup', role: 'region', 'aria-labelledby': 'backup-title', hidden: true }),
+    // 页脚只留遮罩与设置；时基异常在主界面单独提示，操作收进设置。
+    el('footer', { class: 'foot', id: 'foot' },
+      el('div', { class: 'foot-actions' },
+        el('button', { class: 'link-btn', id: 'btn-mask', title: '遮住验证码', 'aria-label': '遮住验证码', 'aria-pressed': String(model.mask), onclick: () => toggleMask() }, icon('i-eye'), el('span', { id: 'btn-mask-label' }, '遮住')),
+        el('button', { class: 'link-btn', id: 'btn-foot-settings', onclick: () => openSheet({ kind: 'settings' }) }, '设置'),
       ),
     ),
-    // —— 备份中心 ——
-    el('div', { class: 'col', id: 'view-backup', role: 'tabpanel', 'aria-label': '备份中心', hidden: true }),
   )
 
   // —— 锁定 gate ——
@@ -386,7 +360,6 @@ function buildShell(): void {
       el(
         'div',
         { class: 'gate-foot' },
-        '连续输错会先被限速再验证。',
         // 库文件绝对路径收进可折叠诊断行：锁屏是给别人也看得见的屏，默认不铺路径
         //（截图/演示不露用户名，vault.lotp 也不会在这里断行）；要排查时一键展开。
         el(
@@ -438,6 +411,8 @@ function showView(v: View): void {
   const stage = $('stage')
   if (top) top.hidden = !inApp
   if (stage) stage.hidden = !inApp
+  const foot = $('foot')
+  if (foot) foot.hidden = !inApp
   const toggle = (id: string, show: boolean): void => {
     const n = $(id)
     if (n) n.hidden = !show
@@ -448,61 +423,70 @@ function showView(v: View): void {
   if (v === 'locked') setTimeout(() => ($('lk-pw') as HTMLInputElement | null)?.focus(), 30)
 }
 
-function switchTab(tab: Tab): void {
-  if (model.view !== 'app') return
+function showPage(tab: Tab): void {
+  if (model.view !== 'app' || model.sheet) return
+  closeEntryMenus()
   model.tab = tab
   const main = $('view-main')
   const backup = $('view-backup')
-  if (main) {
-    main.hidden = tab !== 'entries'
-    main.classList.remove('animate')
-    void main.offsetWidth // 重启进场动画
-    if (tab === 'entries') main.classList.add('animate')
-  }
-  if (backup) {
-    backup.hidden = tab !== 'backup'
-    backup.classList.remove('animate')
-    void backup.offsetWidth
-    if (tab === 'backup') backup.classList.add('animate')
-  }
-  document.querySelectorAll('.tab').forEach((t) => {
-    const on = (t as HTMLElement).dataset.view === tab
-    t.classList.toggle('on', on)
-    t.setAttribute('aria-selected', String(on))
-  })
+  if (main) main.hidden = tab !== 'entries'
+  if (backup) backup.hidden = tab !== 'backup'
+  const search = $('search')
+  if (search) search.hidden = tab !== 'entries' || model.payload?.entries.length === 0
+  // 先让标题可见再聚焦：隐藏的触发按钮不会把焦点丢到 body。
+  $(tab === 'backup' ? 'backup-title' : 'main-title')?.focus()
 }
 
 function renderAll(): void {
   applyTheme()
   renderVaultState()
-  renderPagehead()
+  renderClockState()
   renderEntries()
   renderBackup()
   applyMaskButton()
 }
 
-/** 未设防 / 已加密两种状态的可见差异：顶栏上锁按钮、页头说明、横幅。 */
+/** 未设防 / 已加密两种状态的可见差异：顶栏上锁按钮与搜索。 */
 function renderVaultState(): void {
   const lockBtn = $('btn-lock')
   if (lockBtn) lockBtn.hidden = !model.vaultExists
-  const caps = $('head-caps')
-  if (caps) caps.textContent = model.vaultExists ? '本机保管库' : '未设防 · 条目只存在内存'
-  const banner = $('unseated-banner')
-  if (banner) banner.hidden = model.vaultExists
+  const search = $('search')
+  if (search) search.hidden = model.tab !== 'entries' || (model.payload?.entries.length ?? 0) === 0
 }
 
-// ---------------------------------------------------------------- 页头（计数 + 时基）
+// ---------------------------------------------------------------- 时基（主界面只报异常，操作在设置）
 
-function renderPagehead(): void {
-  const count = $('entry-count')
-  if (count) count.textContent = `${model.payload?.entries.length ?? 0} 条`
+function renderClockState(): void {
   renderTimebase()
+}
+
+function updateClockAlert(): void {
+  const alert = $('clock-alert')
+  const text = $('clock-alert-text')
+  if (!alert || !text) return
+  const st = describeClock(model.clock, Date.now())
+  const abnormal = st.level !== 'ok' || st.stale || model.calib === 'failed'
+  alert.hidden = model.tab !== 'entries' || !abnormal
+  text.textContent = model.calib === 'running' ? '正在对表…' : model.calib === 'failed' && model.calibError ? '对表失败，点此处理' : st.stale ? '时基陈旧，点此处理' : '时基异常，点此处理'
+}
+
+function openSettingsClock(): void {
+  openSheet({ kind: 'settings' })
+  window.requestAnimationFrame(() => {
+    const host = $('settings-clock-controls')
+    if (!host) return
+    host.scrollIntoView({ block: 'center' })
+    host.querySelector<HTMLElement>('button, input')?.focus({ preventScroll: true })
+  })
 }
 
 /** 时基状态条永远说实话：从未校时就说未校时，偏差多少、多久之前校的，一样不编。 */
 function renderTimebase(): void {
-  const host = $('timebase')
-  if (!host) return
+  const host = $('settings-clock-controls') ?? $('timebase')
+  if (!host) {
+    updateClockAlert()
+    return
+  }
   const wall = Date.now()
   const st = describeClock(model.clock, wall)
   const ago = hoursSinceCalibration(model.clock, wall)
@@ -512,13 +496,14 @@ function renderTimebase(): void {
   let text: string
   if (model.calib === 'running') text = '正在对表…'
   else if (model.calib === 'failed' && model.calibError) text = `对表失败：${model.calibError}（${st.message}）`
+  else if (!platform.clock.available) text = '浏览器模式：无校时通道，使用本机时钟'
   else if (model.clock.source === 'none') text = st.message
   else if (st.level === 'ok') text = `时基正常 · 偏差 ${formatSkew(st.skewMs)}${calibrated}`
   else text = st.message
 
   clear(host)
   addKids(host, [icon('i-clock'), el('span', {}, text)])
-  if (model.calib !== 'running') {
+  if (platform.clock.available && model.calib !== 'running') {
     addKids(host, [
       el('button', { class: 'linklike', title: '手动触发一次 SNTP 对表', onclick: () => void calibrate('manual') }, icon('i-refresh'), '重新对表'),
     ])
@@ -531,6 +516,7 @@ function renderTimebase(): void {
       el('button', { class: 'linklike', title: '没有网络时把时基往前拨 1 秒', onclick: () => void nudge(1000) }, '+1s'),
     ])
   }
+  updateClockAlert()
 }
 
 async function nudge(deltaMs: number): Promise<void> {
@@ -592,26 +578,13 @@ function renderEntries(): void {
   if (list.length === 0) {
     const empty = model.payload !== null && model.payload.entries.length === 0
     if (empty) {
-      // 空库首屏：给明确的下一步（添加 / 导入 / 三步闭环），零预置条目、零示例种子。
-      // 搜索框与路径脚注在这个状态下没有意义，一并隐藏（renderEntries 同时管它们）。
+      // 空库：只给状态与两个下一步，零预置条目、零示例种子。
       host.appendChild(
         el(
-          'div',
-          { class: 'empty empty-guide' },
+          'div', { class: 'empty', id: 'empty-state' },
           el('b', {}, '库里还没有条目'),
-          el('p', { class: 'empty-lede' }, '三步把「录入 → 加密 → 备份」走完，全程不出这台电脑：'),
-          el(
-            'ol',
-            { class: 'empty-steps' },
-            el('li', {}, el('b', {}, '录入'), '——粘贴 otpauth:// 链接或 Base32 密钥，添加第一枚验证码'),
-            el('li', {}, el('b', {}, '加密'), '——设定主口令，整座库用 AES-256-GCM 落盘'),
-            el('li', {}, el('b', {}, '备份'), '——在备份中心把 vault.lotp 拷到 U 盘或另一块盘'),
-          ),
-          el(
-            'div',
-            { class: 'empty-actions' },
-            el('button', { class: 'btn primary', onclick: () => openSheet({ kind: 'add' }) }, icon('i-plus'), '添加第一枚验证码'),
-            el('button', { class: 'btn', onclick: () => openSheet({ kind: 'import' }) }, icon('i-import'), '从备份导入…'),
+          el('div', { class: 'empty-actions' },
+            el('button', { class: 'btn primary', id: 'btn-add-empty', onclick: () => openSheet({ kind: 'add' }) }, icon('i-plus'), '添加第一枚验证码'),
           ),
         ),
       )
@@ -629,175 +602,267 @@ function renderEntries(): void {
     return
   }
   syncEmptyChrome(false)
-  if (model.openId !== null && !list.some((e) => e.id === model.openId)) model.openId = null
   for (const e of list) host.appendChild(entryCard(e))
   void refreshCodes(true)
 }
 
-/** 空库首屏的周边收纳：搜索线与路径脚注此时没有意义，藏起来；有条目/在搜索时恢复。 */
+/** 空库只收起无意义的搜索。 */
 function syncEmptyChrome(emptyVault: boolean): void {
-  const search = document.querySelector<HTMLElement>('.searchline')
+  const search = $('search')
   if (search) search.hidden = emptyVault
-  const foot = $('foot-path')?.parentElement
-  if (foot) foot.hidden = emptyVault
 }
 
 function entryCard(e: TotpEntry): HTMLElement {
   const cached = model.codes.get(e.id)
-  const open = model.openId === e.id
   const codeText = model.mask ? '••• •••' : cached ? groupCode(cached.code) : '······'
   const remain = cached ? cached.remain : e.period
-  const urgent = remain <= 5
-
-  const decoded = decodeTotpSecret(e.secretBase32)
-  const keyBits = decoded.ok ? decoded.bytes.length * 8 : 0
-
-  const code = el('div', { class: `entry-code mono${model.mask ? ' masked' : ''}`, 'data-code': e.id, 'data-entry': e.id }, codeText)
-  const remainEl = el('span', { class: `remain${urgent ? ' urgent' : ''}`, 'data-left': e.id, 'data-entry': e.id }, String(remain))
-
   const issuerShown = normalizeIssuer(e.issuer)
-  const badgeKey = issuerShown || e.accountName || '？'
-
-  const card = el(
-    'article',
-    { class: `entry${open ? ' open' : ''}`, 'data-id': e.id },
-    el(
-      'div',
-      { class: 'entry-top' },
-      el(
-        'button',
-        {
-          class: 'entry-hit',
-          title: '展开/收起详情',
-          'aria-expanded': String(open),
-          'aria-controls': `drawer-${e.id}`,
-          onclick: () => {
-            model.openId = open ? null : e.id
-            renderEntries()
-          },
-        },
-        el('span', { class: 'mono-badge', style: `--bh:${badgeHue(badgeKey)}` }, badgeKey.slice(0, 1).toUpperCase()),
-        el(
-          'div',
-          { class: 'entry-id' },
-          el('div', { class: 'issuer' }, issuerShown || e.accountName || '未命名', e.pinned ? icon('i-pin') : null),
-          el('div', { class: 'account' }, e.accountName),
-        ),
-        remainEl,
-        code,
-      ),
-      el('button', {
-        class: 'iconbtn copy-mini',
-        title: '复制验证码',
-        'aria-label': '复制验证码',
-        onclick: (ev: Event) => {
-          ev.stopPropagation()
-          void copyEntry(e)
-        },
-      }, icon('i-copy')),
-    ),
-    el('div', { class: `rail${urgent ? ' urgent' : ''}`, 'data-rail': e.id }, el('i', {})),
-    drawerBody(e, open),
+  const menuId = `entry-menu-${e.id}`
+  const trigger = el('button', {
+    class: 'more-btn iconbtn', title: '更多操作', 'aria-label': `${issuerShown || e.accountName || '未命名'} 更多操作`,
+    'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': menuId,
+    onclick: (ev: MouseEvent) => { ev.stopPropagation(); toggleEntryMenu(trigger, menuId) },
+  }, icon('i-more'))
+  const menu = el('div', { class: 'entry-menu', id: menuId, role: 'menu', hidden: true },
+    menuItem('详情', () => openDetail(e.id, trigger), false, 'entry-detail'),
+    menuItem('编辑', () => openSheet({ kind: 'edit', id: e.id }), false, 'entry-edit'),
+    menuItem('复制链接', () => void copyOtpauth(e), false, 'entry-copy-link'),
+    menuItem('删除', () => openSheet({ kind: 'delete', id: e.id }), true, 'entry-delete'),
   )
-  return card
-
-  function drawerBody(entry: TotpEntry, isOpen: boolean): HTMLElement {
-    const revealed = model.revealed.has(entry.id)
-    const secretText = revealed ? entry.secretBase32.replace(/(.{4})/g, '$1 ').trim() : '•••• •••• •••• •••• ••••'
-    return el(
-      'div',
-      { class: 'drawer', id: `drawer-${entry.id}`, role: 'region', 'aria-label': `${entry.issuer || entry.accountName} 详情` },
-      el(
-        'div',
-        { class: 'drawer-in' },
-        isOpen
-          ? el(
-              'div',
-              { class: 'drawer-body' },
-              el(
-                'div',
-                { class: 'd-top' },
-                el(
-                  'div',
-                  { class: 'chips' },
-                  el('span', { class: 'chip' }, entry.algo),
-                  el('span', { class: 'chip' }, `${entry.digits} 位`),
-                  el('span', { class: 'chip' }, `${entry.period} 秒一格`),
-                  el('span', { class: 'chip' }, keyBits > 0 ? `${keyBits} 位密钥` : '密钥无效'),
-                  keyBits > 0 && keyBits < 160 ? el('span', { class: 'chip warn' }, '短于推荐 160 位') : null,
-                ),
-                el(
-                  'div',
-                  { class: 'd-tools' },
-                  el('button', { class: 'iconbtn', title: entry.pinned ? '取消置顶' : '置顶', 'aria-pressed': String(entry.pinned), onclick: () => void togglePin(entry) }, icon('i-pin')),
-                  el('button', { class: 'iconbtn', title: '编辑', 'aria-label': '编辑', onclick: () => openSheet({ kind: 'edit', id: entry.id }) }, icon('i-edit')),
-                  el('button', { class: 'iconbtn', title: '删除', 'aria-label': '删除', onclick: () => openSheet({ kind: 'delete', id: entry.id }) }, icon('i-trash')),
-                ),
-              ),
-              el(
-                'div',
-                { class: 'd-meta' },
-                el('span', {}, '本格剩余 ', el('b', { class: 'mono' }, String(remain)), ' 秒'),
-                el('span', { class: 'dot' }, '·'),
-                el('span', {}, '下一格 ', el('span', { class: 'mono', 'data-nextat': entry.id }, fmtClock(trustedNowMs(model.clock, Date.now()) + remain * 1000))),
-              ),
-              el(
-                'div',
-                { class: 'd-actions' },
-                el('button', { class: 'btn primary', onclick: () => void copyEntry(entry) }, icon('i-copy'), '复制验证码'),
-                el('button', { class: 'btn', onclick: () => void copyOtpauth(entry) }, icon('i-export'), '复制 otpauth:// 链接'),
-                el('span', { class: 'd-hint' }, `${(clipboardClearMs() / 1000).toFixed(0)} 秒后自动清除剪贴板`),
-              ),
-              el(
-                'div',
-                { class: 'd-grid' },
-                el(
-                  'div',
-                  { class: 'd-card' },
-                  el('span', { class: 'caps' }, '密钥（Base32）'),
-                  el(
-                    'div',
-                    { class: 'secret-row' },
-                    el('span', { class: 'secret-slot mono' }, secretText),
-                    el(
-                      'button',
-                      {
-                        class: 'btn small',
-                        onclick: () => {
-                          if (model.revealed.has(entry.id)) model.revealed.delete(entry.id)
-                          else model.revealed.add(entry.id)
-                          renderEntries()
-                        },
-                      },
-                      revealed ? '遮住' : '显示',
-                    ),
-                  ),
-                  el('p', { class: 'd-hint2' }, '复制时注意周围环境。'),
-                ),
-                el(
-                  'div',
-                  { class: 'd-card' },
-                  el('span', { class: 'caps' }, '备注'),
-                  el('p', {}, entry.note ? entry.note : el('span', { class: 'mut' }, '（无备注）')),
-                ),
-              ),
-              keyBits > 0 && keyBits < 128
-                ? el(
-                    'div',
-                    { class: 'warn-note' },
-                    icon('i-alert'),
-                    el(
-                      'span',
-                      {},
-                      `这枚密钥解码后只有 ${keyBits} 位，低于 RFC 4231 的 MUST 线（128 位）。多数是站点自身限制，照用即可；但如果你是从别处手抄的，先核对一遍是否抄漏。`,
-                    ),
-                  )
-                : null,
-            )
-          : null,
+  trigger.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault()
+      if (menu.hidden) toggleEntryMenu(trigger, menuId)
+      focusMenuItem(menu, ev.key === 'ArrowUp' ? -1 : 0)
+    } else if (ev.key === 'Escape' && !menu.hidden) {
+      ev.preventDefault()
+      ev.stopPropagation()
+      closeEntryMenus()
+      trigger.focus()
+    }
+  })
+  menu.addEventListener('keydown', (ev) => {
+    const items = menuItems(menu)
+    const index = items.indexOf(document.activeElement as HTMLElement)
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault()
+      focusMenuItem(menu, ev.key === 'ArrowDown' ? index + 1 : index - 1)
+    } else if (ev.key === 'Home' || ev.key === 'End') {
+      ev.preventDefault()
+      focusMenuItem(menu, ev.key === 'Home' ? 0 : -1)
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault()
+      ev.stopPropagation()
+      closeEntryMenus()
+      trigger.focus()
+    } else if (ev.key === 'Tab') {
+      closeEntryMenus(trigger)
+      if (ev.shiftKey) {
+        ev.preventDefault()
+        trigger.focus()
+      }
+    }
+  })
+  return el('article', { class: 'entry', 'data-id': e.id },
+    el('div', { class: 'cell-head' },
+      el('div', { class: 'entry-id' },
+        el('div', { class: 'issuer', title: issuerShown || e.accountName || '未命名' }, issuerShown || e.accountName || '未命名', e.pinned ? icon('i-pin') : null),
+        el('div', { class: 'account', title: e.accountName }, e.accountName),
       ),
-    )
+      el('div', { class: 'more' }, trigger, menu),
+    ),
+    el('button', {
+      class: 'cell-code mono', 'data-entry': e.id,
+      title: `复制 ${issuerShown || e.accountName || '未命名'} 验证码`,
+      'aria-label': `复制 ${issuerShown || e.accountName || '未命名'} 验证码`,
+      onclick: () => void copyEntry(e),
+    },
+      el('span', { class: `entry-code${model.mask ? ' masked' : ''}`, 'data-code': e.id }, codeText),
+      el('span', { class: 'timer' },
+        el('span', { class: `rail${remain <= 5 ? ' urgent' : ''}`, 'data-rail': e.id }, el('i', {})),
+        el('span', { class: `remain${remain <= 5 ? ' urgent' : ''}`, 'data-left': e.id, 'data-entry': e.id }, String(remain)),
+      ),
+    ),
+  )
+}
+
+function menuItem(label: string, go: () => void, danger = false, action?: string): HTMLElement {
+  const item = el('button', { class: danger ? 'danger' : '', role: 'menuitem', type: 'button', 'data-action': action }, label)
+  item.addEventListener('click', () => {
+    const trigger = item.closest('.more')?.querySelector<HTMLElement>('.more-btn')
+    closeEntryMenus(trigger ?? null)
+    go()
+  })
+  return item
+}
+
+function menuItems(menu: HTMLElement): HTMLElement[] {
+  return focusablesWithin(menu)
+}
+
+function focusMenuItem(menu: HTMLElement, index: number): void {
+  const items = menuItems(menu)
+  if (items.length === 0) return
+  const i = index < 0 ? items.length + index : index
+  ;(items[Math.max(0, Math.min(i, items.length - 1))] as HTMLElement).focus()
+}
+
+function toggleEntryMenu(trigger: HTMLElement, id: string): void {
+  const menu = $(id)
+  if (!menu) return
+  const opening = menu.hidden
+  closeEntryMenus()
+  if (opening) {
+    menu.hidden = false
+    trigger.setAttribute('aria-expanded', 'true')
+    focusMenuItem(menu, 0)
   }
+}
+
+function closeEntryMenus(restore: HTMLElement | null = null): void {
+  document.querySelectorAll<HTMLElement>('.entry-menu:not([hidden])').forEach((menu) => {
+    menu.hidden = true
+    menu.closest('.more')?.querySelector('.more-btn')?.setAttribute('aria-expanded', 'false')
+  })
+  if (restore?.isConnected) restore.focus()
+}
+
+function openDetail(id: string, trigger: HTMLElement | null): void {
+  closeEntryMenus()
+  openSheet({ kind: 'detail', id }, trigger ?? $('main-title'))
+}
+
+function sheetDetail(id: string): HTMLElement {
+  const entry = model.payload?.entries.find((e) => e.id === id)
+  if (!entry) return dialogShell('条目详情', '', el('p', { class: 'msg' }, '这条已经不在了。'))
+  const decoded = decodeTotpSecret(entry.secretBase32)
+  const keyBits = decoded.ok ? decoded.bytes.length * 8 : 0
+  const revealed = model.revealed.has(entry.id)
+  const secretText = revealed ? entry.secretBase32.replace(/(.{4})/g, '$1 ').trim() : '•••• •••• •••• •••• ••••'
+  const remain = model.codes.get(id)?.remain ?? entry.period
+  const pin = el('button', {
+    class: `iconbtn${entry.pinned ? ' on' : ''}`, title: entry.pinned ? '取消置顶' : '置顶',
+    'aria-label': entry.pinned ? '取消置顶' : '置顶', 'aria-pressed': String(entry.pinned),
+    'data-action': 'toggle-pin', onclick: () => void togglePin(entry),
+  }, icon('i-pin'))
+  const secret = el('span', { class: 'secret-slot mono' }, secretText)
+  const reveal = el('button', { class: 'btn small', type: 'button' }, revealed ? '遮住' : '显示')
+  reveal.addEventListener('click', () => {
+    if (model.revealed.has(id)) model.revealed.delete(id)
+    else model.revealed.add(id)
+    const show = model.revealed.has(id)
+    secret.textContent = show ? entry.secretBase32.replace(/(.{4})/g, '$1 ').trim() : '•••• •••• •••• •••• ••••'
+    reveal.textContent = show ? '遮住' : '显示'
+    reveal.setAttribute('aria-pressed', String(show))
+  })
+  reveal.setAttribute('aria-pressed', String(revealed))
+  return dialogShell(entry.issuer || entry.accountName || '条目详情', entry.accountName,
+    el('div', { class: 'detail-body' },
+      el('div', { class: 'd-top' },
+        el('div', { class: 'chips' },
+          el('span', { class: 'chip' }, entry.algo),
+          el('span', { class: 'chip' }, `${entry.digits} 位`),
+          el('span', { class: 'chip' }, `${entry.period} 秒一格`),
+          el('span', { class: 'chip' }, keyBits > 0 ? `${keyBits} 位密钥` : '密钥无效'),
+          keyBits > 0 && keyBits < 160 ? el('span', { class: 'chip warn' }, '短于推荐 160 位') : null,
+        ),
+        el('div', { class: 'd-tools' }, pin,
+          el('button', { class: 'iconbtn', title: '编辑', 'aria-label': '编辑', onclick: () => openSheet({ kind: 'edit', id }) }, icon('i-edit')),
+          el('button', { class: 'iconbtn', title: '删除', 'aria-label': '删除', onclick: () => openSheet({ kind: 'delete', id }) }, icon('i-trash')),
+        ),
+      ),
+      el('div', { class: 'd-meta' },
+        el('span', {}, '本格剩余 ', el('b', { class: 'mono' }, String(remain)), ' 秒'),
+        el('span', { class: 'dot' }, '·'),
+        el('span', {}, '下一格 ', el('span', { class: 'mono', 'data-nextat': id }, fmtClock(trustedNowMs(model.clock, Date.now()) + remain * 1000))),
+      ),
+      el('div', { class: 'd-actions' },
+        el('button', { class: 'btn primary', onclick: () => void copyEntry(entry) }, icon('i-copy'), '复制验证码'),
+        el('button', { class: 'btn', onclick: () => void copyOtpauth(entry) }, icon('i-export'), '复制 otpauth:// 链接'),
+        el('span', { class: 'd-hint' }, `${(clipboardClearMs() / 1000).toFixed(0)} 秒后自动清除剪贴板`),
+      ),
+      el('div', { class: 'd-grid' },
+        el('div', { class: 'd-card' }, el('span', { class: 'caps' }, '密钥（Base32）'),
+          el('div', { class: 'secret-row' }, secret, reveal), el('p', { class: 'd-hint2' }, '复制时注意周围环境。')),
+        el('div', { class: 'd-card' }, el('span', { class: 'caps' }, '备注'),
+          el('p', {}, entry.note ? entry.note : el('span', { class: 'mut' }, '（无备注）'))),
+        el('div', { class: 'd-card' }, el('span', { class: 'caps' }, '恢复码'),
+          el('p', {}, recoveryCodeCount(entry) > 0 ? `已记录 ${recoveryCodeCount(entry)} 个` : el('span', { class: 'mut' }, '未记录')),
+          el('button', { class: 'btn small', type: 'button', onclick: () => openRecoveryEditor(id) }, icon('i-edit'), '查看 / 编辑恢复码')),
+      ),
+      sheetAdvanced(entry),
+      keyBits > 0 && keyBits < 128
+        ? el('div', { class: 'warn-note' }, icon('i-alert'), el('span', {}, `这枚密钥解码后只有 ${keyBits} 位，低于 RFC 4231 的 MUST 线（128 位）。多数是站点自身限制，照用即可；但如果你是从别处手抄的，先核对一遍是否抄漏。`))
+        : null,
+    ),
+  )
+}
+
+function openRecoveryEditor(id: string): void {
+  openSheet({ kind: 'edit', id })
+  window.requestAnimationFrame(() => {
+    const fields = document.querySelectorAll<HTMLTextAreaElement>('.dialog textarea')
+    fields[1]?.focus()
+  })
+}
+
+function sheetAdvanced(entry: TotpEntry): HTMLElement {
+  const algo = selectField('算法', HOTP_ALGOS.map((a) => [a, a] as [string, string]), entry.algo)
+  const digits = numberField('位数', entry.digits, MIN_DIGITS, MAX_DIGITS)
+  const period = numberField('周期（秒）', entry.period, 1, 3600)
+  const epoch = numberField('起点 T0（Unix 秒）', entry.epoch, -2_147_483_648, 2_147_483_647)
+  const note = field('备注', entry.note)
+  const msg = msgSlot()
+  const save = el('button', { class: 'btn small', type: 'button' }, '保存参数') as HTMLButtonElement
+  save.addEventListener('click', () => void (async () => {
+    const d = num(digits, entry.digits)
+    const p = num(period, entry.period)
+    const t = num(epoch, entry.epoch)
+    if (!Number.isInteger(d) || d < MIN_DIGITS || d > MAX_DIGITS || !Number.isInteger(p) || p <= 0 || !Number.isFinite(t)) {
+      msg.className = 'msg err'
+      msg.textContent = '位数、周期与起点必须是有效数字。'
+      return
+    }
+    save.disabled = true
+    const updated: TotpEntry = {
+      ...entry,
+      algo: (algo.input as HTMLSelectElement).value as HotpAlgo,
+      digits: d,
+      period: p,
+      epoch: t,
+      note: note.input.value.trim(),
+      updatedAt: Date.now(),
+    }
+    const ok = await persist({ ...model.payload!, entries: model.payload!.entries.map((x) => x.id === entry.id ? updated : x) })
+    save.disabled = false
+    if (!ok) return
+    const body = sheetDetail(entry.id)
+    body.dataset.detailId = entry.id
+    replaceDialogContent(body)
+    toast('已保存参数', 'ok')
+  })())
+  return el('details', { class: 'adv detail-adv' },
+    el('summary', {}, '高级参数'),
+    algo.node,
+    el('div', { class: 'adv-row' }, digits.node, period.node),
+    epoch.node,
+    note.node,
+    msg,
+    save,
+  )
+}
+
+function renderDetailPinState(id: string): void {
+  const entry = model.payload?.entries.find((e) => e.id === id)
+  const button = document.querySelector<HTMLButtonElement>(`.dialog[data-detail-id="${CSS.escape(id)}"] [data-action="toggle-pin"]`)
+  if (!entry || !button) return
+  const label = entry.pinned ? '取消置顶' : '置顶'
+  button.title = label
+  button.setAttribute('aria-label', label)
+  button.setAttribute('aria-pressed', String(entry.pinned))
+  button.classList.toggle('on', entry.pinned)
+  clear(button)
+  button.appendChild(icon('i-pin'))
 }
 
 async function togglePin(entry: TotpEntry): Promise<void> {
@@ -806,7 +871,8 @@ async function togglePin(entry: TotpEntry): Promise<void> {
     ...model.payload,
     entries: model.payload.entries.map((x) => (x.id === entry.id ? { ...x, pinned: !x.pinned, updatedAt: Date.now() } : x)),
   }
-  await persist(next)
+  const ok = await persist(next)
+  if (ok) renderDetailPinState(entry.id)
 }
 
 // ---------------------------------------------------------------- 出码循环
@@ -814,6 +880,7 @@ async function togglePin(entry: TotpEntry): Promise<void> {
 /** 只在「格子变了」时重算；每格每条两次 HMAC（当前格 + 下一格）。 */
 async function refreshCodes(force = false): Promise<void> {
   if (model.view !== 'app' || model.tab !== 'entries' || !model.payload) return
+  const epoch = sessionEpoch
   const wall = Date.now()
   const now = trustedNowMs(model.clock, wall)
   const list = visibleEntries()
@@ -835,9 +902,12 @@ async function refreshCodes(force = false): Promise<void> {
     try {
       const stepBig = BigInt(step)
       const code = await totpAtStep(decoded.bytes, stepBig, e.digits, e.algo)
+      if (!sessionIsCurrent(epoch)) return
       const next = await totpAtStep(decoded.bytes, stepBig + 1n, e.digits, e.algo)
+      if (!sessionIsCurrent(epoch)) return
       model.codes.set(e.id, { code, next, step, remain })
     } catch (err) {
+      if (!sessionIsCurrent(epoch)) return
       model.codes.set(e.id, {
         code: '—',
         next: '—',
@@ -847,6 +917,7 @@ async function refreshCodes(force = false): Promise<void> {
     }
   }
 
+  if (!sessionIsCurrent(epoch)) return
   // 只碰会随秒变的字，不重建卡片
   for (const e of list) {
     const cached = model.codes.get(e.id)
@@ -874,9 +945,8 @@ async function refreshCodes(force = false): Promise<void> {
       rail.classList.toggle('urgent', urgent)
       rail.style.setProperty('--rail-fill', urgent ? 'var(--bad)' : '')
     }
-    // .d-meta 在抽屉里，祖先链是 article[data-id]（带 data-entry 的只有 .entry-code 与 .remain，
-    // 之前按 [data-entry=…] 找后代永远匹配不到，「本格剩余 X 秒」一直是渲染瞬间的死数字）。
-    const meta = document.querySelector<HTMLElement>(`[data-id="${CSS.escape(e.id)}"] .d-meta`)
+    // 详情是独立模态；通过根节点上的 data-detail-id 定位当前详情，不依赖列表祖先。
+    const meta = document.querySelector<HTMLElement>(`.dialog[data-detail-id="${CSS.escape(e.id)}"] .d-meta`)
     if (meta && meta.offsetParent !== null) {
       const remainB = meta.querySelector('b.mono')
       if (remainB && remainB.textContent !== String(remain)) remainB.textContent = String(remain)
@@ -911,6 +981,7 @@ function copiedToast(subject: string, res: CopyResult): void {
 }
 
 async function copyEntry(e: TotpEntry): Promise<void> {
+  const epoch = sessionEpoch
   const now = trustedNowMs(model.clock, Date.now())
   const step = String(timeStep(now, e.period, e.epoch))
   let cached = model.codes.get(e.id)
@@ -918,12 +989,14 @@ async function copyEntry(e: TotpEntry): Promise<void> {
     await refreshCodes(true)
     cached = model.codes.get(e.id)
   }
+  if (!sessionIsCurrent(epoch)) return
   const code = cached?.code
   if (!code || code === '无效密钥' || code === '—') {
     toast('这条现在算不出码，先看密钥与时钟状态', 'warn')
     return
   }
   const res = await copyOneTimeCode(code, { clearAfterMs: clipboardClearMs() })
+  if (!sessionIsCurrent(epoch)) return
   copiedToast(normalizeIssuer(e.issuer) || e.accountName || '条目', res)
   if (!res.ok) return
   const codeNode = document.querySelector<HTMLElement>(`[data-code="${CSS.escape(e.id)}"]`)
@@ -957,8 +1030,48 @@ async function copyOtpauth(e: TotpEntry): Promise<void> {
 
 // ---------------------------------------------------------------- 保管层写入
 
+/** 桌面端首次提交不写内存终态：完整候选负载进 pendingDraft，先设主口令。 */
+async function commitCandidate(next: VaultPayload, resumePreview?: () => void): Promise<boolean> {
+  if (!model.vaultExists && platform.kind === 'tauri') {
+    if (pendingDraft) return false
+    const dialog = document.querySelector<HTMLElement>('.dialog')
+    const body = dialog?.querySelector<HTMLElement>('.dialog-body')
+    if (!dialog || !body) return false
+    const checked = validatePayload(next)
+    if (!checked.ok) {
+      toast(`候选负载不合法：${checked.errors.join('；')}`, 'err')
+      return false
+    }
+    pendingDraft = {
+      payload: checked.payload,
+      title: dialog.getAttribute('aria-label') ?? '保存条目',
+      sub: dialog.querySelector('.sub')?.textContent ?? '',
+      body: Array.from(body.childNodes),
+      returnTab: model.tab,
+      resumePreview,
+    }
+    openSheet({ kind: 'firstMaster' })
+    return false
+  }
+  return persist(next)
+}
+
+function resumeFirstDraft(): void {
+  const draft = pendingDraft
+  if (!draft) return
+  pendingDraft = null
+  firstMasterBusy = false
+  teardownDialogImmediately()
+  model.tab = draft.returnTab
+  showPage(draft.returnTab)
+  openSheet({ kind: 'resumeDraft', draft })
+  window.requestAnimationFrame(() => draft.resumePreview?.())
+}
+
 async function persist(next: VaultPayload, opts: { silent?: boolean; rerender?: boolean } = {}): Promise<boolean> {
   if (!model.payload) return false
+  const epoch = sessionEpoch
+  const before = model.payload
   const withStamp: VaultPayload = { ...next, updatedAt: Date.now() }
   try {
     if (model.vaultExists) {
@@ -968,6 +1081,7 @@ async function persist(next: VaultPayload, opts: { silent?: boolean; rerender?: 
       const checked = validatePayload(withStamp)
       if (!checked.ok) throw new Error(checked.errors.join('；'))
     }
+    if (!sessionIsCurrent(epoch) || model.payload !== before) return false
     model.payload = withStamp
     if (opts.rerender !== false) renderAll()
     return true
@@ -1072,6 +1186,7 @@ function applyMaskButton(): void {
   btn.classList.toggle('on', model.mask)
   clear(btn)
   btn.appendChild(icon(model.mask ? 'i-eye-off' : 'i-eye'))
+  btn.appendChild(el('span', { id: 'btn-mask-label' }, model.mask ? '显示' : '遮住'))
 }
 
 // ---------------------------------------------------------------- 通知
@@ -1089,26 +1204,25 @@ function toast(text: string, kind: 'ok' | 'err' | 'warn' = 'ok'): void {
 
 // ---------------------------------------------------------------- 上锁
 
-async function doLock(): Promise<void> {
+function doLock(): void {
   if (model.view !== 'app' || !model.vaultExists) return
-  try {
-    await platform.vault.lock()
-  } catch {
-    /* 已经锁了或后端不可用：前端状态照清 */
-  }
+  // 先废掉在途异步结果并同步清空前端敏感状态；后端锁 IPC 允许 pending 或失败。
+  sessionEpoch += 1
+  pendingDraft = null
+  firstMasterBusy = false
   model.payload = null
   model.codes.clear()
-  model.sheet = null
-  // 上锁会连对话框一起拆：焦点归还栈里记的都是正被移除的对话框里的元素，
-  // 留着只会在 150ms 后把焦点塞给已断开的节点 —— 清空，让锁定屏自己接管焦点。
-  dialogFocusStack.length = 0
-  closeDialog()
+  model.revealed.clear()
   model.notice = null
   model.query = ''
-  model.openId = null
-  model.revealed.clear()
+  const search = $('search') as HTMLInputElement | null
+  if (search) search.value = ''
+  teardownDialogImmediately()
   model.unlockError = null
   showView('locked')
+  void platform.vault.lock().catch(() => {
+    /* 已经锁了或后端不可用：前端保持已锁，不回填 payload */
+  })
 }
 
 // ---------------------------------------------------------------- 对话框
@@ -1120,6 +1234,17 @@ function stopPreviewTimer(): void {
     window.clearInterval(previewTimer)
     previewTimer = null
   }
+}
+
+/** 锁定前的同步清理；顺序是承重约束，不能改成延迟回收。 */
+function teardownDialogImmediately(): void {
+  stopPreviewTimer()
+  const host = $('dialog-host')
+  if (host) clear(host)
+  model.sheet = null
+  dialogFocusStack.length = 0
+  setModalInert(false)
+  closeEntryMenus()
 }
 
 // —— 对话框焦点管理 ——
@@ -1137,7 +1262,7 @@ function focusablesWithin(root: ParentNode): HTMLElement[] {
 }
 
 function setModalInert(on: boolean): void {
-  for (const id of ['top', 'stage', 'view-locked', 'view-boot']) {
+  for (const id of ['top', 'stage', 'foot', 'view-locked', 'view-boot']) {
     const n = $(id)
     if (n) n.inert = on
   }
@@ -1175,11 +1300,11 @@ function installFocusTrap(scrim: HTMLElement): void {
   })
 }
 
-function openSheet(sheet: Sheet): void {
+function openSheet(sheet: Sheet, trigger?: HTMLElement | null): void {
   model.sheet = sheet
   const host = $('dialog-host')
   if (!host) return
-  dialogFocusStack.push({ trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null })
+  dialogFocusStack.push({ trigger: trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null) })
   clear(host)
   const body =
     sheet.kind === 'add'
@@ -1188,11 +1313,15 @@ function openSheet(sheet: Sheet): void {
         ? sheetEdit(sheet.id)
         : sheet.kind === 'settings'
           ? sheetSettings()
-          : sheet.kind === 'master'
-            ? sheetMaster()
-            : sheet.kind === 'setMaster'
-              ? sheetSetMaster()
-              : sheet.kind === 'import'
+          : sheet.kind === 'detail'
+            ? sheetDetail(sheet.id)
+            : sheet.kind === 'master'
+              ? sheetMaster()
+              : sheet.kind === 'firstMaster'
+                ? sheetFirstMaster()
+                : sheet.kind === 'resumeDraft'
+                  ? dialogShell(sheet.draft.title, sheet.draft.sub, ...sheet.draft.body)
+                  : sheet.kind === 'import'
                 ? sheetImport()
                 : sheet.kind === 'exportAegis'
                   ? sheetExportAegis()
@@ -1201,15 +1330,31 @@ function openSheet(sheet: Sheet): void {
                     : sheet.kind === 'exportPlain'
                       ? sheetExportPlain()
                       : sheetDelete(sheet.id)
+  if (sheet.kind === 'detail' && body instanceof HTMLElement) body.dataset.detailId = sheet.id
   const scrim = el(
     'div',
-    { class: 'scrim', onclick: (ev: MouseEvent) => { if (ev.target === ev.currentTarget) closeDialog() } },
+    { class: 'scrim', onclick: (ev: MouseEvent) => { if (ev.target === ev.currentTarget) requestCloseDialog() } },
     body,
   )
   installFocusTrap(scrim)
   host.appendChild(scrim)
   setModalInert(true)
   focusDialog(scrim)
+  if (sheet.kind === 'settings') renderTimebase()
+}
+
+function replaceDialogContent(body: HTMLElement): void {
+  const scrim = $('dialog-host')?.firstElementChild
+  if (!scrim) return
+  clear(scrim as HTMLElement)
+  ;(scrim as HTMLElement).appendChild(body)
+  focusDialog(scrim as HTMLElement)
+}
+
+function requestCloseDialog(): void {
+  if (firstMasterBusy) return
+  if (model.sheet?.kind === 'firstMaster') resumeFirstDraft()
+  else closeDialog()
 }
 
 function closeDialog(): void {
@@ -1233,14 +1378,18 @@ function closeDialog(): void {
       setModalInert(false)
       // 焦点归还触发元素；触发元素已随旧对话框移除时沿栈回退（嵌套链不丢焦）
       let rec = focusRecord
+      let restored = false
       while (rec) {
         const t = rec.trigger
         if (t && t.isConnected) {
           t.focus()
+          restored = true
           break
         }
         rec = dialogFocusStack.pop() ?? null
       }
+      // 详情置顶会重绘背景列表，原触发器已断开；回退到当前页面标题而不是 body。
+      if (!restored) $(model.tab === 'backup' ? 'backup-title' : 'main-title')?.focus()
     }
   }, 150)
 }
@@ -1266,12 +1415,12 @@ function dialogShell(title: string, sub: string, ...content: unknown[]): HTMLEle
   }
   return el(
     'div',
-    { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: -1 },
+    { class: `dialog${title === '设置主口令' ? ' first-master' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: -1 },
     el(
       'div',
       { class: 'dialog-head' },
       el('div', {}, el('h2', {}, title), sub ? el('p', { class: 'sub' }, sub) : null),
-      el('button', { class: 'iconbtn', title: '关闭', 'aria-label': '关闭', onclick: () => closeDialog() }, icon('i-x')),
+      el('button', { class: 'iconbtn', title: '关闭', 'aria-label': '关闭', onclick: () => requestCloseDialog() }, icon('i-x')),
     ),
     el('div', { class: 'dialog-body' }, ...items),
     foot ? el('div', { class: 'dialog-foot' }, foot) : null,
@@ -1298,7 +1447,10 @@ function field(label: string, value: string, attrs: Record<string, unknown> = {}
 }
 
 function area(label: string, value: string, attrs: Record<string, unknown> = {}): Field {
-  const input = el('textarea', { id: fieldId('f'), value, ...attrs }) as HTMLTextAreaElement
+  // textarea 的初值必须走 value/defaultValue；setAttribute('value', …) 不会填充编辑框。
+  const input = el('textarea', { id: fieldId('f'), ...attrs }) as HTMLTextAreaElement
+  input.value = value
+  input.defaultValue = value
   return { node: el('div', { class: 'field-block' }, el('label', { for: input.id }, label), input), input }
 }
 
@@ -1386,8 +1538,15 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
     digits: numberField('位数', entry?.digits ?? 6, MIN_DIGITS, MAX_DIGITS),
     period: numberField('周期（秒）', entry?.period ?? 30, 1, 3600),
     epoch: numberField('起点 T0（Unix 秒）', entry?.epoch ?? 0, -2_147_483_648, 2_147_483_647),
-    note: field('备注（可空）', entry?.note ?? '', { placeholder: '什么时候换的、恢复码放在哪' }),
+    recovery: area('恢复码（可空，一行一个）', entry?.recoveryCodes ?? '', {
+      rows: '4',
+      placeholder: '一行一个，按原样保存',
+      autocomplete: 'off',
+      spellcheck: 'false',
+    }),
   }
+  const clearRecovery = el('input', { type: 'checkbox', id: 'clear-recovery' }) as HTMLInputElement
+  const clearRecoveryRow = el('label', { class: 'check-row', for: 'clear-recovery', hidden: !entry?.recoveryCodes }, clearRecovery, el('span', {}, '清除已存恢复码'))
   const msg = msgSlot()
   const preview = el('div', { class: 'pv', hidden: true }, el('div', { class: 'pv-code mono', id: 'pv-code' }, '······'), el('div', { class: 'pv-cap', id: 'pv-cap' }, ''))
 
@@ -1539,15 +1698,16 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
               digits,
               period,
               epoch,
-              note: f.note.input.value.trim(),
+              note: entry.note,
               // 恢复码提醒 ack：本次点了「知道了」写当前时刻；没点则保留原值（含 null）
               recoveryHintAckedAt: hintClicked ? now : entry.recoveryHintAckedAt,
+              recoveryCodes: clearRecovery.checked ? '' : f.recovery.input.value.trim() === '' ? entry.recoveryCodes : normalizeRecoveryCodes(f.recovery.input.value),
               updatedAt: now,
             }
-            const ok = await persist({ ...model.payload, entries: model.payload.entries.map((x) => (x.id === entry.id ? updated : x)) })
+            const ok = await commitCandidate({ ...model.payload, entries: model.payload.entries.map((x) => (x.id === entry.id ? updated : x)) }, updatePreview)
             if (ok) {
               closeDialog()
-              toast(model.vaultExists ? '已保存（写回加密库）' : '已保存（仅内存，关闭程序即丢失）')
+              toast(model.vaultExists ? '已保存（写回加密库）' : '已保存（仅内存演示，不会落盘）')
             }
           } else {
             // otpauth 链接里的 issuer/账号补在名称框留空处
@@ -1563,40 +1723,31 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
                 digits,
                 period,
                 epoch,
-                note: f.note.input.value.trim(),
+                note: '',
                 // 录入路径：只有点过「知道了」才视为已送达；否则 null，重开编辑表单时复现
                 recoveryHintAckedAt: hintClicked ? now : null,
+                recoveryCodes: normalizeRecoveryCodes(f.recovery.input.value),
               },
               now,
             )
-            // openId 要在 persist 之前赋值：persist 里的 renderAll 才会把新卡渲染成展开态
-            model.openId = made.id
-            const ok = await persist({ ...model.payload, entries: [...model.payload.entries, made] })
+            const ok = await commitCandidate({ ...model.payload, entries: [...model.payload.entries, made] }, updatePreview)
             if (ok) {
               closeDialog()
-              toast(model.vaultExists ? '已加入保管库（写回加密库）' : '已加入（仅内存，关闭程序即丢失）')
+              toast(model.vaultExists ? '已加入保管库（写回加密库）' : '已加入（仅内存演示，不会落盘）')
             }
           }
         })()
       },
     },
     // 最常见路径「粘贴链接」放第一位；实时预览跟在密钥框正下方，反馈与输入同位
+    f.issuer.node,
+    f.account.node,
     f.secret.node,
     preview,
     msg,
-    f.issuer.node,
     hintRow,
-    f.account.node,
-    el(
-      'details',
-      { class: 'adv' },
-      el('summary', {}, '高级参数'),
-      f.algo.node,
-      el('div', { class: 'adv-row' }, f.digits.node, f.period.node),
-      f.epoch.node,
-      el('p', { class: 'field-hint' }, '粘贴 otpauth:// 链接时以链接参数为准。'),
-    ),
-    f.note.node,
+    f.recovery.node,
+    clearRecoveryRow,
     el(
       'div',
       { class: 'actions' },
@@ -1604,7 +1755,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
       el('button', { class: 'btn primary', type: 'submit' }, entry ? '保存修改' : '加入保管库'),
     ),
   )
-  return dialogShell(entry ? '编辑条目' : '添加验证码', entry ? '不想动密钥就把它留空。' : '粘贴 otpauth:// 链接或 Base32 密钥。', form)
+  return dialogShell(entry ? '编辑条目' : '添加验证码', platform.kind === 'tauri' ? '保存时一并加密。' : '浏览器内存演示：不加密、不落盘，刷新或关闭即丢失。', form)
 
   function useUri(parsed: ReturnType<typeof parseCredentialInput> & { ok: true }): boolean {
     return /^otpauth:\/\//i.test(f.secret.input.value.trim()) && parsed.ok
@@ -1637,7 +1788,6 @@ function sheetDelete(id: string): HTMLElement {
             void (async () => {
               if (!model.payload) return
               model.codes.delete(id)
-              if (model.openId === id) model.openId = null
               const ok = await persist({ ...model.payload, entries: model.payload.entries.filter((x) => x.id !== id) })
               if (ok) {
                 closeDialog()
@@ -1823,8 +1973,8 @@ function sheetSettings(): HTMLElement {
   })
   const pathLine = el('div', { class: 'path-line' }, pathNode, pathCopy)
 
-  // 加密保管区：未启用给「设定主口令」入口；已启用给 KDF/路径/换主口令
-  const vaultSection = model.vaultExists
+  // 加密保管区：只有桌面真库显示 KDF/路径；浏览器永远按内存演示说明。
+  const vaultSection = model.vaultExists && platform.kind === 'tauri'
     ? [
         el('div', { class: 'chips-row' }, el('span', { class: 'chip' }, kdfText)),
         pathLine,
@@ -1838,7 +1988,7 @@ function sheetSettings(): HTMLElement {
             'div',
             { class: 'opt-body' },
             el('div', { class: 'opt-t' }, '加密保管未启用'),
-            el('div', { class: 'opt-d' }, '条目目前只存在内存；设定主口令后整座库用 AES-256-GCM 加密落盘。'),
+            el('div', { class: 'opt-d' }, platform.kind === 'tauri' ? '首次保存条目时设置主口令，并加密落盘。' : '浏览器内存演示：不加密、不落盘，刷新或关闭页面即丢失。'),
           ),
         ),
       ]
@@ -1861,25 +2011,29 @@ function sheetSettings(): HTMLElement {
   return dialogShell(
     '设置',
     '',
+    el('div', { class: 'section-caps caps', style: 'margin-top:0' }, '安全'),
     autoLock.node,
     blur.node,
-    clip.node,
+    el('div', { class: 'section-caps caps' }, '外观'),
     theme.node,
-    el('hr', { class: 'divider' }),
+    el('div', { class: 'section-caps caps' }, '剪贴板'),
+    clip.node,
+    el('div', { class: 'section-caps caps' }, '校时'),
     sntp.node,
     servers.node,
+    el('div', { class: 'timebase', id: 'settings-clock-controls' }),
     el('p', { class: 'field-hint' }, '对表失败不影响出码。'),
     ...shellSection,
     msg,
-    el('hr', { class: 'divider' }),
-    el('div', { class: 'section-caps caps', style: 'margin-top:0' }, '加密保管'),
+    el('div', { class: 'section-caps caps' }, platform.kind === 'tauri' ? '加密保管' : '内存演示'),
     ...vaultSection,
     el(
       'div',
-      { class: 'actions' },
-      model.vaultExists
+      { class: 'actions secondary-actions' },
+      el('button', { class: 'btn', type: 'button', id: 'btn-settings-backup', onclick: () => { closeDialog(); window.setTimeout(() => showPage('backup'), 160) } }, icon('i-archive'), '备份与迁移'),
+      model.vaultExists && platform.kind === 'tauri'
         ? el('button', { class: 'btn', type: 'button', onclick: () => { closeDialog(); openSheet({ kind: 'master' }) } }, icon('i-key'), '换主口令…')
-        : el('button', { class: 'btn', type: 'button', onclick: () => { closeDialog(); openSheet({ kind: 'setMaster' }) } }, icon('i-key'), '设定主口令…'),
+        : null,
       el('button', { class: 'btn', type: 'button', onclick: () => closeDialog() }, '关闭'),
       save,
     ),
@@ -1949,73 +2103,77 @@ function sheetMaster(): HTMLElement {
   )
 }
 
-// —— 设定主口令（未设防会话 → 启用加密保管） ——
-function sheetSetMaster(): HTMLElement {
-  const newF = passwordField('主口令', '至少 8 位，建议一句只有你记得住的话')
-  const confirmF = passwordField('确认主口令', '再输一遍')
+// —— 桌面首次保存：候选负载 + 极简主口令对话框 ——
+function sheetFirstMaster(): HTMLElement {
+  const master = passwordField('主口令', '至少 8 位')
+  const confirm = passwordField('确认主口令', '再输一遍')
   const msg = msgSlot()
-  // 主行动按钮由 dialogShell 抽成固定底栏；用 form 属性关联表单，既是原生 submit，
-  // 也保留密码框按 Enter 的隐式提交路径。
-  const btn = el('button', { class: 'btn primary', type: 'submit', form: 'set-master-form' }, '启用加密保管') as HTMLButtonElement
-  const form = el(
-    'form',
-    {
-      id: 'set-master-form',
-      onsubmit: (ev: Event) => {
-        ev.preventDefault()
-        msg.className = 'msg'
-        msg.textContent = ''
-        if (newF.input.value.length < 8) {
-          msg.className = 'msg err'
-          msg.textContent = '太短了。主口令至少 8 位；它只存在你脑子里，没有任何地方能帮你找回。'
-          return
-        }
-        if (newF.input.value !== confirmF.input.value) {
-          msg.className = 'msg err'
-          msg.textContent = '两次不一致。'
-          return
-        }
-        btn.disabled = true
-        btn.textContent = '正在派生密钥…'
-        void (async () => {
-          try {
-            if (!model.payload) return
-            await platform.vault.init(newF.input.value, model.payload)
-            model.vaultExists = true
-            model.payload = await platform.vault.unlock(newF.input.value)
-            closeDialog()
-            renderAll()
-            toast(`已启用加密保管：${model.payload.entries.length} 条条目已加密落盘`, 'ok')
-          } catch (err) {
-            msg.className = 'msg err'
-            msg.textContent = describeUnlockError(err)
+  const submit = el('button', { class: 'btn primary', type: 'submit', form: 'first-master-form' }, '加密保存') as HTMLButtonElement
+  const cancel = el('button', { class: 'btn', type: 'button', onclick: () => requestCloseDialog() }, '取消') as HTMLButtonElement
+  const form = el('form', {
+    id: 'first-master-form',
+    onsubmit: (ev: Event) => {
+      ev.preventDefault()
+      if (firstMasterBusy) return
+      msg.className = 'msg'
+      msg.textContent = ''
+      if (master.input.value.length < 8) {
+        msg.className = 'msg err'
+        msg.textContent = '主口令至少 8 位。'
+        return
+      }
+      if (master.input.value !== confirm.input.value) {
+        msg.className = 'msg err'
+        msg.textContent = '两次主口令不一致。'
+        return
+      }
+      const draft = pendingDraft
+      if (!draft) return
+      const epoch = sessionEpoch
+      firstMasterBusy = true
+      submit.disabled = true
+      cancel.disabled = true
+      submit.textContent = '正在加密…'
+      void (async () => {
+        let failure: unknown = null
+        try {
+          // status 只决定能否重试，不是防覆盖保证；真正的保证在后端 init。
+          const status = await platform.vault.status()
+          if (!sessionIsCurrent(epoch) || pendingDraft !== draft) return
+          if (!status.exists && status.state === 'absent') {
+            await platform.vault.init(master.input.value, draft.payload)
+          } else {
+            throw new Error('保管库已存在或状态不确定。请重启程序并解锁，不会自动重试覆盖。')
           }
-          btn.disabled = false
-          btn.textContent = '启用加密保管'
-        })()
-      },
+        } catch (err) {
+          failure = err
+        }
+        master.input.value = ''
+        confirm.input.value = ''
+        if (!sessionIsCurrent(epoch) || pendingDraft !== draft) return
+        if (failure) {
+          firstMasterBusy = false
+          submit.disabled = false
+          cancel.disabled = false
+          submit.textContent = '加密保存'
+          msg.className = 'msg err'
+          msg.textContent = `${failure instanceof Error ? failure.message : String(failure)}；表单草稿已保留。`
+          return
+        }
+        // 后端建库即已解锁；直接采用候选 payload，不额外 unlock、不落内存终态。
+        model.payload = draft.payload
+        model.vaultExists = true
+        pendingDraft = null
+        firstMasterBusy = false
+        teardownDialogImmediately()
+        renderAll()
+        pushShellSettingsLoud()
+        toast('已加密保存', 'ok')
+      })()
     },
-    newF.node,
-    confirmF.node,
-    msg,
-  )
-  // 主行动按钮**不放进 form**：dialogShell 会把顶层 .actions 抽成固定底栏（短窗口里
-  // 保存钮不能被滚走）；点了就等于交回 form 自己的 submit 逻辑，键盘 Enter 路径不变。
-  return dialogShell(
-    '启用加密保管',
-    '设定主口令后整座库立即加密落盘。',
-    el(
-      'ul',
-      { class: 'pledges' },
-      el('li', {}, icon('i-check'), el('span', {}, '主口令只用来在本机派生密钥（', el('span', { class: 'mono' }, kdfText), '），不写进任何文件；没有「忘记密码」这条路，忘了就打不开。')),
-    ),
-    form,
-    el(
-      'div',
-      { class: 'actions' },
-      el('button', { class: 'btn', type: 'button', onclick: () => closeDialog() }, '取消'),
-      btn,
-    ),
+  }, master.node, confirm.node, msg)
+  return dialogShell('设置主口令', '至少 8 位；忘记后无法找回。', form,
+    el('div', { class: 'actions' }, cancel, submit),
   )
 }
 
@@ -2169,23 +2327,26 @@ async function saveTextFile(name: string, mime: string, text: string): Promise<S
 function renderBackup(): void {
   const host = $('view-backup')
   if (!host) return
+  const persistentVault = model.vaultExists && platform.kind === 'tauri'
   clear(host)
   host.appendChild(
     el(
       'div',
       { class: 'pagehead' },
-      el('span', { class: 'caps' }, '进出库的所有通道'),
-      el('div', { class: 'title-row' }, el('h1', {}, '备份中心')),
+      el('div', { class: 'backup-heading' },
+        el('h1', { id: 'backup-title', tabindex: -1 }, '备份中心'),
+        el('button', { class: 'btn small', id: 'btn-back-entries', onclick: () => showPage('entries') }, icon('i-arrow-left'), '返回验证码'),
+      ),
       el(
         'p',
         { class: 'lede' },
-        model.vaultExists
+        persistentVault
           ? '复制 vault.lotp 就是备份；覆盖前会自动留一份 vault.lotp.bak。下面的通道负责跨 App 的进出。'
-          : '未设防会话：导入与导出照常可用，条目只存在内存 —— 导出按所选格式的口径加密或明文。',
+          : platform.kind === 'tauri' ? '空库。实际导入并确认时，将先设置主口令并加密保存。' : '浏览器内存演示：没有 .lotp 快照，不加密、不落盘，刷新或关闭页面即丢失。',
       ),
     ),
   )
-  if (model.vaultExists) {
+  if (persistentVault) {
     host.appendChild(el('div', { class: 'section-caps caps' }, '库文件'))
     // 「看库文件位置」从 4 秒 toast 改成常驻路径行 + 复制按钮：『首选备份 = 拷走
     // vault.lotp』这条动作链在界面内闭合，不用用户掐着秒去读 toast。
@@ -2229,53 +2390,37 @@ function renderBackup(): void {
         el(
           'span',
           {},
-          '条目还没加密落盘，关掉程序就没了。',
-          el('button', { class: 'linklike', onclick: () => openSheet({ kind: 'setMaster' }) }, '现在就设定主口令 →'),
+          platform.kind === 'tauri'
+            ? '空库。实际导入并确认时，将先设置主口令并加密保存。'
+            : '浏览器内存演示：没有 .lotp 快照，刷新或关闭页面即丢失。',
         ),
       ),
     )
   }
-  host.appendChild(el('div', { class: 'section-caps caps' }, '导出'))
+  host.appendChild(el('div', { class: 'section-caps caps' }, '主要通道'))
   host.appendChild(
     exportOpt(
-      'i-export',
-      'Aegis 加密 JSON',
+      'i-export', 'Aegis 加密 JSON',
       '整库导出成 Aegis 官方格式并加密（口令自设），可被 Aegis 直接导入。',
-      () => openSheet({ kind: 'exportAegis' }),
-      platform.aegis.available ? null : '仅桌面版',
+      () => openSheet({ kind: 'exportAegis' }), platform.aegis.available ? null : '仅桌面版', 'btn-export-aegis',
     ),
   )
   host.appendChild(
-    exportOpt(
-      'i-qr',
-      'Google 迁移链接',
-      '生成 otpauth-migration:// 链接与 .txt，可显示二维码供 GA 手机端扫码导入（先勾知悉项再渲染；二维码内容就是未加密种子）。',
-      () => openSheet({ kind: 'exportMigration' }),
-    ),
-  )
-  host.appendChild(
-    exportOpt(
-      'i-file',
-      'Aegis 明文 JSON',
-      '唯一的明文出口：文件里就是未加密的种子本体，仅在你明确需要时使用。',
-      () => openSheet({ kind: 'exportPlain' }),
-    ),
-  )
-  host.appendChild(el('div', { class: 'section-caps caps' }, '导入'))
-  host.appendChild(
-    el(
-      'div',
-      { class: 'opt' },
+    el('div', { class: 'opt' },
       el('span', { class: 'opt-icon' }, icon('i-import')),
-      el(
-        'div',
-        { class: 'opt-body' },
+      el('div', { class: 'opt-body' },
         el('div', { class: 'opt-t' }, '从备份 / 其它验证器导入'),
-        el('div', { class: 'opt-d' }, 'Aegis 备份文件（明文 / 加密）、Google 迁移链接与二维码图片；先出逐条清单再并入，只收 TOTP 条目。'),
-      ),
-      el('button', { class: 'btn small opt-go', onclick: () => openSheet({ kind: 'import' }) }, '导入…'),
+        el('div', { class: 'opt-d' }, 'Aegis 备份文件（明文 / 加密）、Google 迁移链接与二维码图片；先出逐条清单再并入，只收 TOTP 条目。')),
+      el('button', { class: 'btn small opt-go', id: 'btn-import', onclick: () => openSheet({ kind: 'import' }) }, '导入…'),
     ),
   )
+  host.appendChild(el('details', { class: 'more-options' }, el('summary', {}, '更多导出格式'),
+    el('div', { class: 'more-options-body' },
+      exportOpt('i-qr', 'Google 迁移链接', '生成 otpauth-migration:// 链接与 .txt，可显示二维码供 GA 手机端扫码导入（先勾知悉项再渲染；二维码内容就是未加密种子）。', () => openSheet({ kind: 'exportMigration' })),
+      exportOpt('i-file', 'Aegis 明文 JSON', '唯一的明文出口：文件里就是未加密的种子本体，仅在你明确需要时使用。', () => openSheet({ kind: 'exportPlain' })),
+    ),
+  ))
+  const recoveryCount = model.payload?.entries.filter((e) => recoveryCodeCount(e) > 0).length ?? 0
   host.appendChild(
     el(
       'div',
@@ -2285,12 +2430,13 @@ function renderBackup(): void {
         'span',
         {},
         '加密备份丢了文件不泄密；导出链接与明文文件是种子本体，按口令同等级对待。导出排除的条目逐条点名，绝不静默丢。',
+        recoveryCount > 0 ? ` ${recoveryCount} 个条目记录的恢复码不会导出到 Aegis、迁移链接、二维码或 otpauth 链接；完整加密 .lotp 快照保留。` : '',
       ),
     ),
   )
 }
 
-function exportOpt(iconName: string, title: string, desc: string, go: () => void, chip: string | null = null): HTMLElement {
+function exportOpt(iconName: string, title: string, desc: string, go: () => void, chip: string | null = null, id?: string): HTMLElement {
   return el(
     'div',
     { class: 'opt' },
@@ -2301,7 +2447,7 @@ function exportOpt(iconName: string, title: string, desc: string, go: () => void
       el('div', { class: 'opt-t' }, title, chip ? el('span', { class: 'plan' }, chip) : null),
       el('div', { class: 'opt-d' }, desc),
     ),
-    el('button', { class: 'btn small opt-go', onclick: go }, '导出…'),
+    el('button', { class: 'btn small opt-go', id, onclick: go }, '导出…'),
   )
 }
 
@@ -2668,7 +2814,7 @@ function showImportPreview(stage: HTMLElement, parsed: { candidates: ImportCandi
     )
   }
   if (!model.vaultExists) {
-    notesBox.appendChild(el('p', { class: 'd-hint2' }, '当前未设防：并入的条目只存在内存，启用加密保管后才会落盘。'))
+    notesBox.appendChild(el('p', { class: 'd-hint2' }, platform.kind === 'tauri' ? '首次导入：确认后先设置主口令，所选条目一并加密保存；取消则不建库。' : '浏览器内存演示：并入不会持久化，关闭页面即丢失。'))
   }
   notesBox.appendChild(el('p', { class: 'd-hint2' }, '图标、群组/分组信息一律不迁移。'))
 
@@ -2680,11 +2826,11 @@ function showImportPreview(stage: HTMLElement, parsed: { candidates: ImportCandi
         const chosen = pairs.filter((p) => p.cb.checked && p.row.entry !== null).map((p) => p.row.entry as TotpEntry)
         if (chosen.length === 0) return
         const skipped = rejected.length + pairs.filter((p) => p.row.duplicateOf !== null && !p.cb.checked).length
-        const ok = await persist({ ...model.payload, entries: [...model.payload.entries, ...chosen] })
+        const ok = await commitCandidate({ ...model.payload, entries: [...model.payload.entries, ...chosen] })
         if (ok) {
           closeDialog()
           toast(
-            `已并入 ${chosen.length} 条${skipped > 0 ? `（另有 ${skipped} 条未勾选/被拒收，未并入）` : ''}${model.vaultExists ? '（写回加密库）' : '（仅内存，关闭程序即丢失）'}`,
+            `已并入 ${chosen.length} 条${skipped > 0 ? `（另有 ${skipped} 条未勾选/被拒收，未并入）` : ''}${model.vaultExists ? '（写回加密库）' : '（仅内存演示，不会落盘）'}`,
             'ok',
           )
         }
@@ -3128,6 +3274,12 @@ function startLoops(): void {
   for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
     window.addEventListener(ev, mark, { passive: true })
   }
+  document.addEventListener('pointerdown', (ev) => {
+    if (!(ev.target instanceof Element) || !ev.target.closest('.more')) closeEntryMenus()
+  })
+  document.addEventListener('focusin', (ev) => {
+    if (!(ev.target instanceof Element) || !ev.target.closest('.more')) closeEntryMenus()
+  })
 
   // 系统对话框（原生保存框 / 文件选择框）抢焦点不是「用户切走」：modalGate 期间抑制失焦锁，
   // 对话框一关（含取消与异常）就撤销 —— 用户真开着的 lockOnBlur 一点没被动过。
@@ -3149,7 +3301,7 @@ function startLoops(): void {
 
   window.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key === 'Escape' && model.sheet) {
-      closeDialog()
+      requestCloseDialog()
       return
     }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'l') {
@@ -3180,8 +3332,10 @@ async function tick(): Promise<void> {
   const st = describeClock(model.clock, wall)
   const ago = hoursSinceCalibration(model.clock, wall)
   const text = model.clock.source === 'none' ? st.message : st.level === 'ok' ? `时基正常 · 偏差 ${formatSkew(st.skewMs)}${ago === null ? '' : ` · ${formatCalibratedAgo(model.clock, wall)}`}` : st.message
-  const host = $('timebase')
-  if (host && !calibrating && host.dataset.text !== text) {
+  const host = $('settings-clock-controls') ?? $('timebase')
+  if (!host) {
+    updateClockAlert()
+  } else if (!calibrating && host.dataset.text !== text && !host.contains(document.activeElement)) {
     host.dataset.text = text
     renderTimebase()
   }
@@ -3195,11 +3349,6 @@ async function boot(): Promise<void> {
   // 托盘菜单「立即上锁」的通路：壳层 emit → 这里 doLock()。
   // doLock 对未设防会话与锁定屏本就 no-op，收到多余请求不会误动作。
   void platform.shell.onLock(() => void doLock())
-  void platform.vaultPath().then(() => {
-    const node = $('foot-path')
-    // 主列表脚注保持通用文案（不写绝对路径）：boot 时不再用真实路径覆盖它
-    if (node) node.textContent = '数据只存在这台电脑的应用数据目录 · 完整路径在「备份中心」与「设置」里'
-  })
   try {
     const [status, label] = await Promise.all([platform.vault.status(), platform.kdfLabel()])
     kdfText = label
@@ -3208,8 +3357,8 @@ async function boot(): Promise<void> {
     model.notice = null
     const state = status.state ?? (status.exists ? 'locked' : 'absent')
     if (state === 'absent') {
-      // 未设防会话：不强制设主口令。条目只存在内存，页头横幅持续说明，
-      // 设置面板里随时可以「设定主口令」启用加密落盘。
+      // 空会话：不强制启动设口令、不放预置。桌面端首次实际保存才建库；
+      // 浏览器模式可内存演示，但不会冒充持久化。
       model.vaultExists = false
       model.payload = createEmptyPayload()
       showView('app')

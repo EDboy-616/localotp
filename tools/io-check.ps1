@@ -36,6 +36,7 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 $DemoSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 $ImportPass = 'io-check-import-pass-9911'
 $ExportPass = 'io-check-export-pass-7712'
+$MasterPass = 'io-check-master-pass-5519'
 
 # ---------------------------------------------------------------- 进程与 CDP
 
@@ -133,7 +134,15 @@ function Cdp([string]$method, [hashtable]$params = @{}) {
     $sb = New-Object Text.StringBuilder
     do {
       $s2 = New-Object 'System.ArraySegment[byte]' -ArgumentList @(,$buf)
-      $res = $script:ws.ReceiveAsync($s2, [Threading.CancellationToken]::None).Result
+      $cts = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(60))
+      try {
+        $res = $script:ws.ReceiveAsync($s2, $cts.Token).Result
+      } catch {
+        $cts.Cancel()
+        throw "CDP $method 接收超时或连接中断（60s）"
+      } finally {
+        $cts.Dispose()
+      }
       [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $res.Count))
     } while (-not $res.EndOfMessage)
     $msg = $sb.ToString() | ConvertFrom-Json
@@ -185,6 +194,16 @@ function SetVal([string]$selector, [int]$i, [string]$value) {
 }
 
 function CardCount { return [int](Eval "document.querySelectorAll('article.entry').length") }
+function Text { [string](Eval 'document.body.innerText') }
+
+function Open-Backup {
+  if (-not [bool](Eval "document.getElementById('view-backup')?.hidden === false")) {
+    [void](Eval "document.getElementById('btn-settings').click(); 1")
+    if (-not (WaitFor "!!document.getElementById('btn-settings-backup')" 10 '设置备份入口')) { throw '设置备份入口未出现' }
+    [void](Eval "document.getElementById('btn-settings-backup').click(); 1")
+  }
+  if (-not (WaitFor "document.getElementById('view-backup')?.hidden === false && !!document.getElementById('btn-import')" 10 '备份中心')) { throw '备份中心未打开' }
+}
 
 # ---------------------------------------------------------------- 收尾与兜底
 
@@ -206,6 +225,11 @@ trap { Write-Output ''; Write-Output '==== 异常中断：已清理现场 ====';
 # ---------------------------------------------------------------- 主流程
 
 Write-Output "导入导出真窗口验收（端口 $Port）"
+$existing = Get-Process localotp -ErrorAction SilentlyContinue
+if ($existing) { Write-Output "✗ 已有 localotp 实例（pid $($existing.Id -join ',')），未跑；请隔离或关闭后重跑，本脚本不会杀它。"; exit 2 }
+$cdpBusy = $false
+try { $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -TimeoutSec 2; $cdpBusy = $true } catch { }
+if ($cdpBusy) { Write-Output "✗ CDP 端口 $Port 已被占用，未跑；请换 -Port 或隔离现有实例。"; exit 2 }
 Connect
 
 Write-Output ''
@@ -214,6 +238,9 @@ Write-Output '[0] 干净会话 + 文件/保存对话框 shim'
 [void](Cdp 'Page.reload' @{ ignoreCache = $true })
 Start-Sleep -Seconds 3
 Check '应用就绪' (WaitFor "!!document.getElementById('btn-add')" 25 'btn-add') ''
+# 能力检查必须发生在安装 showSaveFilePicker shim 之前，否则只是自证 shim。
+$nativePicker = [string](Eval "typeof window.showSaveFilePicker")
+Check 'WebView2 原生 showSaveFilePicker 可用' ($nativePicker -eq 'function') "typeof=$nativePicker"
 
 $shim = @'
 (() => {
@@ -270,15 +297,18 @@ $shim = @'
 Check 'shim 装好（文件选择与保存对话框改为内存通道 + fetch 外联护栏）' (([string](Eval $shim)) -eq 'shimmed') ''
 $before = CardCount
 Check '库是空的' ($before -eq 0) "cards=$before"
+$emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && document.querySelectorAll('#empty-state button').length === 1")
+Check '空库单主按钮，主界面无备份入口' $emptyChrome ''
 
 Write-Output ''
 Write-Output '[1] 平台能力：File System Access 与 IPC 通道'
-$picker = [string](Eval "typeof window.showSaveFilePicker")
-Check 'showSaveFilePicker 可用（导出能弹保存框）' ($picker -eq 'function') "typeof=$picker"
+Check '原生保存能力在安装 shim 前已确认' ($nativePicker -eq 'function') "typeof=$nativePicker"
 $secure = [bool](Eval "window.isSecureContext")
 Check '安全上下文（File System Access 的前置条件）' $secure "isSecureContext=$secure"
 $invoke = [string](Eval "typeof (window.__TAURI_INTERNALS__ ? window.__TAURI_INTERNALS__.invoke : undefined)")
 Check 'Tauri IPC 通道可用' ($invoke -eq 'function') "typeof=$invoke"
+Open-Backup
+Check '设置中的备份入口可达且空库未自动建库' (((Text) -match '空库。实际导入并确认时') -and -not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
 
 Write-Output ''
 Write-Output '[2] 导入：加密 Aegis vault 走完整 UI 链路'
@@ -302,9 +332,8 @@ $buildJs = @"
 "@
 Check '用真 IPC 造一份加密 vault' (([string](Eval $buildJs)) -match '^ok:[0-9]+') ''
 
-[void](Eval "(()=>{const b=document.querySelector('button.tab[data-view=backup]'); if(b) b.click(); return 1})()")
-[void](WaitFor "!!document.querySelector('button.opt-go')" 10 '备份中心')
-[void](Eval "(()=>{const b=[...document.querySelectorAll('button.opt-go')].find(x=>/\u5bfc\u5165/.test(x.textContent)); if(b) b.click(); return 1})()")
+Open-Backup
+[void](Eval "document.getElementById('btn-import').click(); 1")
 [void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
 [void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/Aegis/.test(x.textContent)); if(o) o.click(); return 1})()")
 Start-Sleep -Milliseconds 700
@@ -334,15 +363,32 @@ Check '注记不含恢复码提醒（issuer=IOCHECK 不命中 —— 负向控�
 $merge = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
 Write-Output "    $merge"
 Check '并入被触发' ($merge -like 'CLICKED:*') $merge
-Check '并入后对话框关闭' (WaitFor "!document.querySelector('.dialog')" 30 '对话框关闭') ''
+Check '首次导入先要求设置主口令' (WaitFor "!!document.querySelector('.dialog.first-master')" 10 '首次主口令') ''
+Write-Output ('    ' + (ClickByText '"^\u53d6\u6d88$"'))
+Check '取消设口令回到导入预览且不建库' ((WaitFor "!!document.querySelector('.dialog input[type=checkbox]')" 10 '返回预览') -and -not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
+$mergeRetry = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
+Check '重试并入再次打开首次主口令模态' (($mergeRetry -like 'CLICKED:*') -and (WaitFor "!!document.querySelector('.dialog.first-master')" 10 '重试主口令')) $mergeRetry
+[void](SetVal '.dialog input[type=password]' 0 $MasterPass)
+[void](SetVal '.dialog input[type=password]' 1 $MasterPass)
+[void](ClickByText '"^\u52a0\u5bc6\u4fdd\u5b58$"')
+Check '首次导入加密保存后对话框关闭' (WaitFor "!document.querySelector('.dialog')" 90 '对话框关闭') ''
+Check '首次导入真的建立加密库' (Test-Path (Join-Path $VaultDir 'vault.lotp')) ''
 $after = CardCount
 Check '库里正好多出一条' ($after -eq ($before + 1)) "before=$before after=$after"
 
+# 给已入库条目补合成恢复码；后续导出必须排除它，主库仍保留。
+[void](Eval "(()=>{const a=[...document.querySelectorAll('article.entry')][0]; const b=a&&a.querySelector('.more-btn'); if(!b) return 'NOBTN'; b.click(); const e=document.querySelector('[data-action=entry-edit]'); if(e){e.click(); return 'EDIT'} return 'NOEDIT'})()")
+Check '打开编辑表单补恢复码夹具' (WaitFor "document.querySelector('.dialog')?.getAttribute('aria-label') === '编辑条目'" 10 '编辑条目') ''
+[void](SetVal '.dialog textarea' 1 "AbC-0001`nXyZ-0002")
+Write-Output ('    ' + (ClickByText '"^\u4fdd\u5b58\u4fee\u6539$"'))
+Check '恢复码夹具随主库保存' (WaitFor "!document.querySelector('.dialog')" 15 '保存修改') ''
+
 Write-Output ''
 Write-Output '[3] 导出：加密 vault 两步式，真的写出文件'
-[void](Eval "(()=>{const b=document.querySelector('button.tab[data-view=backup]'); if(b) b.click(); return 1})()")
-[void](WaitFor "!!document.querySelector('button.opt-go')" 10 '备份中心')
-$openEnc = [int](Eval "(()=>{const opts=[...document.querySelectorAll('.opt')]; const o=opts.find(x=>/\u52a0\u5bc6/.test(x.textContent)&&x.querySelector('button.opt-go')); if(!o) return 0; o.querySelector('button.opt-go').click(); return 1})()")
+Open-Backup
+Check 'Aegis 加密导出仍挂在主通道卡片上' ([bool](Eval "!!document.querySelector('.opt button.opt-go#btn-export-aegis')")) ''
+Check '恢复码受影响数量只报 1 个条目，不回显码值' (((Text) -match '1 个条目记录的恢复码不会导出') -and ((Text) -notmatch 'AbC-0001') -and ((Text) -notmatch 'XyZ-0002')) ''
+$openEnc = [int](Eval "(()=>{const b=document.getElementById('btn-export-aegis'); if(!b) return 0; b.click(); return 1})()")
 Check '加密导出对话框打开' (($openEnc -eq 1) -and (WaitFor "!!document.querySelector('.dialog')" 15 '加密导出对话框')) ''
 $pwCount = [int](Eval "document.querySelectorAll('.dialog input[type=password]').length")
 Check '要求设定并确认口令（两个口令框）' ($pwCount -eq 2) "count=$pwCount"
@@ -353,9 +399,10 @@ Check '第一步（校验口令）通过' (WaitFor "(()=>{const b=[...document.q
 # 有被排除的条目时必须先勾「已知悉」，否则按钮是禁用的
 [void](Eval "(()=>{const cbs=[...document.querySelectorAll('.dialog input[type=checkbox]')]; cbs.forEach(c=>{c.checked=true; c.dispatchEvent(new Event('change',{bubbles:true}))}); return cbs.length})()")
 Start-Sleep -Milliseconds 500
-Write-Output ('    ' + (ClickByText '"^\u52a0\u5bc6\u5e76\u4fdd\u5b58"'))
-Check '导出被触发' ([bool](Eval "true")) ''
-Check '文件真的写出来了' (WaitFor "window.__ioCheck.saved.length > 0" 90 '写入文件') ''
+$saveClick = ClickByText '"^\u52a0\u5bc6\u5e76\u4fdd\u5b58"'
+$savedBefore = [int](Eval "window.__ioCheck.saved.length")
+Check '导出被触发' ($saveClick -like 'CLICKED:*') $saveClick
+Check '文件真的写出来了' (WaitFor "window.__ioCheck.saved.length > $savedBefore" 90 '写入文件') ''
 $size = [int](Eval "(()=>{const s=window.__ioCheck.saved[0]; return s? s.length : -1})()")
 Check '写出的内容非空' ($size -gt 100) "size=$size"
 
@@ -374,15 +421,30 @@ $decJs = @"
     const db = await window.__TAURI_INTERNALS__.invoke('aegis_decrypt', { fileText: s, passphrase: '$ExportPass' });
     const p = JSON.parse(db);
     const e = (p.entries || [])[0] || {};
-    return JSON.stringify({ n: (p.entries||[]).length, name: e.name, secret: e.info && e.info.secret, algo: e.info && e.info.algo, digits: e.info && e.info.digits, period: e.info && e.info.period });
+    const text = JSON.stringify(p);
+    return JSON.stringify({
+      n: (p.entries||[]).length,
+      seedOk: !!(e.info && e.info.secret === '$DemoSecret'),
+      algo: e.info && e.info.algo,
+      digits: e.info && e.info.digits,
+      period: e.info && e.info.period,
+      recoveryExcluded: !text.includes('recoveryCodes') && !text.includes('AbC-0001') && !text.includes('XyZ-0002')
+    });
   } catch (err) { return 'ERR:' + String(err && (err.message || err)); }
 })()
 "@
 $dec = [string](Eval $decJs)
 Write-Output "    $dec"
 Check '导出的文件能用导出时的口令解开' ($dec -notmatch '^ERR:') $dec
-Check '种子逐字节不变' ($dec -match "`"secret`":`"$DemoSecret`"") $dec
+Check '种子逐字节不变（只报布尔）' ($dec -match '"seedOk":true') $dec
 Check '参数不变（SHA1 / 6 位 / 30 秒）' (($dec -match '"algo":"SHA1"') -and ($dec -match '"digits":6') -and ($dec -match '"period":30')) $dec
+Check '解密后的 Aegis db 不含恢复码字段或值' ($dec -match '"recoveryExcluded":true') $dec
+
+# 更多出口默认收起，展开后可达；不在本轮触发明文/迁移落盘。
+$more = [string](Eval "(()=>{const d=document.querySelector('details.more-options'); return d? JSON.stringify({open:d.open,text:d.textContent}) : 'NONE'})()")
+Check '明文/迁移出口默认收在更多且不可见' (($more -match '"open":false') -and (($more -match 'Aegis 明文 JSON')) -and (($more -match 'Google 迁移链接'))) $more
+[void](Eval "(()=>{const d=document.querySelector('details.more-options'); if(d){d.open=true; d.dispatchEvent(new Event('toggle',{bubbles:true}))} return !!d})()")
+Check '展开更多后明文与迁移按钮可达' ([bool](Eval "(()=>{const d=document.querySelector('details.more-options'); return !!d && d.open && d.querySelectorAll('button').length >= 2 && d.textContent.includes('Aegis 明文 JSON') && d.textContent.includes('Google 迁移链接')})()")) ''
 
 Write-Output ''
 Write-Output '[5] 二维码识别：图片 → 本地 wasm 解码 → 同一张预览清单'
@@ -393,9 +455,8 @@ $fixtureB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($fixture))
 # 公开流传的 1×1 透明 PNG（无 QR 图案的有效图，非凭据）——「没有识别到二维码」路径的探针
 $tinyB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
-[void](Eval "(()=>{const b=document.querySelector('button.tab[data-view=backup]'); if(b) b.click(); return 1})()")
-[void](WaitFor "!!document.querySelector('button.opt-go')" 10 '备份中心')
-[void](Eval "(()=>{const b=[...document.querySelectorAll('button.opt-go')].find(x=>/\u5bfc\u5165/.test(x.textContent)); if(b) b.click(); return 1})()")
+Open-Backup
+[void](Eval "document.getElementById('btn-import').click(); 1")
 [void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
 # 第三卡按「二维码图片」找：文案刻意不含 Aegis/加密，[2]/[3] 的按字找卡不受影响
 [void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
@@ -418,7 +479,7 @@ $afterQr = CardCount
 Check '库里正好又多出一条（识别 → 预览 → 并入全链路）' ($afterQr -eq ($after + 1)) "before=$after after=$afterQr"
 
 # 失败路径要诚实：图里没有二维码就明说，且预览勾选行不出现
-[void](Eval "(()=>{const b=[...document.querySelectorAll('button.opt-go')].find(x=>/\u5bfc\u5165/.test(x.textContent)); if(b) b.click(); return 1})()")
+[void](Eval "document.getElementById('btn-import').click(); 1")
 [void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
 [void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
 Start-Sleep -Milliseconds 700

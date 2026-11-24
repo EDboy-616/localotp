@@ -6,6 +6,7 @@
 //! 这里一律用低 KDF 参数（log_n=12，约 20ms），生产默认档由 `kdf.rs` 的单测覆盖。
 
 use std::path::PathBuf;
+use std::sync::{Arc, Barrier};
 
 use lotp_store::{KdfParams, Store, StoreError};
 
@@ -121,6 +122,73 @@ fn 已有库时init绝不覆盖() {
 }
 
 #[test]
+fn 两个实例同时首次建库只有一个成功且无临时残留() {
+    let dir = TempDir::new("concurrent-init");
+    let a = store_in(&dir);
+    let b = store_in(&dir);
+    let barrier = Arc::new(Barrier::new(2));
+    let ba = Arc::clone(&barrier);
+    let bb = Arc::clone(&barrier);
+    let (ra, rb) = std::thread::scope(|scope| {
+        let ta = scope.spawn(|| {
+            ba.wait();
+            a.init("synthetic-master-a", P0)
+        });
+        let tb = scope.spawn(|| {
+            bb.wait();
+            b.init("synthetic-master-b", P1)
+        });
+        (ta.join().unwrap(), tb.join().unwrap())
+    });
+    assert_ne!(ra.is_ok(), rb.is_ok(), "必须恰好一个成功");
+    let (winner, winner_pass, expected) = if ra.is_ok() {
+        (&a, "synthetic-master-a", P0)
+    } else {
+        (&b, "synthetic-master-b", P1)
+    };
+    assert_eq!(winner.unlock(winner_pass).unwrap(), expected);
+    assert!(winner
+        .unlock(if winner_pass.ends_with('a') {
+            "synthetic-master-b"
+        } else {
+            "synthetic-master-a"
+        })
+        .is_err());
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        vec![std::ffi::OsString::from("vault.lotp")],
+        "成功后不得残留 init 临时文件"
+    );
+}
+
+#[test]
+fn 发布时目标已存在则原库不变且只清理自身临时文件() {
+    let dir = TempDir::new("init-publish-existing");
+    let s = store_in(&dir);
+    s.init("synthetic-master-a", P0).unwrap();
+    let target = dir.path().join("vault.lotp");
+    let before = std::fs::read(&target).unwrap();
+    let other = dir.path().join("keep-me.txt");
+    std::fs::write(&other, b"synthetic other file").unwrap();
+    let contender = store_in(&dir);
+    assert!(contender.init("synthetic-master-b", P1).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    assert_eq!(std::fs::read(&other).unwrap(), b"synthetic other file");
+    assert_eq!(contender.unlock("synthetic-master-a").unwrap(), P0);
+    let mut names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "不得残留本次 init 临时文件");
+    assert!(!names.iter().any(|n| n.to_string_lossy().contains(".init-")));
+}
+
+#[test]
 fn 空口令不能建库() {
     let dir = TempDir::new("empty-master");
     let s = store_in(&dir);
@@ -213,11 +281,17 @@ fn 第二次写入会留下备份文件() {
     let dir = TempDir::new("bak");
     let s = store_in(&dir);
     s.init("m", P0).unwrap();
-    assert!(!dir.path().join("vault.lotp.bak").exists(), "首启不该有 .bak");
+    assert!(
+        !dir.path().join("vault.lotp.bak").exists(),
+        "首启不该有 .bak"
+    );
     s.write(P1).unwrap();
     let bak = dir.path().join("vault.lotp.bak");
     assert!(bak.exists(), "覆盖前应留一份 .bak");
-    assert!(!dir.path().join("vault.lotp.tmp").exists(), "临时文件要被改名掉");
+    assert!(
+        !dir.path().join("vault.lotp.tmp").exists(),
+        "临时文件要被改名掉"
+    );
     assert_eq!(s.read().unwrap(), P1);
 }
 
@@ -318,7 +392,10 @@ fn 连错三次之后解锁变慢但正确口令仍然进得去() {
     // 第 4 次：先罚站 ≥500ms，再照旧报 BadKey
     let t = Instant::now();
     assert!(matches!(s.unlock("x"), Err(StoreError::BadKey)));
-    assert!(t.elapsed() >= Duration::from_millis(400), "说好的罚站没发生");
+    assert!(
+        t.elapsed() >= Duration::from_millis(400),
+        "说好的罚站没发生"
+    );
     assert_eq!(s.failure_count(), 4);
 
     // 正确的口令只是慢，不是进不去
@@ -346,21 +423,19 @@ fn 未来的库版本被明确拒绝而不是乱解() {
     std::fs::write(&path, &bytes).unwrap();
     assert!(matches!(
         s.status(),
-        Err(StoreError::Version {
-            supported: 1,
-            ..
-        })
+        Err(StoreError::Version { supported: 1, .. })
     ));
-    assert!(matches!(
-        s.unlock("m"),
-        Err(StoreError::Version { .. })
-    ));
+    assert!(matches!(s.unlock("m"), Err(StoreError::Version { .. })));
 }
 
 #[test]
 fn 别的程序的文件不会被当成本库() {
     let dir = TempDir::new("foreign");
-    std::fs::write(dir.path().join("vault.lotp"), b"just some text, not a vault at all").unwrap();
+    std::fs::write(
+        dir.path().join("vault.lotp"),
+        b"just some text, not a vault at all",
+    )
+    .unwrap();
     let s = store_in(&dir);
     assert!(matches!(s.status(), Err(StoreError::Corrupt(_))));
     assert!(matches!(s.unlock("m"), Err(StoreError::Corrupt(_))));

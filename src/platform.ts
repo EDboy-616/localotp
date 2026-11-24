@@ -145,6 +145,27 @@ function toPayload(raw: string): VaultPayload {
   return checked.payload
 }
 
+let failNextInitForTest = false
+const vaultTestCalls = { init: 0, unlock: 0 }
+
+/** 仅 dev 真窗口脚本使用：让下一次 vault.init 在 IPC 前失败，验证草稿与错误路径。 */
+export function __failNextVaultInitForTest(): void {
+  if (import.meta.env.DEV) failNextInitForTest = true
+}
+
+/** 仅 dev 脚本读取后端方法调用计数，避免靠同进程 UI 状态猜 init 后是否又 unlock。 */
+export function __vaultCallsForTest(): { init: number; unlock: number } {
+  return import.meta.env.DEV ? { ...vaultTestCalls } : { init: 0, unlock: 0 }
+}
+
+/** 仅 dev 脚本在最终成功尝试前清零计数。 */
+export function __resetVaultCallsForTest(): void {
+  if (import.meta.env.DEV) {
+    vaultTestCalls.init = 0
+    vaultTestCalls.unlock = 0
+  }
+}
+
 function tauriVault(): VaultBackend {
   return {
     async status(): Promise<VaultStatus> {
@@ -152,12 +173,18 @@ function tauriVault(): VaultBackend {
       return { exists: s.exists, state: s.state, formatVersion: s.format_version }
     },
     async init(master: string, payload?: VaultPayload): Promise<void> {
+      if (import.meta.env.DEV) vaultTestCalls.init++
       const body = payload ?? createEmptyPayload()
       const checked = validatePayload(body)
       if (!checked.ok) throw new Error(`建库负载不合法：${checked.errors.join('；')}`)
+      if (import.meta.env.DEV && failNextInitForTest) {
+        failNextInitForTest = false
+        throw new Error('synthetic init failure')
+      }
       await ipc(() => invoke('vault_init', { master, payload: JSON.stringify(checked.payload) }))
     },
     async unlock(master: string): Promise<VaultPayload> {
+      if (import.meta.env.DEV) vaultTestCalls.unlock++
       const raw = await ipc(() => invoke<string>('vault_unlock', { master }))
       return toPayload(raw)
     },
