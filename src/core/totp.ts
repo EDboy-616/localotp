@@ -60,18 +60,23 @@ export async function totp(
   return totpAtStep(key, timeStep(unixMs, period, epoch), options.digits ?? DEFAULT_DIGITS, algo)
 }
 
+/**
+ * 本步内已过的整秒数 0..period-1。epoch 之前的时间规整到正的等价步（双取模），
+ * 调用方不必为负时钟特判。period 校验集中在这里，两个公开函数共用。
+ */
+function inStepSeconds(unixMs: number, period: number, epoch: number): number {
+  assertPeriod(period)
+  return ((Math.floor(unixMs / 1000) - epoch) % period + period) % period
+}
+
 /** 本步还剩多少秒（用于环形倒计时与「提前 5 秒不要复制」的判断）。 */
 export function secondsRemaining(unixMs: number, period = DEFAULT_PERIOD, epoch = DEFAULT_EPOCH): number {
-  assertPeriod(period)
-  const inStep = ((Math.floor(unixMs / 1000) - epoch) % period + period) % period
-  return period - inStep
+  return period - inStepSeconds(unixMs, period, epoch)
 }
 
 /** 本步已过比例 0..1（SVG 环形进度）。 */
 export function periodProgress(unixMs: number, period = DEFAULT_PERIOD, epoch = DEFAULT_EPOCH): number {
-  assertPeriod(period)
-  const inStep = ((Math.floor(unixMs / 1000) - epoch) % period + period) % period
-  return inStep / period
+  return inStepSeconds(unixMs, period, epoch) / period
 }
 
 /** 码的展示分组：6 位 → "123 456"；8 位 → "1234 5678"。只影响显示，不影响值。 */
