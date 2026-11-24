@@ -58,6 +58,7 @@ import { detectPlatform, type Platform, type ProbeResult, type ShellPrefsView } 
 import { qrToDataUrl } from './qr.js'
 import { autostartPendingAfter, decideAutostartPush } from './autostart.js'
 import { createModalLockGate } from './system-modal.js'
+import { pickFilesNative } from './filepick.js'
 import {
   saveOutcomeText,
   saveTextFile as saveTextFileCore,
@@ -2037,41 +2038,17 @@ function todayStamp(): string {
 type PickedFile = { ok: true; text: string; name: string } | { ok: false; error: string | null }
 
 /** 选一个本地文件读成文本（WebView2 原生 input[type=file]）。error 为 null = 用户取消。 */
-function pickFileText(accept: string): Promise<PickedFile> {
-  return new Promise((resolve) => {
-    const input = el('input', { type: 'file', accept }) as HTMLInputElement
-    input.style.display = 'none'
-    // 原生选择框会抢走窗口焦点：期间不许触发失焦锁（见 src/system-modal.ts）。
-    // settled 保证 enter/exit 成对 —— 反复 exit 会把别的对话框的抑制一起撤掉。
-    let settled = false
-    modalGate.enter()
-    const finish = (r: PickedFile): void => {
-      if (settled) return
-      settled = true
-      modalGate.exit()
-      model.lastActivity = Date.now()
-      input.remove()
-      resolve(r)
-    }
-    input.addEventListener('change', () => {
-      const file = input.files?.[0]
-      if (!file) return finish({ ok: false, error: null })
-      file.text().then(
-        (text) => finish({ ok: true, text, name: file.name }),
-        () => finish({ ok: false, error: `读不出「${file.name}」的内容` }),
-      )
-    })
-    // Chromium 113+ 支持 cancel 事件；用户按 Esc 取消时兑现 Promise
-    input.addEventListener('cancel', () => finish({ ok: false, error: null }))
-    document.body.appendChild(input)
-    // click() 若同步抛错，change/cancel 谁都不会来，闸门会悬在半开 —— 失焦锁被永久
-    // 抑制比原来的 bug 更糟，所以这里补一次 finish 把 enter/exit 收平。
-    try {
-      input.click()
-    } catch (err) {
-      finish({ ok: false, error: err instanceof Error ? err.message : String(err) })
-    }
-  })
+async function pickFileText(accept: string): Promise<PickedFile> {
+  const picked = await pickFilesNative(modalGate, accept, false)
+  // 在系统对话框里翻文件夹是真实活动：空闲锁从关框这一刻重新计时（与 withModalGate 同口径）
+  model.lastActivity = Date.now()
+  if (!picked.ok) return { ok: false, error: picked.error }
+  const file = picked.files[0] as File
+  try {
+    return { ok: true, text: await file.text(), name: file.name }
+  } catch {
+    return { ok: false, error: `读不出「${file.name}」的内容` }
+  }
 }
 
 type PickedImage = { name: string; bytes: ArrayBuffer | null }
@@ -2081,46 +2058,19 @@ type PickedBytes = { ok: true; images: PickedImage[] } | { ok: false; error: str
  * 选本地图片读成字节（可多选，给二维码识别用）。error 为 null = 用户取消。
  * 单张读不出来按缺一计（bytes = null），不整批失败 —— 下游逐张点名。
  */
-function pickFileBytes(accept: string): Promise<PickedBytes> {
-  return new Promise((resolve) => {
-    const input = el('input', { type: 'file', accept, multiple: true }) as HTMLInputElement
-    input.style.display = 'none'
-    // 与 pickFileText 同一条闸门：原生选择框抢焦点不算用户切走（成对撤销见 settled）
-    let settled = false
-    modalGate.enter()
-    const finish = (r: PickedBytes): void => {
-      if (settled) return
-      settled = true
-      modalGate.exit()
-      model.lastActivity = Date.now()
-      input.remove()
-      resolve(r)
-    }
-    input.addEventListener('change', () => {
-      const files = [...(input.files ?? [])]
-      if (files.length === 0) return finish({ ok: false, error: null })
-      void (async () => {
-        const images: PickedImage[] = []
-        for (const f of files) {
-          try {
-            images.push({ name: f.name, bytes: await f.arrayBuffer() })
-          } catch {
-            images.push({ name: f.name, bytes: null })
-          }
-        }
-        finish({ ok: true, images })
-      })()
-    })
-    input.addEventListener('cancel', () => finish({ ok: false, error: null }))
-    document.body.appendChild(input)
-    // click() 若同步抛错，change/cancel 谁都不会来，闸门会悬在半开 —— 失焦锁被永久
-    // 抑制比原来的 bug 更糟，所以这里补一次 finish 把 enter/exit 收平。
+async function pickFileBytes(accept: string): Promise<PickedBytes> {
+  const picked = await pickFilesNative(modalGate, accept, true)
+  model.lastActivity = Date.now()
+  if (!picked.ok) return { ok: false, error: picked.error }
+  const images: PickedImage[] = []
+  for (const f of picked.files) {
     try {
-      input.click()
-    } catch (err) {
-      finish({ ok: false, error: err instanceof Error ? err.message : String(err) })
+      images.push({ name: f.name, bytes: await f.arrayBuffer() })
+    } catch {
+      images.push({ name: f.name, bytes: null })
     }
-  })
+  }
+  return { ok: true, images }
 }
 
 /**
