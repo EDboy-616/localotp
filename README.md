@@ -175,6 +175,28 @@ allowBuilds:
   esbuild: true
 ```
 
+### 推送到 GitHub 时的坑（改 workflow 文件必看）
+
+**报错长这样**：
+
+```
+! [remote rejected] main -> main (refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)
+error: failed to push some refs to 'https://github.com/EDboy-616/localotp.git'
+```
+
+这不是代码问题，是**凭据的 scope 不够**：GitHub 禁止没有 `workflow` scope 的令牌改动 `.github/workflows/` 下的文件。想确认自己手上的令牌带哪些 scope：拿它打一次 `GET https://api.github.com/user`，读响应头 `x-oauth-scopes`。
+
+**为什么「明明登录了 gh 却还是被拒」**：这台机器上同时存在两个 GitHub 令牌 —— GitHub CLI 的（`gist, read:org, repo`，**缺 `workflow`**）与 Windows 凭据管理器里的另一个（`gist, repo, workflow`）。git 的凭据助手默认指向 gh，于是永远挑中那个窄的。凭据管理器里那个宽的**只有在请求带上仓库路径时**才会被选中，所以要显式打开 `useHttpPath`：
+
+```powershell
+# 只对这一条命令覆盖，不动全局配置
+git -c credential.helper= -c credential.https://github.com.helper=manager -c credential.https://github.com.useHttpPath=true push origin main
+```
+
+其中 `credential.helper=` 是先清空全局那个 gh 助手，`credential.https://github.com.helper=manager` 改用凭据管理器，`useHttpPath=true` 让请求带上 `/EDboy-616/localotp.git` 这个路径。三者缺一，就会退回窄 scope 令牌继续被拒。
+
+**另一个假象**：`gh auth status` 报「未登录」时先看 PATH —— GitHub CLI 是用 scoop 装的，shims 目录不在某些子进程的 PATH 里，于是表现成「没装／没登录」，实际它登着号。直接用绝对路径调 `gh.exe` 就正常了。
+
 ## 7. 键盘与行为速查
 
 | 操作 | 结果 |
