@@ -116,7 +116,9 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 
 2026-11-24 已按用户批准推送到私有仓库 `EDboy-616/localotp`，默认分支已切为 `main`，旧分支 `zcode/demo1` 保留。推送前执行了 `pnpm check:secrets` 全仓扫描。`.github/workflows/ci.yml` 已随首次推送触发（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；测试条数随版本走，不写死在文档与 workflow 名里）；CI 状态以 GitHub Actions 运行记录为准，本地 verify 仍是提交前硬闸门。
 
-**`gh` CLI 本机未登录**（`gh auth status` 报 "You are not logged into any GitHub hosts"）⇒ 不能用 `gh` 查 CI 运行状态或开 PR，只能靠 `git push`（凭据已在 git 里，`git ls-remote --heads origin` 通即证连通）。要看 CI 绿灯要么登录 `gh`，要么直接开 GitHub Actions 页。
+**`gh` CLI 其实已登录，但 `gh auth status` 会报 "You are not logged into any GitHub hosts"** —— 这是 **PATH 造成的假象**：gh 是 scoop 装的（`%USERPROFILE%\scoop\apps\gh\current\bin\gh.exe`），scoop shims 在用户 PATH 里，但某些子进程（agent 沙箱子进程）继承不到 ⇒ 看起来像没装。用**绝对路径**调 gh 即可（`gh run list --repo EDboy-616/localotp` 能查 CI 绿灯、能开 PR）。凭据在 git 里也可用：`git ls-remote --heads origin` 通即证连通。
+
+**改 `.github/workflows/` 下的文件时，push 可能被 GitHub 拒收**（`refusing to allow an OAuth App to create or update workflow ... without workflow scope`）—— 这是**凭据 scope 不够，不是代码问题**。本机同时存在两个 GitHub 令牌：gh 的（`gist, read:org, repo`，缺 `workflow`）与 Windows 凭据管理器里的（`gist, repo, workflow`）；git 的凭据助手默认指向 gh，于是永远挑中窄的那个，而 GCM 里宽的那个**只有请求带上仓库路径时**才被选中 ⇒ 必须显式开 `useHttpPath`。能推的写法（不改全局配置）：`git -c credential.helper= -c credential.https://github.com.helper=manager -c credential.https://github.com.useHttpPath=true push origin main`。查 scope 的办法：拿令牌打 `GET https://api.github.com/user` 读响应头 `x-oauth-scopes`。README §6 有同一节的完整说明。
 
 **本机 `core.hooksPath` 未设置** ⇒ `.githooks/pre-commit`（只扫暂存文件的泄密闸门）**实际不生效**，安装靠 `pnpm install` 的 prepare 脚本 `git config core.hooksPath .githooks`。装不上或换了工作目录时，提交前**手动**跑 `node scripts/check-no-secret.mjs`（全仓）再提交 —— 铁律①的闸门不能靠"钩子应该会跑"来兜底。
 
