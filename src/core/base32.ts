@@ -14,7 +14,10 @@
 
 export const B32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 
-const LOOKUP: Record<string, number> = {}
+// 无原型对象做查表：解码热路径里逐字符命中它，切掉原型链查找，
+// 也杜绝「toString / constructor 之类键被当成合法字符值」的隐患（今天键全是单字符、
+// 撞不上原型成员，但这行字不值钱，买下这个不变量）。
+const LOOKUP: Record<string, number> = Object.create(null)
 for (let i = 0; i < B32_ALPHABET.length; i++) {
   LOOKUP[B32_ALPHABET[i] as string] = i
 }
