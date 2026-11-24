@@ -94,7 +94,7 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 | 导入导出的格式互认与出码等价 | `tests/parity-io.test.ts`（第二实现禁读源码，手写 protobuf + scrypt + AES-GCM + TOTP） |
 | **未覆盖** | 原生保存/打开对话框的外观（自动化用内存 shim 顶替）；与真实 Aegis 应用导出文件的互测 |
 
-## 多 agent 协同（当前**没有远端**，2026-11-22 本人拍板先不推 GitHub）
+## 多 agent 协同（私有远端 `EDboy-616/localotp`，默认分支 `main`）
 
 规矩只有三条，都是为了不让两个 agent 互相踩掉没提交的活：
 
@@ -114,7 +114,7 @@ git worktree add ..\2FA-feat-import -b feat/import-export
 git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bundle 2FA
 ```
 
-将来真要推上去，顺序是：`pnpm check:secrets` 全仓扫一遍 → 人工确认 README/DESIGN 里那几段关于"与密码本脱钩"的表述你愿意公开 → `git remote add origin …` → `git push -u origin main`。`.github/workflows/ci.yml` 已经写好，**推上去那天才开始跑**（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；测试条数随版本走，不写死在文档与 workflow 名里），在那之前它是死文件，别以为 CI 在保护你。
+2026-11-24 已按用户批准推送到私有仓库 `EDboy-616/localotp`，默认分支已切为 `main`，旧分支 `zcode/demo1` 保留。推送前执行了 `pnpm check:secrets` 全仓扫描。`.github/workflows/ci.yml` 已随首次推送触发（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；测试条数随版本走，不写死在文档与 workflow 名里）；CI 状态以 GitHub Actions 运行记录为准，本地 verify 仍是提交前硬闸门。
 
 ## 0.3.0 未解决清单（终审/终检批输出，2026-11-23 固化）
 

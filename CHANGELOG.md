@@ -115,7 +115,7 @@ GitHub 这类站点通常随 2FA 发放恢复码（备份码）——库里只�
 - **视觉验收**：`tools/ui-shots.ps1` 在当前 HEAD 重跑 11 张截图；独立视觉评审/复审完成。两条 medium 已在终检后手工修复并重新构建：隐藏 WebView2 原生 `::-ms-reveal` 重复眼睛；用外部 submit 按钮的 `form` 属性恢复启用加密表单的 Enter 提交。修复后 `pnpm verify`、ui-shots、正式构建与 release-check 再次通过。
 - **仍需用户人肉验收**：原生文件选择/保存对话框与取消、Blob `requested` 文案、`lockOnBlur=true` 下系统模态框；NSIS/MSI 逐页安装体验；真实重启自启；托盘左/右键与三项菜单；热键被占用；隐藏 timer；真实图片识别率；恢复码提示布局；真实 Aegis 文件互测与手机 Aegis 对码。
 - 本版不配置代码签名；免安装 exe 不保证避开 SmartScreen，MSI 不保证免管理员。NSIS 卸载默认保留 `vault.lotp`、`vault.lotp.bak`、`clock.json`，勾选「删除应用程序数据」会删整个数据目录。
-- 手机端未动工，不属于 0.4.0。仓库无远端，CI 仍未运行。
+- 手机端未动工，不属于 0.4.0。2026-11-24 已推送私有仓库 `EDboy-616/localotp`（默认分支 `main`），GitHub Actions 已触发；CI 结果以运行记录为准。
 
 ## [0.3.0] — 2026-11-23
 
