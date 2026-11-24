@@ -820,26 +820,29 @@ async function refreshCodes(force = false): Promise<void> {
 
   for (const e of list) {
     const step = String(timeStep(now, e.period, e.epoch))
+    // remain 在本帧内对每条目只算一次：三个分支都要它，原实现每分支各算一遍
+    const remain = secondsRemaining(now, e.period, e.epoch)
     const cached = model.codes.get(e.id)
     if (!force && cached && cached.step === step) {
-      cached.remain = secondsRemaining(now, e.period, e.epoch)
+      cached.remain = remain
       continue
     }
     const decoded = decodeTotpSecret(e.secretBase32)
     if (!decoded.ok) {
-      model.codes.set(e.id, { code: '无效密钥', next: '——', step, remain: secondsRemaining(now, e.period, e.epoch) })
+      model.codes.set(e.id, { code: '无效密钥', next: '——', step, remain })
       continue
     }
     try {
-      const code = await totpAtStep(decoded.bytes, BigInt(step), e.digits, e.algo)
-      const next = await totpAtStep(decoded.bytes, BigInt(step) + 1n, e.digits, e.algo)
-      model.codes.set(e.id, { code, next, step, remain: secondsRemaining(now, e.period, e.epoch) })
+      const stepBig = BigInt(step)
+      const code = await totpAtStep(decoded.bytes, stepBig, e.digits, e.algo)
+      const next = await totpAtStep(decoded.bytes, stepBig + 1n, e.digits, e.algo)
+      model.codes.set(e.id, { code, next, step, remain })
     } catch (err) {
       model.codes.set(e.id, {
         code: '—',
         next: '—',
         step: `${step}:${err instanceof Error ? err.message : ''}`,
-        remain: secondsRemaining(now, e.period, e.epoch),
+        remain,
       })
     }
   }
