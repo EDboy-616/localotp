@@ -9,7 +9,7 @@
  * 自动锁的三条触发路径（少一条就是假安全）：空闲超时、窗口失焦、页面被切到后台。
  */
 
-import { copyOneTimeCode } from './core/clipboard.js'
+import { copyOneTimeCode, type CopyResult } from './core/clipboard.js'
 import {
   EMPTY_CLOCK,
   adjustManual,
@@ -746,7 +746,7 @@ function entryCard(e: TotpEntry): HTMLElement {
                 { class: 'd-actions' },
                 el('button', { class: 'btn primary', onclick: () => void copyEntry(entry) }, icon('i-copy'), '复制验证码'),
                 el('button', { class: 'btn', onclick: () => void copyOtpauth(entry) }, icon('i-export'), '复制 otpauth:// 链接'),
-                el('span', { class: 'd-hint' }, `${((model.payload?.settings.clipboardClearMs ?? 15_000) / 1000).toFixed(0)} 秒后自动清除剪贴板`),
+                el('span', { class: 'd-hint' }, `${(clipboardClearMs() / 1000).toFixed(0)} 秒后自动清除剪贴板`),
               ),
               el(
                 'div',
@@ -888,6 +888,28 @@ async function refreshCodes(force = false): Promise<void> {
 
 // ---------------------------------------------------------------- 复制
 
+/** 剪贴板自动清除设置（毫秒）；未设防会话 / 字段缺失时按全局默认 15 秒。 */
+function clipboardClearMs(): number {
+  return model.payload?.settings.clipboardClearMs ?? 15_000
+}
+
+/**
+ * 「已复制 X；N 秒后自动清除剪贴板 / （剪贴板不会自动清除）」—— 出码、otpauth 链接、
+ * 迁移链接三处复制共用同一套措辞，免得改一处漏两处；失败口径也统一在这里。
+ */
+function copiedToast(subject: string, res: CopyResult): void {
+  if (!res.ok) {
+    toast(`复制失败：${res.error ?? '未知原因'}`, 'err')
+    return
+  }
+  toast(
+    res.cleared
+      ? `已复制 ${subject}；${(clipboardClearMs() / 1000).toFixed(0)} 秒后自动清除剪贴板`
+      : `已复制 ${subject}（剪贴板不会自动清除）`,
+    'ok',
+  )
+}
+
 async function copyEntry(e: TotpEntry): Promise<void> {
   const now = trustedNowMs(model.clock, Date.now())
   const step = String(timeStep(now, e.period, e.epoch))
@@ -901,17 +923,9 @@ async function copyEntry(e: TotpEntry): Promise<void> {
     toast('这条现在算不出码，先看密钥与时钟状态', 'warn')
     return
   }
-  const res = await copyOneTimeCode(code, { clearAfterMs: model.payload?.settings.clipboardClearMs ?? 15_000 })
-  if (!res.ok) {
-    toast(`复制失败：${res.error ?? '未知原因'}`, 'err')
-    return
-  }
-  toast(
-    res.cleared
-      ? `已复制 ${normalizeIssuer(e.issuer) || e.accountName || '条目'}；${((model.payload?.settings.clipboardClearMs ?? 15_000) / 1000).toFixed(0)} 秒后自动清除剪贴板`
-      : `已复制 ${normalizeIssuer(e.issuer) || e.accountName || '条目'}（剪贴板不会自动清除）`,
-    'ok',
-  )
+  const res = await copyOneTimeCode(code, { clearAfterMs: clipboardClearMs() })
+  copiedToast(normalizeIssuer(e.issuer) || e.accountName || '条目', res)
+  if (!res.ok) return
   const codeNode = document.querySelector<HTMLElement>(`[data-code="${CSS.escape(e.id)}"]`)
   if (codeNode) {
     codeNode.classList.add('flash')
@@ -937,16 +951,8 @@ async function copyOtpauth(e: TotpEntry): Promise<void> {
     epoch: e.epoch,
   })
   // 清除策略与出码复制对齐（不再永不清除）：链接里就是种子本体，遵守全局剪贴板清除设置
-  const clearMs = model.payload?.settings.clipboardClearMs ?? 15_000
-  const res = await copyOneTimeCode(uri, { clearAfterMs: clearMs })
-  toast(
-    res.ok
-      ? res.cleared
-        ? `已复制 otpauth:// 链接 —— 粘到任何验证器都能导入；${(clearMs / 1000).toFixed(0)} 秒后自动清除剪贴板`
-        : '已复制 otpauth:// 链接 —— 粘到任何验证器都能导入（剪贴板不会自动清除）'
-      : `复制失败：${res.error ?? '未知原因'}`,
-    res.ok ? 'ok' : 'err',
-  )
+  const res = await copyOneTimeCode(uri, { clearAfterMs: clipboardClearMs() })
+  copiedToast('otpauth:// 链接 —— 粘到任何验证器都能导入', res)
 }
 
 // ---------------------------------------------------------------- 保管层写入
@@ -2983,13 +2989,8 @@ function sheetExportMigration(): HTMLElement {
     'click',
     () =>
       void (async () => {
-        const clearMs = model.payload?.settings.clipboardClearMs ?? 15_000
-        const r = await copyOneTimeCode(res.uri, { clearAfterMs: clearMs })
-        if (!r.ok) {
-          toast(`复制失败：${r.error ?? '未知原因'}`, 'err')
-          return
-        }
-        toast(r.cleared ? `已复制迁移链接；${(clearMs / 1000).toFixed(0)} 秒后自动清除剪贴板` : '已复制迁移链接（剪贴板不会自动清除）', 'ok')
+        const r = await copyOneTimeCode(res.uri, { clearAfterMs: clipboardClearMs() })
+        copiedToast('迁移链接', r)
       })(),
   )
   saveBtn.addEventListener(
