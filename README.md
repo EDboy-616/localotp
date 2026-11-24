@@ -11,6 +11,9 @@
 
 当前版本：**0.4.0（自动闸门与正式构建已通过）**。安装包与免安装 exe 已产出，体积见 §6；剩余仅原生 OS 人工验收项。
 
+- **源码在 GitHub 私有仓库**：`EDboy-616/localotp`（默认分支 `main`）。克隆方式见 §6。每次推送 CI 自动跑（Ubuntu 跑前端测试与泄密扫描，Windows 跑 Rust 测试），本地 `pnpm verify` 仍是提交前的硬闸门。
+- **0.4.0 之后又做了一轮纯重构优化**（不改行为、不改算法、不改数据格式、不改版本号），已并入 `main` 并推送；改了什么见 §11 与 CHANGELOG 的「未发布」段。
+
 ---
 
 ## 1. 为什么自己写一个
@@ -120,6 +123,20 @@ TOTP 是双方各自算同一个数：`T = floor((Unix 秒 − T0) / 30)`。本�
 
 前置：Rust stable（MSVC 工具链）、Node 20+、pnpm 11、WebView2 运行时（Win11 自带）。Win10 无 WebView2 时安装器需联网下载运行库，免安装 exe 也依赖该系统组件。
 
+**从 GitHub 拿源码**（仓库是私有的，克隆需要你自己的凭据 —— HTTPS + PAT 或 SSH key，二选一）：
+
+```powershell
+# HTTPS + 个人访问令牌（PAT 至少要 repo 权限）
+git clone https://github.com/EDboy-616/localotp.git
+cd localotp
+
+# 或 SSH
+git clone git@github.com:EDboy-616/localotp.git
+cd localotp
+```
+
+克隆下来的是 `main`（默认分支，已发布版本与本文档所述一致）。
+
 ```powershell
 pnpm install
 pnpm test          # 前端：含 RFC 6238 表 1 全 18 组 + RFC 4226 附录 D 全 10 组 + 导入导出与二维码渲染 + 独立第二实现对拍（条数随版本走，以输出为准）
@@ -202,3 +219,15 @@ allowBuilds:
 4. 手机端（届时用同一套 core，只做"出码器"，不做密码管理器）。
 
 0.4.0 待人工验收：原生文件选择/保存对话框及取消、系统对话框期间 `lockOnBlur=true` 是否误锁、Blob 兜底文案、NSIS/MSI 中文品牌安装流程、标准用户（已装 WebView2）NSIS、缺 WebView2 场景、真实重启自启、托盘左/右键与三项菜单、被占用热键、隐藏期间 timer、公开合成二维码实拍、恢复码提示布局。`tools/ui-shots.ps1` 已在当前 HEAD 重跑 11 张截图，视觉评审/复审完成；自动闸门与正式构建均已通过，但截图、shim 与历史脚本绿灯不能替代原生 OS 证据。
+
+## 11. 0.4.0 之后的重构轮（行为不变）
+
+0.4.0 发版之后又做了一轮**纯重构**：不改行为、不改算法、不改数据格式、不改版本号、不加依赖。目的是把两处「近乎逐字重复」的实现收成一处，让以后改动只需要动一个地方。
+
+- **原生文件选择器收敛到 `src/filepick.ts`**：导入 Aegis 文件、导入迁移文本、导入二维码图片三处共用同一个 `pickFilesNative(gate, accept, multiple)` 脚手架 —— 隐形 input → 抑制失焦锁闸门 → change/cancel 兑现 → 必然撤销闸门 → 移除 input。闸门实例仍由 `app.ts` 持唯一一枚（与保存对话框共用同一个计数器），模块不自建闸门，避免两处计数交错。行为差异只有一处：`click()` 同步抛错时按「选不了文件」如实回报，而不是把闸门悬在半开（半开的闸门 = 失焦锁被永久抑制，比选不了文件糟得多）。
+- **`src/core/totp.ts` 的步内秒数只算一次**：`secondsRemaining()` 与 `periodProgress()` 原本各自重算一遍「本步已过多少秒」，现在共用一个私有 `inStepSeconds()`（period 校验也集中在这里，两个公开函数共用）。
+- **`src/core/base32.ts` 的查表改无原型对象**：解码热路径逐字符命中这张表，切掉原型链查找，顺带杜绝「`toString` / `constructor` 之类键被当成合法字符值」的隐患。
+- **刷新路径每帧每条目只算一次剩余秒数**：`refreshCodes()` 原来在三个分支里各算一遍 `secondsRemaining`，现在每条目每帧算一次；`BigInt(step)` 也只转一次。
+- **复制提示语收成一处**：出码、`otpauth://` 链接、迁移链接三处复制共用 `copiedToast(subject, res)`，失败口径与「N 秒后自动清除剪贴板 / 不会自动清除」措辞统一，不会再改一处漏两处。
+
+验证：泄密扫描、`tsc`、前端测试（21 个文件 381 条）、`vite build`、`scripts/selftest.mjs`（28 组官方向量对拍）全绿；Rust 侧本轮零改动，由 CI 的 Windows 作业覆盖。逐笔提交见 `git log --oneline`。

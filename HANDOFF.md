@@ -116,6 +116,20 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 
 2026-11-24 已按用户批准推送到私有仓库 `EDboy-616/localotp`，默认分支已切为 `main`，旧分支 `zcode/demo1` 保留。推送前执行了 `pnpm check:secrets` 全仓扫描。`.github/workflows/ci.yml` 已随首次推送触发（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；测试条数随版本走，不写死在文档与 workflow 名里）；CI 状态以 GitHub Actions 运行记录为准，本地 verify 仍是提交前硬闸门。
 
+**`gh` CLI 本机未登录**（`gh auth status` 报 "You are not logged into any GitHub hosts"）⇒ 不能用 `gh` 查 CI 运行状态或开 PR，只能靠 `git push`（凭据已在 git 里，`git ls-remote --heads origin` 通即证连通）。要看 CI 绿灯要么登录 `gh`，要么直接开 GitHub Actions 页。
+
+**本机 `core.hooksPath` 未设置** ⇒ `.githooks/pre-commit`（只扫暂存文件的泄密闸门）**实际不生效**，安装靠 `pnpm install` 的 prepare 脚本 `git config core.hooksPath .githooks`。装不上或换了工作目录时，提交前**手动**跑 `node scripts/check-no-secret.mjs`（全仓）再提交 —— 铁律①的闸门不能靠"钩子应该会跑"来兜底。
+
+### 0.4.0 之后的纯重构轮（2026-11-24，已并入 main）
+
+5 笔提交，**不改行为、不改算法、不改数据格式、不改版本号、不加依赖、不碰 Rust**：`6539c14`（抽 `src/filepick.ts`，三处原生文件选择器共用 `pickFilesNative(gate, accept, multiple)`，闸门仍由 `app.ts` 持唯一实例）→ `2752e1d`（`totp.ts` 抽私有 `inStepSeconds`）→ `f6899e1`（`base32.ts` 的 `LOOKUP` 改 `Object.create(null)`）→ `583e3ac`（`refreshCodes` 每帧每目只算一次 `secondsRemaining`、`BigInt(step)` 只转一次）→ `ea60cea`（`clipboardClearMs()` + `copiedToast(subject, res)` 收敛三处复制 toast）。`app.ts` 净减约 40 行。
+
+接手者要注意的三个坑：
+
+- `src/filepick.ts` **不自建闸门** —— 失焦锁抑制的闸门实例必须由 `app.ts` 注入（与保存对话框共用同一个计数器）。模块里再自建一个就会两处计数交错。
+- `pickFilesNative` 里 `settled` 标志是承重的：`change`/`cancel`/`click()` 抛错三条路径都走同一个 `finish`，闸门 `enter`/`exit` 必须成对 —— 半开的闸门意味着失焦锁被永久抑制。
+- 这轮只动了前端内部结构，**真窗口脚本与正式构建未重跑**（开发期 `tsc`/前端测试/`vite build`/`selftest.mjs` 全绿）。要重新发版或对外宣称产物更新，先把 smoke / io-check / tray-check / release-check 与 `pnpm tauri build` 重跑一遍。
+
 ## 0.3.0 未解决清单（终审/终检批输出，2026-11-23 固化）
 
 以下是 0.3.0 终审与合并前终检的逐条结论，原样存档；每条末尾的【状态】是本次文档同步时的处理进展（以本文档所在提交为准），接手者按状态决定要不要再动。前 3 条是能力缺口（多数需用户参与），第 4 条是提交纪律留痕，其余是文档口径问题。
@@ -146,7 +160,7 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 4. **视觉截图**：`tools/ui-shots.ps1` 当前 HEAD 重跑 11 张；独立视觉评审/复审完成。两条 medium（WebView2 原生密码眼睛重复、启用加密表单 Enter 提交）已修复，修复后 verify、ui-shots、正式构建与 release-check 再次通过。
 5. **正式产物**：`pnpm tauri build` 产出 0.4.0 NSIS（2,074,158 字节）、中文 MSI（2,805,760 字节）、portable exe（3,909,120 字节）。三处版本一致；MSI 固定 UpgradeCode、禁止降级、中文语言包；三项 Authenticode 均 `NotSigned`。SHA-256 清单见 CHANGELOG [0.4.0]。本机无 `7z`，`7z t` 记为未执行。
 6. **仍需人肉**：原生文件选择/保存/取消与 Blob `requested` 文案；`lockOnBlur=true` 下系统模态框；NSIS/MSI 逐页安装；Win10 缺 WebView2 的联网/UAC；真实重启自启；托盘左/右键与三项菜单；热键被占用；隐藏 timer；真实图片识别率；恢复码提示布局；真实 Aegis 互测与手机对码。
-7. **合并**：自动闸门全绿后，`release/0.4.0` 快进合并 `main`；不 push、不改历史。合并结果以 git log/ancestor 检查为准。
+7. **合并**：自动闸门全绿后，`release/0.4.0` 快进合并 `main`；不 push、不改历史。合并结果以 git log/ancestor 检查为准。【状态】已按用户指示更新：0.4.0 合并后又推送到私有远端（见「多 agent 协同」节），0.4.0 之后的纯重构轮也已快进合并 `main` 并推送。
 
 ## 托盘/自启/热键 真机盲区（v1.1 第 3 项，2026-11-23 落地，等用户人肉验收）
 

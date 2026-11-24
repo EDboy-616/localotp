@@ -26,3 +26,7 @@ smoke-*.png
 # 工具态：安全扫描缓存与工作流草稿（机器所有，不进版本库）
 .mimosa/
 .zcode/
+
+# 会话期工具态：DSH 的 worktree 检出目录、gh CLI 的本机状态（机器所有，不进版本库）
+.agents/
+.local/

@@ -2,6 +2,25 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+0.4.0 发版之后的一轮**纯重构**：不改行为、不改算法、不改数据格式、不改版本号、不加依赖、不碰 Rust。目的是把两处近乎逐字重复的实现收成一处，让以后改动只需要动一个地方。
+
+### 改进：重复实现收敛
+
+- **原生文件选择器抽到 `src/filepick.ts`**（`6539c14`）：导入 Aegis 文件、导入迁移文本、导入二维码图片三处共用同一个 `pickFilesNative(gate, accept, multiple)` 脚手架 —— 隐形 input → 抑制失焦锁闸门 → change/cancel 兑现 → 必然撤销闸门 → 移除 input。闸门实例仍由 `app.ts` 持唯一一枚（与保存对话框共用同一个计数器），模块不自建闸门，避免两处计数交错。`click()` 同步抛错时按「选不了文件」如实回报，而不是把闸门悬在半开 —— 半开的闸门意味着失焦锁被永久抑制，比选不了文件糟得多。`app.ts` 净减约 40 行。
+- **步内秒数只算一次**（`2752e1d`）：`src/core/totp.ts` 里 `secondsRemaining()` 与 `periodProgress()` 原本各自重算一遍「本步已过多少秒」，现在共用私有 `inStepSeconds()`；`assertPeriod` 的校验也集中到这一处，两个公开函数共用。
+- **Base32 查表改无原型对象**（`f6899e1`）：`src/core/base32.ts` 的 `LOOKUP` 改用 `Object.create(null)`，解码热路径逐字符命中它时切掉原型链查找，顺带杜绝「`toString` / `constructor` 之类键被当成合法字符值」的隐患。
+- **刷新路径每帧每条目只算一次剩余秒数**（`583e3ac`）：`refreshCodes()` 原来在三个分支里各算一遍 `secondsRemaining`，现在每条目每帧算一次；`BigInt(step)` 也只转一次（原来每个分支各转一次）。
+- **复制提示语收成一处**（`ea60cea`）：新增 `clipboardClearMs()`（剪贴板自动清除设置，未设防会话按全局默认 15 秒）与 `copiedToast(subject, res)`，出码 / `otpauth://` 链接 / 迁移链接三处复制共用 —— 失败口径与「N 秒后自动清除剪贴板 / 不会自动清除」的措辞统一，不会再改一处漏两处。
+
+### 验证
+
+- 泄密扫描全仓通过（162 个文件，无可疑种子 / 无加密库文件 / 无绝对用户目录）。
+- `tsc --noEmit` 0 错；前端测试 21 个文件 381 条全过；`vite build` 通过（index js 165.31 kB / gzip 60.45 kB）。
+- `node scripts/selftest.mjs` 28 组官方向量对拍，不一致 0 组（第二套独立实现，Rust 侧本轮零改动，由 CI 的 Windows 作业覆盖）。
+- 真窗口脚本（smoke / io-check / tray-check / release-check）与正式构建本轮未重跑 —— 这批只改了前端内部结构，但 0.4.0 的原生 OS 人工验收项仍按 0.4.0 段的清单保留。
+
 ## [0.4.0] — 2026-11-24
 
 本版纳入 v1.1 第 2/3/4 项（二维码图片识别、托盘+自启+全局热键、恢复码缺口提醒），并完成 0.4.0 的 UI 现代化、桌面风险收口与 Windows 安装器品牌化。**当前状态：自动闸门与正式构建全部通过，已具备发版条件；原生 OS 人工验收项仍按下方清单保留。** `pnpm verify`、tray-check、smoke、io-check、release-check 均在当前工作区实跑通过；0.4.0 NSIS、中文 MSI 与免安装 exe 已由 `pnpm tauri build` 产出。本批不做手机端。
