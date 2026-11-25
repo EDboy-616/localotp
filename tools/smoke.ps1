@@ -573,7 +573,7 @@ try {
   [void](ClickText '^解锁$')
   [void](Wait-Dom "document.body.innerText.includes('RFC6238 演示')" 90)
   $staleAlert = [string](Eval "(()=>{const a=document.getElementById('clock-alert'); return JSON.stringify({hidden:a?.hidden,text:a?.textContent})})()")
-  Check '6.5 陈旧时基在主界面显示短异常提示' ([bool](Eval "!document.getElementById('clock-alert').hidden && /陈旧|对表失败/.test(document.getElementById('clock-alert-text').textContent)")) $staleAlert
+  Check '6.5 陈旧时基在主界面显示短异常提示' ([bool](Eval "!document.getElementById('clock-alert').hidden && /校准|校时失败|对表失败/.test(document.getElementById('clock-alert-text').textContent)")) $staleAlert
   [void](Eval "document.getElementById('clock-alert').click(); 1")
   [void](Wait-Dom "!!document.getElementById('settings-clock-controls')" 10)
   $nudgeButtons = [string](Eval "JSON.stringify([...document.querySelectorAll('#settings-clock-controls button')].map(b=>b.textContent.trim()))")

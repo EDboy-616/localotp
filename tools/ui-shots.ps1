@@ -287,13 +287,14 @@ try {
   Poke
   Shot 'entries-light.png'
 
-  # 3b. 宽窗双列：码字 43px，单元无卡片背景/阴影。
+  # 3b. 宽窗主列表：码字 43px、单元无卡片背景/阴影；单条目收敛为单列（不留半屏空白）。
   Set-Viewport 1040 820
   Start-Sleep -Milliseconds 400
   $wide = [string](Eval "(()=>{const e=document.querySelector('article.entry'), c=e&&e.querySelector('.entry-code'), s=c&&getComputedStyle(c); const cols=s?getComputedStyle(e.parentElement).gridTemplateColumns.split(' ').length:0; const cs=e&&getComputedStyle(e); return JSON.stringify({code:s&&s.fontSize,cols,bg:cs&&cs.backgroundColor,shadow:cs&&cs.boxShadow})})()")
   $wm = $wide | ConvertFrom-Json
-  if ($wm.code -ne '43px' -or $wm.cols -ne 2 -or $wm.bg -ne 'rgba(0, 0, 0, 0)' -or $wm.shadow -ne 'none') { throw "宽窗双列/43px/无卡片断言失败：$wide" }
-  Write-Output "  ok  1040px 双列、码字 $($wm.code)、无卡片背景阴影"
+  if ($wm.code -ne '43px' -or $wm.bg -ne 'rgba(0, 0, 0, 0)' -or $wm.shadow -ne 'none') { throw "宽窗 43px/无卡片断言失败：$wide" }
+  if ($wm.cols -ne 1) { throw "单条目应收敛为单列，实际 $($wm.cols) 列：$wide" }
+  Write-Output "  ok  1040px 单条目单列、码字 $($wm.code)、无卡片背景阴影"
   [void](Eval "document.getElementById('stage').scrollTop=0; 1")
   $introWide = [string](Eval "(()=>{const i=document.querySelector('.intro').getBoundingClientRect(), g=document.getElementById('entries').getBoundingClientRect(); return JSON.stringify({h:i.height,y:g.top})})()")
   $iw = $introWide | ConvertFrom-Json

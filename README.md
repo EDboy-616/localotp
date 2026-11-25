@@ -10,7 +10,7 @@
 
 <br/>
 
-[![Version](https://img.shields.io/badge/version-v0.5.0%20unreleased-D4A72C?style=for-the-badge&logo=semantic-release&logoColor=white)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.5.0-2E7D32?style=for-the-badge&logo=semantic-release&logoColor=white)](CHANGELOG.md)
 [![CI](https://img.shields.io/badge/CI-passing-2E7D32?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/EDboy-616/localotp/actions/workflows/ci.yml)
 [![Windows](https://img.shields.io/badge/Windows-current%20platform-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#-平台状态)
 [![License](https://img.shields.io/badge/license-MIT-7C3AED?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](#-license)
@@ -30,7 +30,7 @@
 
 LocalOTP 把网页登录用的两步验证码集中放在本机。第一次保存时设置主口令，之后重启软件，解锁即可继续使用。主界面采用「大码双栏」：验证码、剩余秒数和复制操作始终在同一视野内。
 
-当前版本为 **0.5.0，尚未发布安装包**。Windows 桌面端已具备完整使用闭环；macOS、Android 与 iOS 目前只验证了可复用 Rust 内核，不代表移动应用已经可用。
+当前版本为 **0.5.0**，已发布 Windows x86_64 安装包（NSIS / 中文 MSI / 免安装 exe）；macOS、Android 与 iOS 目前只验证了可复用 Rust 内核，不代表移动应用已经可用。
 
 <div align="center">
 
@@ -285,7 +285,7 @@ scripts/                     泄密扫描、环境检查、独立对拍
 
 | 阶段 | 状态 |
 |---|---|
-| **0.5.0** | 代码已完成，发布封口与原生 OS 人工验收待完成 |
+| **0.5.0** | 已发布（仅 Windows x86_64）；原生 OS 人工验收项仍开放 |
 | **0.5.1** | 计划中：断电持久化、口令策略与 CI 补强（备份恢复闭环已提前到 0.5.0 体验轮） |
 | **移动端** | 未动工：先 Android MVP，再 iOS；只做出码器 |
 

@@ -2,9 +2,9 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.5.0] — 未发布（工作区修订）
+## [0.5.0] — 2026-11-25（仅 Windows x86_64）
 
-本版在方向 C「大码双栏」基础上，将桌面端改为**首次实际保存即建立加密保管库**，并新增条目恢复码、极简主界面与设置内备份迁移。`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 均保持 `0.5.0`。算法、KDF、AES-GCM、LOTP1 布局、`VAULT_VERSION=1` 与普通更新的 `write_atomic` 语义未改；首次建库另加并发互斥与不覆盖发布。**代码已提交并推送到 `main` / `origin/main`（`66994e5`），未打 tag、未产出正式发布安装包。**
+本版在方向 C「大码双栏」基础上，将桌面端改为**首次实际保存即建立加密保管库**，并新增条目恢复码、极简主界面与设置内备份迁移。`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 均保持 `0.5.0`。算法、KDF、AES-GCM、LOTP1 布局、`VAULT_VERSION=1` 与普通更新的 `write_atomic` 语义未改；首次建库另加并发互斥与不覆盖发布。**已于 2026-11-25 发布 v0.5.0：tag `v0.5.0` + GitHub Release，产物仅 Windows x86_64（NSIS / 中文 MSI / 免安装 exe），三项 Authenticode 均 `NotSigned`。**
 
 ### 新增：首次保存即加密与恢复码保管
 
@@ -46,8 +46,8 @@
 
 ### 修复：文档口径与交叉引用（2026-11-25）
 
-- `AGENTS.md` 一句话现状从 0.4.0 更新到 0.5.0 实况：首次实际保存即建库、方向 C 大码双栏、恢复码边界、已提交已推送但未打 tag/未发布；删去已被实现取代的「首启未设防会话」「主口令在设置面板启用」「晨光纸白」。
-- `HANDOFF.md` / `CHANGELOG.md` 的「0.5.0 未提交、未推送」改为与 git 事实一致：`346112b` 实现轮与两笔 README 提交已推送到 `main`/`origin/main`（`66994e5`），未打 tag、未产出正式发布安装包。两者「本轮未执行提交/推送」的措辞限定为文档收口轮。
+- `AGENTS.md` 一句话现状从 0.4.0 更新到 0.5.0 实况：首次实际保存即建库、方向 C 大码双栏、恢复码边界、已提交已推送（当时尚未打 tag / 未发布）；删去已被实现取代的「首启未设防会话」「主口令在设置面板启用」「晨光纸白」。
+- `HANDOFF.md` / `CHANGELOG.md` 的「0.5.0 未提交、未推送」改为与 git 事实一致：`346112b` 实现轮与两笔 README 提交已推送到 `main`/`origin/main`（`66994e5`），当时尚未打 tag、未产出正式发布安装包。两者「本轮未执行提交/推送」的措辞限定为文档收口轮。
 - 修正四处悬空引用：`AGENTS.md` 的 `README §2/§6/§11`、`HANDOFF.md` 的 `README §9` 与「README §6 的 workflow scope 完整说明」（该节已随 README 重写移除，口径以 HANDOFF 本节为准）；README 的 CI badge 文件名 `verify.yml` → `ci.yml`。`HANDOFF.md`「0.3.0 未解决清单」属原样存档，其中的 `README §2.1` 不改。
 - `AGENTS.md` 结构不变量一条改为与代码一致：core 不 import 平台模块，但平台能力经 `globalThis` 可选探测、时钟允许 `Date.now()` 缺省；明确标出 `core/hotp.ts:91` 对 WebCrypto `subtle` 的硬依赖是手机端复用前待解决的注入口。版本号由三处改为四处（含 `Cargo.lock`），并注明自动同步校验尚未实现；`pnpm verify` 的注释补齐 `check:env` 与 `vite build`。
 - **纯文档改动**：不碰 `src/`、`src-tauri/`、算法、KDF、数据格式与版本号。
@@ -66,12 +66,13 @@
 - `tools/io-check.ps1` 失败 0 项；`tools/tray-check.ps1` 全部通过；`tools/ui-shots.ps1` 16 张截图、几何与 44px 触控命中区断言通过。
 - `pnpm tauri build` 产出 0.5.0 NSIS 1.98 MiB / 中文 MSI 2.61 MiB；`tools/release-check.ps1` 正式产物全段通过。
 
-### 0.5.0 收口状态与待发布
+### 0.5.0 发布状态与已知边界（2026-11-25）
 
-- 四处版本号与锁文件均保持 0.5.0；依赖版本未升级。
-- 2026-11-25 文档收口未重跑真窗口脚本、`pnpm tauri build` 或 `release-check.ps1`。正式发布前仍须在最终提交上重跑这些闸门，并记录安装包/免安装 exe 的体积、SHA-256 与签名状态。
-- 发布说明必须保留首次保存行为变化与恢复码边界：跨应用导出不含恢复码，完整加密 `.lotp` 快照才是无损备份；旧版降级写回可能丢失 `recoveryCodes`。
-- 原生 OS 人工验收项与 0.4.0 相同，另需用 0.4.0 旧版二进制做一次新库降级读写确认；文档收口轮未执行发布动作；实现轮与 README 重写其后已随 `346112b`/`36e2774`/`66994e5` 提交并推送，仍未打 tag。
+- 四处版本号与锁文件均保持 0.5.0；依赖版本未升级。已打 tag `v0.5.0` 并创建 GitHub Release，仅挂 Windows x86_64 三项产物。
+- **发布轮实跑证据**：`pnpm tauri build` 产出 NSIS `LocalOTP_0.5.0_x64-setup.exe`（2,085,787 字节）、中文 MSI `LocalOTP_0.5.0_x64_zh-CN.msi`（2,740,224 字节）、免安装 `LocalOTP_0.5.0_x64-portable.exe`（3,934,208 字节）；三项 Authenticode 均 `NotSigned`。SHA-256：setup `25c35fe8185cabf051a8c03247de3e73b2734d3d7ddd90b6dccd82fc674ba0c8`、MSI `146441ee31b96b801f984f96debeb9dee9fceda8f0322d60f06ce6f723f57f71`、portable `b7620f952dc8fd37d41d9bd92aec4443a479963c5dbce1ceb90b4b45ab2d84f3`。
+- `tools/release-check.ps1` 全段通过：界面来自二进制内嵌资源、文件头 `LOTP1` 且 `log_n:17`（满档 scrypt）、正式 CSP 下二维码识别与并入、失焦锁与满档解锁。四套真窗口脚本重跑全绿：smoke（含 6.5 校时文案断言同步）、io-check 失败 0 项、tray-check 全段、ui-shots 13 张（含单条目单列断言同步）；两处断言改动均通过 pwsh 7 Parser 语法体检。推送触发的 CI `verify` 亦 success。
+- **首次保存行为变化与恢复码边界**：跨应用导出不含恢复码，完整加密 `.lotp` 快照才是无损备份；旧版降级写回可能丢失 `recoveryCodes`。本版新增「导出加密快照… / 从快照恢复…」，恢复码只随完整快照。
+- **仍然开放**：原生 OS 人工验收项（原生文件对话框外观与取消、真实重启自启、托盘菜单点击、热键被占用、隐藏 timer、实拍二维码、真实 Aegis 互测与手机对码）与用 0.4.0 旧版二进制做一次新库降级读写确认；三项产物未做代码签名；平台仅 Windows，macOS / Android / iOS 未发布。
 
 0.4.0 发版之后的一轮**纯重构**：不改行为、不改算法、不改数据格式、不改版本号、不加依赖、不碰 Rust。目的是把两处近乎逐字重复的实现收成一处，让以后改动只需要动一个地方。
 
