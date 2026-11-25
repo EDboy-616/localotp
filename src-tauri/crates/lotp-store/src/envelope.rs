@@ -37,6 +37,9 @@ const PREFIX_LEN: usize = 5 + 4 + 4;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Header {
     pub format: String,
+    /// 设备托管的随机口令。旧库和便携快照均省略此字段；它与 salt 一起受 AAD 认证。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device: bool,
     pub kdf: KdfParams,
     /// salt 不是秘密：它只保证「同一口令在不同库上派生出不同密钥」。
     pub salt: String,
@@ -83,6 +86,7 @@ fn build_aad(version: u32, header_bytes: &[u8]) -> Vec<u8> {
 pub fn new_header(now_ms: u64, salt: &[u8], iv: &[u8], kdf: KdfParams) -> Header {
     Header {
         format: "localotp".into(),
+        device: false,
         kdf,
         salt: b64(salt),
         iv: b64(iv),
@@ -133,10 +137,10 @@ pub fn unseal(bytes: &[u8]) -> Result<Sealed, StoreError> {
         });
     }
     let hlen = u32::from_le_bytes([bytes[9], bytes[10], bytes[11], bytes[12]]) as usize;
-    let aad_len = PREFIX_LEN + hlen;
-    if bytes.len() < aad_len + 8 + TAG_LEN {
+    if hlen > bytes.len() - PREFIX_LEN - 8 - TAG_LEN {
         return Err(StoreError::Corrupt("文件被截断".into()));
     }
+    let aad_len = PREFIX_LEN + hlen;
     let header: Header = serde_json::from_slice(&bytes[PREFIX_LEN..aad_len])
         .map_err(|e| StoreError::Corrupt(format!("文件头不是合法 JSON：{e}")))?;
     if header.format != "localotp" {
@@ -163,9 +167,9 @@ pub fn unseal(bytes: &[u8]) -> Result<Sealed, StoreError> {
 
     let mut len_buf = [0u8; 8];
     len_buf.copy_from_slice(&bytes[aad_len..aad_len + 8]);
-    let blen = u64::from_le_bytes(len_buf) as usize;
+    let blen = u64::from_le_bytes(len_buf);
     let body_start = aad_len + 8;
-    if bytes.len() != body_start + blen {
+    if (bytes.len() - body_start) as u64 != blen {
         return Err(StoreError::Corrupt(format!(
             "密文长度对不上：声明 {blen}，实际 {}",
             bytes.len() - body_start

@@ -20,6 +20,9 @@ export type UnlockError =
 
 export interface VaultStatus {
   exists: boolean
+  /** 旧后端缺少此字段时按主口令库处理。 */
+  protection?: 'device' | 'password'
+  deviceAvailable?: boolean
   /** Rust 后端会给三态；内存后端也给。缺省时按 exists 推。 */
   state?: 'locked' | 'unlocked' | 'absent'
   formatVersion: number | null
@@ -29,6 +32,10 @@ export interface VaultBackend {
   status(): Promise<VaultStatus>
   /** 用主口令新建空库；已存在则失败（绝不静默覆盖）。 */
   init(master: string, payload?: VaultPayload): Promise<void>
+  initDevice(payload: VaultPayload): Promise<void>
+  unlockDevice(): Promise<VaultPayload>
+  enableAppLock(master: string): Promise<void>
+  disableAppLock(master: string): Promise<void>
   unlock(master: string): Promise<VaultPayload>
   lock(): Promise<void>
   read(): Promise<VaultPayload>
@@ -52,6 +59,7 @@ export function createMemoryBackend(seed?: VaultPayload): VaultBackend & { dump(
   let data: VaultPayload | null = seed ? validatePayload(seed).ok ? (seed as VaultPayload) : createEmptyPayload() : null
   let key: string | null = null
   let unlocked = false
+  let protection: 'device' | 'password' = seed ? 'password' : 'device'
 
   const requireUnlocked = () => {
     if (!unlocked || data === null) {
@@ -59,29 +67,54 @@ export function createMemoryBackend(seed?: VaultPayload): VaultBackend & { dump(
     }
   }
 
+  const initialize = (candidate: VaultPayload, master: string | null) => {
+    if (data !== null) throw Object.assign(new Error('vault already exists'), { unlockKind: 'failed' as const })
+    if (master === '') throw Object.assign(new Error('empty master'), { unlockKind: 'failed' as const })
+    const checked = validatePayload(candidate)
+    if (!checked.ok) throw Object.assign(new Error(checked.errors.join('；')), { unlockKind: 'corrupt' as const })
+    data = structuredClone(checked.payload)
+    key = master
+    protection = master === null ? 'device' : 'password'
+    unlocked = true
+  }
+
   return {
     async status() {
       // 与 Rust 后端的 Status 同形：exists 说明盘上有没有库，state 说明会话状态。
       return {
         exists: data !== null,
+        protection,
+        deviceAvailable: true,
         state: (data === null ? 'absent' : unlocked ? 'unlocked' : 'locked') as VaultStatus['state'],
         formatVersion: data?.version ?? null,
       }
     },
     async init(master, payload) {
-      if (data !== null) throw Object.assign(new Error('vault already exists'), { unlockKind: 'failed' as const })
-      if (master.length === 0) throw Object.assign(new Error('empty master'), { unlockKind: 'failed' as const })
-      const candidate = payload ?? createEmptyPayload()
-      const checked = validatePayload(candidate)
-      if (!checked.ok) throw Object.assign(new Error(checked.errors.join('；')), { unlockKind: 'corrupt' as const })
-      // 与 Tauri init 一致：先校验、再序列化式克隆采用，外部修改候选对象不能别名进库。
-      data = structuredClone(checked.payload)
-      key = master
+      initialize(payload ?? createEmptyPayload(), master)
+    },
+    async initDevice(payload) {
+      initialize(payload, null)
+    },
+    async unlockDevice() {
+      if (data === null || protection !== 'device') throw new Error('没有可自动打开的设备库')
       unlocked = true
+      return structuredClone(data)
+    },
+    async enableAppLock(master) {
+      requireUnlocked()
+      if (protection !== 'device' || master.length < 8) throw new Error('无法启用应用锁')
+      key = master
+      protection = 'password'
+    },
+    async disableAppLock(master) {
+      requireUnlocked()
+      if (protection !== 'password' || master !== key) throw Object.assign(new Error('主口令不对'), { unlockKind: 'bad-key' })
+      key = null
+      protection = 'device'
     },
     async unlock(master) {
       if (data === null) throw Object.assign(new Error('no vault'), { unlockKind: 'missing' as const })
-      if (master !== key) throw Object.assign(new Error('bad key'), { unlockKind: 'bad-key' as const })
+      if (protection !== 'password' || master !== key) throw Object.assign(new Error('bad key'), { unlockKind: 'bad-key' as const })
       unlocked = true
       return structuredClone(data)
     },

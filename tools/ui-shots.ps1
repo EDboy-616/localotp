@@ -5,9 +5,10 @@
 
   覆盖面（≥5 张，全部落在 .zcode/artifacts/ui/）：
     empty-light.png        空库首屏（可添加首条、从快照恢复）
-    add-recovery-hint.png  添加表单：issuer=GitHub + RFC 演示密钥 + 恢复码 textarea + 缺口提醒
-    first-master-light.png 首次实际保存触发的极简主口令模态
-    first-master-cancel-draft.png 取消主口令后完整草稿恢复
+    add-recovery-hint.png  填写服务名称后的恢复码提醒（密钥与恢复码栏均为空）
+    onboarding-1040x820.png 首次引导在宽屏下的三步与操作
+    onboarding-390x844.png 首次引导在窄屏下的三步与操作
+    enable-app-lock.png    在设置中主动开启应用锁的口令表单（未输入口令）
     entries-light.png      一条 RFC 演示条目（无详情遮挡，产品默认 720×760）
     entries-1040x820.png   1040×820 双列主界面（43px 码字、无卡片背景/阴影）
     detail-light.png       独立详情模态（持续倒计时 + 置顶原位更新）
@@ -15,7 +16,7 @@
     entries-390x844.png   390px 移动几何（22px 边距、40/44px 控件、145px 单条）
     settings-light.png     设置面板（托盘与自启分区）
     settings-720x560.png   minHeight=560 下设置面板：主行动「保存设置」必须固定在首屏底栏
-    backup-light.png       备份中心（设主口令后：常驻库文件路径行 + 复制按钮）
+    backup-light.png       备份中心（设备保护库：常驻库文件路径行 + 复制按钮）
     locked-light.png       锁定屏（诊断行默认折叠，不露绝对路径）
     locked-error.png       锁定屏错误态（role=alert 错误行）
     import-light.png       导入选择器（三张原生 button 来源卡）
@@ -85,6 +86,7 @@ function Launch-DevExe {
   if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
   Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
   $env:LOCALOTP_VAULT_DIR = $VaultDir
+  $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $VaultDir 'webview-test'
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
   $script:launched = Start-Process -FilePath $exe -PassThru
   Write-Output "自己拉起 localotp.exe (pid $($script:launched.Id))，库目录 $VaultDir"
@@ -176,7 +178,7 @@ function Cdp([string]$method, [hashtable]$params = @{}) {
 
 function Eval([string]$expr) {
   $msg = Cdp 'Runtime.evaluate' @{ expression = $expr; returnByValue = $true; awaitPromise = $true }
-  if ($msg.result.exceptionDetails) { throw "页面求值抛错：$($msg.result.exceptionDetails.text) — $expr" }
+  if ($msg.result.exceptionDetails) { throw 'CDP 页面求值失败。' }
   return $msg.result.result.value
 }
 
@@ -219,6 +221,11 @@ function Set-Viewport([int]$w, [int]$h) {
   [void](Cdp 'Emulation.setDeviceMetricsOverride' @{ width = $w; height = $h; deviceScaleFactor = 1; mobile = $false })
 }
 
+function Press-Enter {
+  [void](Cdp 'Input.dispatchKeyEvent' @{type='keyDown';key='Enter';code='Enter';windowsVirtualKeyCode=13;text="`r"})
+  [void](Cdp 'Input.dispatchKeyEvent' @{type='keyUp';key='Enter';code='Enter';windowsVirtualKeyCode=13})
+}
+
 function Shot([string]$Name) {
   # 截图前把 4 秒 toast 摘掉：toast 是流程反馈，不是被拍对象（挂着会盖住底部内容）
   [void](Eval "(()=>{const h=document.getElementById('toast-host'); if(h) h.textContent=''; return 1})()")
@@ -250,39 +257,49 @@ try {
 
   # 1. 空库首屏：添加与恢复入口、零预置（系统深色下仍由 index.html 钉住浅色）
   $t = [string](Eval 'document.body.innerText')
-  if ($t -notmatch '库里还没有条目') { throw "首屏不是空库态：$($t.Substring(0, [Math]::Min(120, $t.Length)))" }
+  if ($t -notmatch '添加账号，获取登录验证码') { throw '空库首屏缺少添加账号引导' }
   $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.querySelectorAll('article.entry').length === 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && !document.getElementById('entry-count') && !document.querySelector('.live') && !document.getElementById('foot-path') && document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")
   if (-not $emptyChrome) { throw '空库添加与恢复入口或页面布局断言失败' }
+  if (-not [bool](Eval "document.querySelector('#btn-add-empty').textContent.trim() === '添加账号' && document.querySelector('#btn-restore-empty').textContent.trim() === '从备份恢复'")) { throw '空库的两个入口文案不匹配' }
   Write-Output '  ok  空库可添加首条或从备份恢复，主界面无 count/live/footer 小字'
+  if (-not (Wait-Dom "document.querySelectorAll('#onboarding-intro li').length===3 && !!document.querySelector('#btn-skip-onboarding')" 10)) { throw '首次三步引导未显示' }
+  Set-Viewport 1040 820
+  if (-not (Wait-Dom "getComputedStyle(document.querySelector('#onboarding-intro ol')).gridTemplateColumns.split(' ').length===3" 10)) { throw '宽屏引导未正常分三列' }
+  Shot 'onboarding-1040x820.png'
+  Set-Viewport 390 844
+  if (-not (Wait-Dom "(()=>{const g=document.querySelector('#onboarding-intro ol');return !!g && getComputedStyle(g).gridTemplateColumns.split(' ').length===1 && g.scrollWidth<=g.clientWidth+1 && document.getElementById('btn-skip-onboarding').getBoundingClientRect().bottom<=innerHeight})()" 10)) { throw '窄屏引导未正常单列或跳过不可见' }
+  Shot 'onboarding-390x844.png'
+  [void](Eval "document.getElementById('btn-skip-onboarding').focus(); 1")
+  Press-Enter
+  if (-not (Wait-Dom "!document.getElementById('onboarding-intro') && document.activeElement?.id==='btn-add-empty'" 10)) { throw '键盘跳过引导后未聚焦添加账号' }
+  [void](Eval "window.__onboardingBeforeReload=true; 1")
+  [void](Cdp 'Page.reload' @{ignoreCache=$true})
+  if (-not (Wait-Dom "!window.__onboardingBeforeReload && !!document.getElementById('btn-add-empty') && !document.getElementById('onboarding-intro')" 10)) { throw '重复打开仍自动展示新手引导' }
+  Set-Viewport $Width $Height
+  Write-Output '  ok  首次引导、390px 单列、键盘跳过与重复启动'
   Shot 'empty-light.png'
 
   # 2. 添加表单：GitHub + RFC 6238 附录 B 演示种子 → 恢复码缺口提醒 + 出码预览
   [void](Eval "document.getElementById('btn-add').click(); 1")
   if (-not (Wait-Dom "!!document.querySelector('.dialog input[type=text]')" 10)) { throw '添加对话框没打开' }
   [void](TypeNth '.dialog input[type=text]' 0 'GitHub')
+  Poke
+  Shot 'add-recovery-hint.png'
   [void](TypeNth '.dialog input[type=text]' 1 'demo@example.com')
   [void](TypeNth '.dialog textarea' 0 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')
   [void](TypeNth '.dialog textarea' 1 "Demo-AbC-0001`nDemo-XyZ-0002")
   if (-not (Wait-Dom "!!document.querySelector('.dialog .pv:not([hidden])')" 15)) { throw '出码预览没出现' }
-  Poke
-  Shot 'add-recovery-hint.png'
 
-  # 3. 首次保存 → 主口令模态；取消必须回到完整草稿，重试成功后才拍列表。
+  # 3. 新建 Windows 库由设备保护，首次保存不弹主口令。
   [void](ClickText '知道了，不再提醒')
   [void](TypeNth '.dialog input[type=text]' 0 'RFC6238 演示')
   [void](ClickText '加入保管库')
-  if (-not (Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)) { throw '首次保存没有打开主口令模态' }
-  Shot 'first-master-light.png'
-  [void](ClickText '^取消$')
-  if (-not (Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '添加验证码'" 10)) { throw '取消主口令后未回到草稿' }
-  if (-not [bool](Eval "document.querySelector('.dialog input[type=text]').value === 'RFC6238 演示' && document.querySelectorAll('.dialog textarea')[1].value.includes('Demo-AbC-0001')")) { throw '取消后草稿字段丢失' }
-  Shot 'first-master-cancel-draft.png'
-  [void](ClickText '加入保管库')
-  if (-not (Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)) { throw '重试未打开主口令模态' }
-  [void](TypeNth '.dialog input[type=password]' 0 'ui-shots 一次性口令')
-  [void](TypeNth '.dialog input[type=password]' 1 'ui-shots 一次性口令')
-  [void](ClickText '加密保存')
   if (-not (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length === 1" 60)) { throw '首次加密保存没完成' }
+  if (-not [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device' && s.exists)")) { throw '首次库未持久化为设备保护模式' }
+  # 模拟从旧版本升级：已有库而尚无引导标记。刷新后自动进列表，也不能强行弹出引导。
+  [void](Eval "localStorage.removeItem('localotp.guide.v1'); window.__onboardingBeforeReload=true; 1")
+  [void](Cdp 'Page.reload' @{ignoreCache=$true})
+  if (-not (Wait-Dom "!window.__onboardingBeforeReload && document.querySelectorAll('article.entry').length===1 && !document.getElementById('onboarding-intro') && !localStorage.getItem('localotp.guide.v1')" 20)) { throw '已有库重新打开后自动引导或没进列表' }
   Start-Sleep -Milliseconds 600
   Poke
   Shot 'entries-light.png'
@@ -292,6 +309,7 @@ try {
   Start-Sleep -Milliseconds 400
   $wide = [string](Eval "(()=>{const e=document.querySelector('article.entry'), c=e&&e.querySelector('.entry-code'), s=c&&getComputedStyle(c); const cols=s?getComputedStyle(e.parentElement).gridTemplateColumns.split(' ').length:0; const cs=e&&getComputedStyle(e); return JSON.stringify({code:s&&s.fontSize,cols,bg:cs&&cs.backgroundColor,shadow:cs&&cs.boxShadow})})()")
   $wm = $wide | ConvertFrom-Json
+  if (-not [bool](Eval "getComputedStyle(document.querySelector('article .account')).fontSize==='14px' && !document.getElementById('empty-state')")) { throw '账号字号或已有条目后的空态不正确' }
   if ($wm.code -ne '43px' -or $wm.bg -ne 'rgba(0, 0, 0, 0)' -or $wm.shadow -ne 'none') { throw "宽窗 43px/无卡片断言失败：$wide" }
   if ($wm.cols -ne 1) { throw "单条目应收敛为单列，实际 $($wm.cols) 列：$wide" }
   Write-Output "  ok  1040px 单条目单列、码字 $($wm.code)、无卡片背景阴影"
@@ -308,9 +326,9 @@ try {
   if (-not (Wait-Dom "!!document.querySelector('.dialog[data-detail-id]')" 10)) { throw '详情模态没打开' }
   if ((Eval 'document.body.innerText') -notmatch '已记录 2 个') { throw '详情未显示恢复码数量' }
   if (-not [bool](Eval "!!document.querySelector('.dialog .detail-adv')")) { throw '高级参数未收进详情' }
-  $before = [string](Eval "document.querySelector('.dialog .d-meta b').textContent")
+  $before = [string](Eval "document.querySelector('.dialog [data-detail-left]').textContent")
   Start-Sleep -Milliseconds 1200
-  $after = [string](Eval "document.querySelector('.dialog .d-meta b').textContent")
+  $after = [string](Eval "document.querySelector('.dialog [data-detail-left]').textContent")
   if ($before -eq $after) { throw '详情倒计时没有持续更新' }
   [void](Eval "document.querySelector('.dialog [data-action=toggle-pin]').click(); 1")
   if (-not (Wait-Dom "document.querySelector('.dialog [data-action=toggle-pin]')?.getAttribute('aria-pressed') === 'true'" 10)) { throw '详情置顶状态未原位更新' }
@@ -320,6 +338,36 @@ try {
   if (-not (Wait-Dom "!document.querySelector('.dialog') && document.activeElement?.id === 'main-title'" 10)) { throw '详情关闭后未把焦点回退到页面标题' }
   Poke
   Shot 'entries-wide-light.png'
+  # 临界宽度需要实际有右列及滚动条。临时渲染六个布局样本，退出即移除，不写库或截图。
+  foreach ($boundary in 760, 761) {
+    Set-Viewport $boundary 560
+    $layoutOk = [bool](Eval @'
+(() => {
+  const grid = document.getElementById('entries')
+  const original = grid.querySelector('article.entry')
+  const samples = ['000 000', '0000000', '0000 0000', '••• •••', '••• •••'].map(text => {
+    const card = original.cloneNode(true)
+    const code = card.querySelector('.entry-code')
+    code.textContent = text
+    code.classList.toggle('masked', text.includes('•'))
+    card.querySelector('.remain').textContent = '300'
+    return card
+  })
+  try {
+    grid.append(...samples)
+    const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length
+    return columns === (innerWidth <= 760 ? 1 : 2) && grid.scrollWidth <= grid.clientWidth + 1 &&
+      samples.every(card => {
+        const rect = s => card.querySelector(s).getBoundingClientRect()
+        const bounds = rect('.cell-code'), code = rect('.entry-code'), seconds = rect('.remain')
+        return rect('.rail').width >= 8 && seconds.right <= bounds.right + 1 &&
+          (seconds.top >= code.bottom - 1 || rect('.rail').left >= code.right - 1)
+      })
+  } finally { samples.forEach(card => card.remove()) }
+})()
+'@)
+    if (-not $layoutOk) { throw "${boundary}px 断点下验证码、时间轨或三位倒计时越界" }
+  }
   Set-Viewport $Width $Height
   Start-Sleep -Milliseconds 300
   $narrow = [string](Eval "(()=>{const e=document.querySelector('article.entry'), c=e&&e.querySelector('.entry-code'); return JSON.stringify({code:c&&getComputedStyle(c).fontSize,cols:e?getComputedStyle(e.parentElement).gridTemplateColumns.split(' ').length:0})})()")
@@ -332,6 +380,11 @@ try {
   if (-not (Wait-Dom "!!document.querySelector('.scrim')" 10)) { throw '设置面板没打开' }
   Poke
   Shot 'settings-light.png'
+  [void](Eval "document.getElementById('btn-settings-onboarding').focus(); 1")
+  Press-Enter
+  if (-not (Wait-Dom "document.querySelectorAll('details.onboarding-review[open] ol li').length===3" 6)) { throw '设置内无法用键盘重看三步引导' }
+  Press-Enter
+  if (-not (Wait-Dom "!document.querySelector('details.onboarding-review[open]') && document.activeElement?.id==='btn-settings-onboarding'" 6)) { throw '重看的引导无法用键盘收起' }
 
   # 4b. minHeight=560 下的设置面板：主行动「保存设置」必须钉在对话框底栏、落在首屏
   #     视口内（视觉评审 medium：原先它在 fold 之下，短窗口里连按钮都看不见）。
@@ -358,9 +411,19 @@ try {
   Poke
   Shot 'backup-light.png'
 
-  # 6. 上锁 → 锁定屏（诊断行默认折叠）
+  # 6. 设备库先明确开启应用锁，再测试锁定界面。
+  [void](Eval "document.getElementById('btn-settings').click(); document.getElementById('btn-enable-app-lock').click(); 1")
+  if (-not (Wait-Dom "document.querySelectorAll('#app-lock-form input[type=password]').length===2" 10)) { throw '开启应用锁表单未出现' }
+  Shot 'enable-app-lock.png'
+  [void](TypeNth '#app-lock-form input[type=password]' 0 'ui-shots 一次性口令')
+  [void](TypeNth '#app-lock-form input[type=password]' 1 'ui-shots 一次性口令')
+  [void](Eval "document.getElementById('app-lock-form').requestSubmit(); 1")
+  if (-not (Wait-Dom "!document.getElementById('app-lock-form') && window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password')" 60)) { throw '应用锁未开启' }
+  [void](Eval "document.querySelector('.dialog-head button')?.click(); 1")
+  if (-not (Wait-Dom "!document.querySelector('.dialog')" 5)) { throw '应用锁设置未收起' }
   [void](Eval "document.getElementById('btn-lock').click(); 1")
   if (-not (Wait-Dom "document.getElementById('view-locked')?.hidden === false" 10)) { throw '没进锁定屏' }
+  if ([bool](Eval "!!document.querySelector('#onboarding-intro,.onboarding-review')")) { throw '锁定后仍残留新手引导' }
   if (-not [bool](Eval "(()=>{const d=document.querySelector('#view-locked details'); return !!d && !d.open})()")) { throw '锁定屏诊断行默认未折叠' }
   Shot 'locked-light.png'
 

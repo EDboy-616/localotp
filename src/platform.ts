@@ -8,8 +8,7 @@
  * IPC 边界上的约定（与 `src-tauri/src/lib.rs`、`crates/lotp-store` 对齐）：
  * - 后端只认 JSON 字符串；条目的语义与校验在前端 `schema.ts`，Rust 一侧不懂。
  * - 错误统一是 `{kind, message, wait_ms}`；kind 的取值与 `UnlockError['kind']` 对齐。
- * - 主口令以 `String` 过界属 Tauri 已知边界（无法在 JS 侧清零）；**明文条目与密钥不过界**，
- *   过界的是已加密的密文或不带密钥的 JSON —— 加密/解密只在 Rust 内完成。
+ * - 解锁后的账号 JSON 和用户输入的口令会通过本地 IPC。设备保护凭据和派生密钥只在 Rust 内使用。
  */
 
 import { invoke } from '@tauri-apps/api/core'
@@ -60,6 +59,9 @@ export interface ShellPort {
   setAutostart(enabled: boolean): Promise<void>
   /** 订阅壳层发来的「立即上锁」请求（托盘菜单）。页面生命周期内常驻。 */
   onLock(handler: () => void): Promise<void>
+  /** 主窗口已由桌面壳隐藏到托盘。WebView2 此时可能不会发出 blur。 */
+  onHidden(handler: () => void): Promise<void>
+  onExitRequested(flush: () => Promise<boolean>): Promise<void>
 }
 
 export interface Platform {
@@ -75,7 +77,7 @@ export interface Platform {
   /** 「主口令只用于派生密钥（…）」这句文案的括号内容。必须由后端给，前端不许猜参数。 */
   kdfLabel(): Promise<string>
   /** 完整 .lotp 密文快照（桌面真库）；浏览器没有落盘文件，返回 null。 */
-  vaultSnapshot(): Promise<Uint8Array | null>
+  vaultSnapshot(master?: string): Promise<Uint8Array | null>
   /** 验证一份快照并用它自己的主口令解出校验过的 payload；不碰当前库。 */
   restoreSnapshot(bytes: Uint8Array, master: string): Promise<VaultPayload>
   /** 本机「上次备份」提示。只是提醒，不随库迁移，不参与加密与校验。 */
@@ -86,8 +88,22 @@ export interface Platform {
 /** 备份提醒只住本机；清掉浏览器数据会丢，所以它永远只用于提示，不冒充权威状态。 */
 const BACKUP_LS_KEY = 'localotp.backup.v1'
 
+/** 仅在已确认无库时调用。只记本机是否展示过引导，不保存条目、账号或凭据。 */
+export function claimFirstUseGuide(): boolean {
+  try {
+    const key = 'localotp.guide.v1'
+    if (localStorage.getItem(key) === '1') return false
+    localStorage.setItem(key, '1')
+  } catch {
+    // 阻止站点存储的环境仍可使用引导与出码；当前页面的展示状态由 UI 保存。
+  }
+  return true
+}
+
 interface RustStatus {
   exists: boolean
+  protection?: 'device' | 'password'
+  device_available?: boolean
   state: 'absent' | 'locked' | 'unlocked'
   format_version: number | null
 }
@@ -176,22 +192,43 @@ export function __resetVaultCallsForTest(): void {
   }
 }
 
+function initialPayload(payload: VaultPayload): string {
+  const checked = validatePayload(payload)
+  if (!checked.ok) throw new Error(`建库负载不合法：${checked.errors.join('；')}`)
+  if (import.meta.env.DEV) {
+    vaultTestCalls.init++
+    if (failNextInitForTest) {
+      failNextInitForTest = false
+      throw new Error('synthetic init failure')
+    }
+  }
+  return JSON.stringify(checked.payload)
+}
+
 function tauriVault(): VaultBackend {
   return {
     async status(): Promise<VaultStatus> {
       const s = await ipc(() => invoke<RustStatus>('vault_status'))
-      return { exists: s.exists, state: s.state, formatVersion: s.format_version }
+      return { exists: s.exists, state: s.state, formatVersion: s.format_version,
+        protection: s.protection ?? 'password', deviceAvailable: s.device_available === true }
     },
     async init(master: string, payload?: VaultPayload): Promise<void> {
-      if (import.meta.env.DEV) vaultTestCalls.init++
-      const body = payload ?? createEmptyPayload()
-      const checked = validatePayload(body)
-      if (!checked.ok) throw new Error(`建库负载不合法：${checked.errors.join('；')}`)
-      if (import.meta.env.DEV && failNextInitForTest) {
-        failNextInitForTest = false
-        throw new Error('synthetic init failure')
-      }
-      await ipc(() => invoke('vault_init', { master, payload: JSON.stringify(checked.payload) }))
+      const body = initialPayload(payload ?? createEmptyPayload())
+      await ipc(() => invoke('vault_init', { master, payload: body }))
+    },
+    async initDevice(payload) {
+      const body = initialPayload(payload)
+      await ipc(() => invoke('vault_init_device', { payload: body }))
+    },
+    async unlockDevice() {
+      if (import.meta.env.DEV) vaultTestCalls.unlock++
+      return toPayload(await ipc(() => invoke<string>('vault_unlock_device')))
+    },
+    async enableAppLock(master) {
+      await ipc(() => invoke('vault_enable_app_lock', { master }))
+    },
+    async disableAppLock(master) {
+      await ipc(() => invoke('vault_disable_app_lock', { master }))
     },
     async unlock(master: string): Promise<VaultPayload> {
       if (import.meta.env.DEV) vaultTestCalls.unlock++
@@ -221,13 +258,10 @@ const CLOCK_LS_KEY = 'localotp.clock.v1'
 function browserVault(): VaultBackend {
   const backend = createMemoryBackend()
   return {
-    status: () => backend.status(),
-    init: (m, p) => backend.init(m, p),
-    unlock: (m) => backend.unlock(m),
-    lock: () => backend.lock(),
-    read: () => backend.read(),
-    write: (p) => backend.write(p),
-    changeMaster: (o, n) => backend.changeMaster(o, n),
+    ...backend,
+    async status() {
+      return { ...await backend.status(), protection: 'password', deviceAvailable: false }
+    },
   }
 }
 
@@ -311,6 +345,19 @@ function tauriShell(): ShellPort {
       // 页面生命周期内常驻；doLock 对锁定态/未设防会话本就安全无操作
       await listen('localotp://lock', () => handler())
     },
+    async onHidden(handler) {
+      await listen('localotp://hidden', handler)
+    },
+    async onExitRequested(flush) {
+      const unlisten = await listen('localotp://before-exit', async () => {
+        let ready = false
+        try { ready = await flush() } finally {
+          await ipc(() => invoke(ready ? 'shell_finish_exit' : 'shell_cancel_exit'))
+        }
+      })
+      try { await ipc(() => invoke('shell_set_exit_guard', { ready: true })) }
+      catch (err) { unlisten(); throw err }
+    },
   }
 }
 
@@ -325,6 +372,8 @@ function browserShell(): ShellPort {
     async onLock(): Promise<void> {
       /* 浏览器模式没有托盘，锁定请求不会来 */
     },
+    async onExitRequested() {},
+    async onHidden() {},
   }
 }
 
@@ -370,8 +419,8 @@ export function detectPlatform(): Platform {
       async kdfLabel() {
         return ipc(() => invoke<string>('vault_kdf'))
       },
-      async vaultSnapshot() {
-        const arr = await ipc(() => invoke<number[]>('vault_snapshot'))
+      async vaultSnapshot(master) {
+        const arr = await ipc(() => invoke<number[]>('vault_snapshot', { master }))
         return Uint8Array.from(arr)
       },
       async restoreSnapshot(bytes: Uint8Array, master: string) {

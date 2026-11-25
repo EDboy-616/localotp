@@ -6,7 +6,7 @@
  * 仅通过该窗口的 CDP 操作；文件选择注入公开测试快照，保管库使用真实 Rust 后端。
  * 种子出处：RFC 6238 附录 B（SHA-1）。所有口令、账号和恢复码仅作一次性测试。
  */
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
@@ -33,6 +33,7 @@ const snapshotPass = 'UX-public-snapshot-pass'
 const localPass = 'UX-public-local-pass'
 const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 const recovery = 'demo-a\ndemo-b'
+const portable = join(root, 'prepare', 'public-portable.lotp')
 const json = JSON.stringify
 const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })).json()
 const pages = targets.filter(t => t.type === 'page' && /^http:\/\/(localhost|127\.0\.0\.1):5173\/$/.test(t.url))
@@ -88,19 +89,32 @@ async function prepare() {
   await fill('.dialog textarea', seed)
   await fill('.dialog textarea', recovery, 1)
   await evaluate("document.querySelector('.dialog form').requestSubmit()")
-  await show('#first-master-form', '首次设口令未打开')
-  check('首次建库解释不可找回与快照口令', await evaluate("document.querySelector('.dialog').innerText.includes('主口令无法找回。恢复备份时，仍需输入创建那份快照时使用的主口令。')"))
-  await fill('#first-master-form input[type=password]', snapshotPass)
-  await fill('#first-master-form input[type=password]', snapshotPass, 1)
-  await evaluate("document.querySelector('#first-master-form').requestSubmit()")
   await show('article.entry', '首次保存未完成')
+  await wait("!document.querySelector('.dialog')", '录入未关闭')
+  check('首次保存使用设备保护', (await command('vault_status')).protection === 'device')
   const payload = JSON.parse(await command('vault_read'))
   check('来源库含一个公开示例条目和恢复码', payload.entries.length === 1 && payload.entries[0].recoveryCodes === recovery)
   // 专门设置与两种目标均不同的值，才能检出整份 settings 被意外导入。
   payload.settings.theme = 'dark'
   payload.settings.clipboardClearMs = 22_000
+  payload.accountDraft = { issuer: 'UX source draft', accountName: '', secret: '', recoveryCodes: '' }
   await command('vault_write', { payload: json(payload) })
   check('来源库已真实加密落盘', existsSync(vault))
+  await openBackup()
+  // 仅把系统保存框的输出定向到本轮临时目录，快照仍由 UI 指定口令并经 Rust 加密。
+  await evaluate(`window.showSaveFilePicker = async () => ({createWritable: async () => ({
+    write: async blob => { window.__uxPortable = Array.from(new Uint8Array(await blob.arrayBuffer())) },
+    close: async () => {}
+  })}); true`)
+  await click('#btn-export-snapshot')
+  await show('#snapshot-password-form', '设备模式未要求单独备份口令')
+  await fill('#snapshot-password-form input[type=password]', snapshotPass)
+  await fill('#snapshot-password-form input[type=password]', snapshotPass, 1)
+  await evaluate("document.querySelector('#snapshot-password-form').requestSubmit()")
+  await wait("window.__uxPortable?.length && !document.querySelector('#snapshot-password-form')", '快照导出未完成')
+  const bytes = Buffer.from(await evaluate('window.__uxPortable'))
+  writeFileSync(portable, bytes, { flag: 'wx' })
+  check('导出得到独立于本机库的便携密文', !bytes.equals(readFileSync(vault)))
 }
 async function openBackup() {
   await click('#btn-settings')
@@ -164,7 +178,11 @@ async function checkMore() {
 }
 async function verifyReopen() {
   const existing = phase === 'existing'
-  await unlock(existing ? localPass : snapshotPass)
+  if (existing) await unlock(localPass)
+  await show('article.entry', '重启后没有打开保管库')
+  await show('.dialog[aria-label="添加账号"]', '重启后没有打开未完成的草稿')
+  check('重启恢复正确的未提交草稿', await evaluate(`${query('.dialog input[type=text]')}.value === ${json(existing ? 'UX local draft' : 'UX source draft')}`))
+  check('重启后仍使用目标库的保护方式', (await command('vault_status')).protection === (existing ? 'password' : 'device'))
   const restored = JSON.parse(await command('vault_read'))
   check('重新启动后条目与恢复码正确', restored.entries.length === 1 && restored.entries[0].issuer === 'UX public snapshot' && restored.entries[0].recoveryCodes === recovery)
   const expected = await evaluate("(async () => (await import('/src/core/schema.ts')).DEFAULT_SETTINGS)()")
@@ -172,9 +190,8 @@ async function verifyReopen() {
   check('重新启动后保留正确设置和备份状态', isDeepStrictEqual(restored.settings, expected) && existsSync(bak) === existing)
 }
 async function restore() {
-  const source = join(root, 'prepare', 'vault.lotp')
-  if (realpathSync(source) !== source) throw Error('来源必须是本轮 prepare 临时库')
-  const bytes = readFileSync(source)
+  if (realpathSync(portable) !== portable) throw Error('来源必须是本轮导出的便携快照')
+  const bytes = readFileSync(portable)
   const existing = phase === 'existing'
   let before, localSettings
   if (existing) {
@@ -184,6 +201,7 @@ async function restore() {
       p.settings.theme = 'system'
       p.settings.lockOnBlur = false
       p.settings.sntpEnabled = false
+      p.accountDraft = { issuer: 'UX local draft', accountName: '', secret: '', recoveryCodes: '' }
       p.entries = ['1','2'].map(n => makeEntry({issuer:'UX local '+n, secretBase32:${json(seed)}}))
       return p
     })()`)
@@ -192,6 +210,9 @@ async function restore() {
     await command('vault_lock')
     await cdp('Page.reload')
     await unlock(localPass)
+    await show('.dialog[aria-label="添加账号"]', '未载入已有库草稿')
+    await click('.dialog-head button[aria-label="关闭"]')
+    await wait("!document.querySelector('.dialog')", '未关闭草稿')
     before = readFileSync(vault)
     await openBackup()
   } else {
@@ -204,7 +225,8 @@ async function restore() {
   const unchanged = () => existing ? readFileSync(vault).equals(before) && !existsSync(bak) : !existsSync(vault) && !existsSync(bak)
   await choose(selector, bytes)
   const warning = await evaluate("document.querySelector('.dialog').innerText")
-  check('确认说明与目标库匹配', existing ? /2\s*[条枚个]/.test(warning) && warning.includes('.bak') : warning.includes('快照的主口令') && !warning.includes('.bak'))
+  check('确认说明与目标库匹配', existing ? /2\s*[条枚个]/.test(warning) && warning.includes('.bak') && warning.includes('当前主口令')
+    : warning.includes('Windows 账户') && !warning.includes('.bak'))
   await dismiss()
   check('取消未改变目标库', unchanged())
   for (const [label, file, pass] of [['错口令', bytes, 'deliberately-wrong'], ['损坏快照', bytes.subarray(0, 12), snapshotPass]]) {
@@ -220,10 +242,20 @@ async function restore() {
   const successText = await evaluate("document.querySelector('.toast')?.innerText ?? ''")
   if (!existing) check('新库成功提示未声称产生 .bak', successText.includes('恢复') && !successText.includes('.bak'))
   check('备份文件行为符合目标库', existing ? existsSync(bak) && readFileSync(bak).equals(before) : !existsSync(bak))
-  await click('#btn-lock')
-  await unlock(existing ? localPass : snapshotPass)
+  if (existing) {
+    await click('#btn-lock')
+    await show('#lk-pw', '未显示锁屏')
+    await fill('#lk-pw', snapshotPass)
+    await evaluate("document.querySelector('#lk-pw').form.requestSubmit()")
+    await wait("document.querySelector('#lk-err')?.textContent.length > 0", '快照口令不应解开已有库')
+    await unlock(localPass)
+    await show('.dialog[aria-label="添加账号"]', '重新解锁后未载入本地草稿')
+    await click('.dialog-head button[aria-label="关闭"]')
+    await wait("!document.querySelector('.dialog')", '未关闭已有库草稿')
+  }
   const restored = JSON.parse(await command('vault_read'))
-  check('重锁后目标主口令有效，条目与恢复码持久化', restored.entries.length === 1 && restored.entries[0].issuer === 'UX public snapshot' && restored.entries[0].recoveryCodes === recovery)
+  check('目标库保留正确的未提交草稿', restored.accountDraft?.issuer === (existing ? 'UX local draft' : 'UX source draft'))
+  check('条目与恢复码持久化', restored.entries.length === 1 && restored.entries[0].issuer === 'UX public snapshot' && restored.entries[0].recoveryCodes === recovery)
   const expected = existing ? localSettings : await evaluate("(async () => (await import('/src/core/schema.ts')).DEFAULT_SETTINGS)()")
   check('恢复后的全部本机设置符合预期', isDeepStrictEqual(restored.settings, expected))
   await checkMore()

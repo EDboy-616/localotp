@@ -54,7 +54,9 @@ impl KdfParams {
 
     pub fn memory_mib(&self) -> usize {
         // scrypt 工作内存 ≈ 128 · r · N 字节
-        ((128usize as u64 * self.r as u64 * (1u64 << self.log_n)) / (1024 * 1024) as u64) as usize
+        let bytes = 1u64.checked_shl(self.log_n.into())
+            .and_then(|n| n.checked_mul(128 * u64::from(self.r))).unwrap_or(u64::MAX);
+        usize::try_from(bytes / (1024 * 1024)).unwrap_or(usize::MAX)
     }
 
     fn to_scrypt(&self) -> Result<scrypt::Params, StoreError> {

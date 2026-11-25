@@ -16,7 +16,7 @@ const kindOf = async (p: Promise<unknown>): Promise<string> =>
 
 describe('首启（用户要求：里面不包含任何东西）', () => {
   it('空目录状态下 status.exists = false', async () => {
-    expect(await makeBackend().status()).toEqual({ exists: false, state: 'absent', formatVersion: null })
+    expect(await makeBackend().status()).toEqual({ exists: false, state: 'absent', formatVersion: null, protection: 'device', deviceAvailable: true })
   })
 
   it('init 之后是零条目库', async () => {
@@ -31,9 +31,9 @@ describe('首启（用户要求：里面不包含任何东西）', () => {
     const b = makeBackend()
     await b.init('pw1')
     await expect(b.init('pw2')).rejects.toThrow(/already exists/)
-    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1 })
+    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1, protection: 'password', deviceAvailable: true })
     await b.lock()
-    expect(await b.status()).toEqual({ exists: true, state: 'locked', formatVersion: 1 })
+    expect(await b.status()).toEqual({ exists: true, state: 'locked', formatVersion: 1, protection: 'password', deviceAvailable: true })
   })
 
   it('空主口令被拒（不给「无口令库」留后门）', async () => {
@@ -134,7 +134,7 @@ describe('首保存候选负载与恢复码契约', () => {
     await b.init('pw', candidate)
     candidate.entries[0]!.issuer = 'MUTATED'
     candidate.entries[0]!.recoveryCodes = 'MUTATED'
-    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1 })
+    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1, protection: 'password', deviceAvailable: true })
     expect(await b.read()).toEqual(expected)
     expect((await b.read()).entries[0]!.recoveryCodes).toBe('AbC-0001\nXyZ-0002')
   })
@@ -177,5 +177,28 @@ describe('clock.json 侧袋', () => {
     expect(await s.loadClock()).toEqual({ raw: null })
     await s.saveClock('{"version":1}')
     expect((await s.loadClock()).raw).toBe('{"version":1}')
+  })
+})
+
+describe('Windows 设备保护与可选应用锁的契约', () => {
+  it('设备库可以重开；开锁后必须用主口令；验证后移除锁才可再次自动打开', async () => {
+    const b = makeBackend()
+    const payload = createEmptyPayload(123)
+    payload.entries = [makeEntry({ secretBase32: LONG, recoveryCodes: 'Public recovery fixture' }, 123)]
+    await b.initDevice(payload)
+    await expect(b.initDevice(createEmptyPayload())).rejects.toThrow()
+    await b.lock()
+    expect(await b.unlockDevice()).toEqual(payload)
+    await b.enableAppLock('test-lock-phrase')
+    await b.lock()
+    await expect(b.unlockDevice()).rejects.toThrow()
+    await expect(b.disableAppLock('test-lock-phrase')).rejects.toThrow()
+    expect(await b.unlock('test-lock-phrase')).toEqual(payload)
+    await expect(b.disableAppLock('wrong')).rejects.toThrow()
+    expect((await b.status()).protection).toBe('password')
+    await b.disableAppLock('test-lock-phrase')
+    await b.lock()
+    expect(await b.unlockDevice()).toEqual(payload)
+    expect((await b.status()).protection).toBe('device')
   })
 })

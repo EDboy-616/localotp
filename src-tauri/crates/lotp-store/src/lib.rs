@@ -9,6 +9,7 @@
 //! 后端只负责把它变成打不开的字节、以及把字节变回来。
 
 mod envelope;
+mod device;
 mod error;
 mod kdf;
 mod store;
@@ -16,4 +17,4 @@ mod store;
 pub use envelope::{Header, IV_LEN, MAGIC, SALT_LEN, VERSION};
 pub use error::{IpcError, StoreError};
 pub use kdf::{KdfParams, KEY_LEN};
-pub use store::{Status, Store, CLOCK_FILE, VAULT_FILE};
+pub use store::{Status, Store, CLOCK_FILE, DEVICE_FILE, VAULT_FILE};

@@ -92,6 +92,16 @@ describe('makeEntry', () => {
 describe('validatePayload', () => {
   const wrap = (over: Record<string, unknown>): unknown => ({ ...createEmptyPayload(), ...over })
 
+  it('未完成的草稿与账号独立，保留原始输入；旧库不新增草稿', () => {
+    const accountDraft = { issuer: '  工作', accountName: '', secret: '', recoveryCodes: '占位\n' }
+    const r = validatePayload(wrap({ accountDraft }))
+    expect(r.ok && r.payload.accountDraft).toEqual(accountDraft)
+    expect(r.ok && r.payload.entries).toEqual([])
+    const old = validatePayload(wrap({}))
+    expect(old.ok && old.payload).not.toHaveProperty('accountDraft')
+    expect(validatePayload(wrap({ accountDraft: { issuer: 1 } })).ok).toBe(false)
+  })
+
   it('接受自己产出的负载', () => {
     const p = createEmptyPayload()
     p.entries = [entry()]

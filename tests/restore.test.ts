@@ -36,4 +36,16 @@ describe('恢复完整快照', () => {
     expect(() => prepareSnapshotRestore(snapshot, destination, { ...unlocked, state: 'locked' })).toThrow()
     expect(() => prepareSnapshotRestore(snapshot, destination, { ...unlocked, state: undefined })).toThrow()
   })
+
+  it('新库接回快照里的草稿，已有库只保留自己的草稿', () => {
+    const draft = { issuer: 'unfinished', accountName: '', secret: '', recoveryCodes: '' }
+    const withDraft = { ...snapshot, accountDraft: draft }
+    const fresh = prepareSnapshotRestore(withDraft, null, absent)
+    expect(fresh.accountDraft).toEqual(draft)
+    expect(fresh.entries).toEqual(snapshot.entries)
+    const local = { ...createEmptyPayload(), accountDraft: { ...draft, issuer: 'local' } }
+    expect(prepareSnapshotRestore(withDraft, local, unlocked).accountDraft).toEqual(local.accountDraft)
+    expect(prepareSnapshotRestore(snapshot, local, unlocked).accountDraft).toEqual(local.accountDraft)
+    expect(prepareSnapshotRestore(withDraft, createEmptyPayload(), unlocked)).not.toHaveProperty('accountDraft')
+  })
 })

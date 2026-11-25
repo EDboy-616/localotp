@@ -7,7 +7,10 @@ src-tauri/gen/
 # 绝不入库的敏感产物
 *.lotp
 *.lotp.bak
+*.lotp.tmp
+*.lotp.init-*.tmp
 clock.json
+vault.device
 .env
 
 .DS_Store

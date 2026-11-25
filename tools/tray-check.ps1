@@ -1,4 +1,4 @@
-<#
+﻿<#
   托盘/自启/全局热键的真窗口验收：v1.1 第 3 项里「只有真机才知道」的路径。
 
   它验（沿用 smoke.ps1 的 CDP 通路与临时库目录，只会动临时目录，绝不碰 %APPDATA% 真库）：
@@ -12,7 +12,7 @@
     E. 填非法热键串保存 → 面板出现明确报错、对话框不自动收起、注册表未被改动（诚实失败）；
     F. 改回合法串 → 保存成功；
     G. 勾「开机自启」保存 → HKCU\...\Run 出现**精确值名 LocalOTP** 的值 → 取消 → 值消失；
-    H. 加密会话：设主口令 → WM_CLOSE 藏托盘 → 隐藏态探针确认落在解锁屏（锁走 blur，
+    H. 设备库开启应用锁 → WM_CLOSE 藏托盘 → 隐藏态探针确认落在解锁屏（锁走 blur，
        实测 visibilityState 保持 'visible'、visibilitychange 永不触发——tao 的 hide 不动
        WebView2 controller）→ 热键唤出仍在解锁屏 → 输口令回列表；
     I. 全部还原后关窗 → 进程退出（X=退出的既有语义还在；仅限脚本自己拉起的实例）。
@@ -21,7 +21,7 @@
   LocalOTP**（tauri-plugin-autostart → auto-launch 0.6 落笔的名字 = package_info().name =
   productName）：已存在就拒绝开跑并明说「会覆盖真实自启配置」—— 那是用户真实生效的开机
   自启项，验收脚本无权覆盖或删除。要用真机硬跑只能加 -SkipAutostart：G 段整体跳过、
-  **不计完整通过**（failures +1），并在收尾断言既有值逐字节未动。只认精确值名，
+  此模式完全跳过 HKCU Run 的读取、写入与断言，**不计完整通过**（failures +1）。只认精确值名，
   「名称含 localotp」的同名变体与用户其它启动项一概不碰；异常中断留下的、指向本仓库
   debug exe 的 LocalOTP 值会在 finally 里清掉（内容不匹配就不删，报出来留人处理）。
 
@@ -65,6 +65,7 @@ function Launch-DevExe {
   if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
   Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
   $env:LOCALOTP_VAULT_DIR = $VaultDir
+  $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $VaultDir 'webview-test'
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
   $script:launched = Start-Process -FilePath $exe -PassThru
   Write-Output "自己拉起 localotp.exe (pid $($script:launched.Id))，库目录 $VaultDir"
@@ -165,7 +166,7 @@ function Cdp([string]$method, [hashtable]$params = @{}) {
 
 function Eval([string]$expr) {
   $msg = Cdp 'Runtime.evaluate' @{ expression = $expr; returnByValue = $true; awaitPromise = $true }
-  if ($msg.result.exceptionDetails) { throw "页面求值抛错：$($msg.result.exceptionDetails.text) — $expr" }
+  if ($msg.result.exceptionDetails) { throw 'CDP 页面求值失败。' }
   return $msg.result.result.value
 }
 
@@ -225,6 +226,7 @@ function Check([string]$name, $ok, [string]$detail = '') {
 Add-Type -Namespace Native -Name Foreground -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 '@
+. (Join-Path $PSScriptRoot 'owned-window.ps1')
 
 function Bring-ToFront {
   $p = Get-Process localotp -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
@@ -298,29 +300,12 @@ function Get-RunKeySnapshot {
   return $out
 }
 
-function Test-SnapshotEqual([hashtable]$a, [hashtable]$b) {
-  if ($a.Count -ne $b.Count) { return $false }
-  foreach ($k in $a.Keys) {
-    if (-not $b.ContainsKey($k)) { return $false }
-    if ([string]$a[$k] -cne [string]$b[$k]) { return $false }
-  }
-  return $true
-}
-
-# ── 开跑前的注册表安全预检：已有同名自启值就拒绝（或 -SkipAutostart 跳过 G 段）──
-$script:preExistingRun = Get-RunKeySnapshot
-$script:skipAutostart = $false
+# 默认保护已存在的同名值；显式跳过时，连预检与收尾也不读取 HKCU Run。
+$script:skipAutostart = [bool]$SkipAutostart
+$script:preExistingRun = if ($script:skipAutostart) { @{} } else { Get-RunKeySnapshot }
 if ($script:preExistingRun.Count -gt 0) {
-  if ($SkipAutostart) {
-    $script:skipAutostart = $true
-    Write-Output '！HKCU Run 已存在名为 LocalOTP 的自启值（内容不打印）。'
-    Write-Output '  已按 -SkipAutostart 跳过 G 段：绝不覆盖或删除它，本项不计完整通过。'
-  } else {
-    Write-Output '✗ HKCU\Software\Microsoft\Windows\CurrentVersion\Run 已存在名为 LocalOTP 的自启值。'
-    Write-Output '  G 段要写/删同名值 —— 继续跑会覆盖真实自启配置，这条线不能碰。'
-    Write-Output '  处理：先在应用设置里取消开机自启，或加 -SkipAutostart 跳过 G 段（不计完整通过）。'
-    exit 2
-  }
+  Write-Output '✗ HKCU Run 已存在 LocalOTP 启动项。请使用 -SkipAutostart 跳过注册表检查。'
+  exit 2
 }
 
 # 设置面板里的壳层控件按「标签文字」定位（新控件只许追加在 servers 之后，绝不挪既有索引）
@@ -376,8 +361,8 @@ Write-Output '═══ LocalOTP 托盘/自启/热键 真窗口验收 ═══'
 Connect
 
 # 记住主窗口句柄（隐藏后 Get-Process 的 MainWindowHandle 会变 0，必须提前抓）
-$proc = Get-Process localotp -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if ($proc) { $script:hwnd = $proc.MainWindowHandle }
+$proc = if ($script:launched) { $script:launched } else { Get-Process localotp -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if ($proc) { $script:hwnd = [Native.OwnedWindow]::FindMain($proc.Id) }
 Check '0.1 抓到主窗口句柄' ($script:hwnd -ne [IntPtr]::Zero) ''
 
 try {
@@ -388,7 +373,7 @@ try {
   [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
   Start-Sleep -Seconds 2
   $t = Text
-  Check '0.2 空库首屏就绪且无未设防小字' (($t -match '库里还没有条目') -and ($t -notmatch '未设防')) ($t.Substring(0, [Math]::Min(140, $t.Length)))
+  Check '0.2 空库首屏就绪且无未设防小字' (($t -match '添加账号，获取登录验证码') -and ($t -notmatch '未设防')) ($t.Substring(0, [Math]::Min(140, $t.Length)))
   Bring-ToFront
 
   # ── A. 设置面板渲染 + 既有控件索引回归 ──
@@ -446,7 +431,7 @@ try {
   }
   Check 'E.1 非法热键串保存后面板出现明确报错（不静默吞）' $errShown ''
   Check 'E.2 对话框没有自动收起（错误必须被看见）' ([bool](Eval "!!document.querySelector('.scrim')")) ''
-  Check 'E.3 注册表仍无 LocalOTP 自启值（失败路径不碰注册表）' ((Get-RunKeyNames).Count -eq 0) ''
+  if (-not $script:skipAutostart) { Check 'E.3 注册表仍无 LocalOTP 自启值（失败路径不碰注册表）' ((Get-RunKeyNames).Count -eq 0) '' }
 
   # ── F. 改回合法串，恢复成功 ──
   $state = Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true
@@ -500,26 +485,28 @@ try {
   [void](TypeNth '.dialog input[type=text]' 1 'demo@example.com')
   [void](TypeNth '.dialog textarea' 0 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')
   [void](ClickText '加入保管库')
-  $opened = $false
-  for ($i = 0; $i -lt 20; $i++) {
-    if ([bool](Eval "!!document.querySelector('.dialog.first-master')")) { $opened = $true; break }
-    Poke
-    Start-Sleep -Milliseconds 300
-  }
-  Check 'H.1 首次保存打开主口令对话框' $opened ''
-  if ($opened) {
-    [void](TypeNth '.dialog input[type=password]' 0 $testPass)
-    [void](TypeNth '.dialog input[type=password]' 1 $testPass)
-    Poke
-    [void](ClickText '加密保存')
-    $vaulted = $false
-    for ($i = 0; $i -lt 60; $i++) {
-      if ([bool](Eval "!document.querySelector('.dialog') && !document.getElementById('btn-lock')?.hidden && document.querySelectorAll('article.entry').length === 1")) { $vaulted = $true; break }
-      Poke
-      Start-Sleep -Milliseconds 500
-    }
-    Check 'H.2 首次保存加密落盘（候选条目 + 临时库文件）' ($vaulted -and (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
-  }
+  $created = Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1" 60
+  $device = $created -and (Test-Path (Join-Path $VaultDir 'vault.lotp')) -and [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device')")
+  Check 'H.1 首次保存直接建立 Windows 设备保护库' $device ''
+  if (-not $device) { throw '首次保存未建立设备库，无法继续托盘锁定验收' }
+  Close-MainWindow
+  Start-Sleep -Seconds 2
+  Check 'H.1b 设备保护模式也能隐藏到托盘' (-not (Test-Visible)) ''
+  [Native.ShellKeys]::SendCtrlAltO()
+  Start-Sleep -Seconds 2
+  $deviceUsable = [bool](Eval "document.getElementById('view-locked')?.hidden===true && document.getElementById('stage')?.hidden===false && document.querySelectorAll('article.entry').length===1 && !document.querySelector('.dialog') && window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device' && s.state==='unlocked')")
+  Check 'H.1c 设备模式重新显示后可直接使用原账号' ((Test-Visible) -and $deviceUsable) ''
+  [void](OpenSettings)
+  [void](Eval "document.getElementById('btn-enable-app-lock').click(); 1")
+  if (-not (Wait-Dom "document.querySelectorAll('#app-lock-form input[type=password]').length===2" 10)) { throw '应用锁设置表单未出现' }
+  [void](TypeNth '#app-lock-form input[type=password]' 0 $testPass)
+  [void](TypeNth '#app-lock-form input[type=password]' 1 $testPass)
+  [void](Eval "document.getElementById('app-lock-form').requestSubmit(); 1")
+  $lockedMode = Wait-Dom "!document.getElementById('app-lock-form') && window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password')" 60
+  Check 'H.2 明确开启应用锁后保留原条目' ($lockedMode -and [bool](Eval "document.querySelectorAll('article.entry').length===1")) ''
+  if (-not $lockedMode) { throw '应用锁未开启，无法继续托盘锁定验收' }
+  [void](Eval "document.querySelector('.dialog-head button')?.click(); 1")
+  [void](Wait-Dom "!document.querySelector('.dialog')" 5)
 
   Close-MainWindow
   Start-Sleep -Seconds 2
@@ -528,28 +515,31 @@ try {
     if ([bool](Eval "document.getElementById('view-locked')?.hidden === false && document.getElementById('stage')?.hidden === true")) { break }
     Start-Sleep -Milliseconds 500
   }
-  # 隐藏态探针（CDP 同步求值在隐藏窗口下可用，评审已实证）：vis 预期 'visible'
-  # （visibilitychange 机制不存在），locked 预期解锁屏已顶上（blur→doLock 生效）。
+  # 即使隐藏未导致浏览器 visibilitychange 或失焦，原生隐藏事件也应落实失焦上锁偏好。
   # 注意 view-main 是 stage 的子节点，锁定时靠父级 stage.hidden 隐藏，自身 hidden 恒 false。
   $hiddenState = [string](Eval "JSON.stringify({vis: document.visibilityState, locked: document.getElementById('view-locked')?.hidden === false, stageHidden: document.getElementById('stage')?.hidden === true})")
   Write-Host "   隐藏态探针：$hiddenState"
   $hs = $hiddenState | ConvertFrom-Json
-  Check 'H.4 隐藏即落在解锁屏（blur→doLock，不靠 visibilitychange）' ($hs.locked -and $hs.stageHidden) $hiddenState
+  Check 'H.4 隐藏即落在解锁屏并隐藏账号列表' ($hs.locked -and $hs.stageHidden) $hiddenState
 
   [Native.ShellKeys]::SendCtrlAltO()
   Start-Sleep -Seconds 2
   Check 'H.5 热键唤出后窗口可见' (Test-Visible) ''
   $afterShow = [string](Eval "JSON.stringify({vis: document.visibilityState, locked: document.getElementById('view-locked')?.hidden === false})")
   Check 'H.6 托盘隐藏再唤出仍落在解锁屏' (($afterShow | ConvertFrom-Json).locked) $afterShow
-  Poke
-  [void](TypeNth '.gate input[type=password]' 0 $testPass)
-  [void](ClickText '^解锁$')
+  $wasLocked = $hs.locked -and ($afterShow | ConvertFrom-Json).locked -and
+    [bool](Eval "document.getElementById('lk-pw')?.getClientRects().length>0 && document.getElementById('stage')?.hidden===true")
+  if ($wasLocked) {
+    Poke
+    [void](TypeNth '.gate input[type=password]' 0 $testPass)
+    [void](ClickText '^解锁$')
+  }
   # 判据必须用 stage（view-main 是 stage 的子节点，自身 hidden 恒 false——H.4 探针实证，
   # 之前用 view-main.hidden 判「解锁成功」第一轮就假 break，导致后续在锁定屏上保存被
   # 保存 handler 的 if (!model.payload) 静默吞掉）
   $back = $false
-  for ($i = 0; $i -lt 60; $i++) {
-    if ([bool](Eval "document.getElementById('stage')?.hidden === false && document.getElementById('view-locked')?.hidden === true")) { $back = $true; break }
+  for ($i = 0; $wasLocked -and $i -lt 60; $i++) {
+    if ([bool](Eval "document.getElementById('stage')?.hidden === false && document.getElementById('view-locked')?.hidden === true && document.querySelectorAll('article.entry').length===1")) { $back = $true; break }
     Poke
     Start-Sleep -Milliseconds 500
   }
@@ -565,7 +555,7 @@ try {
   [void](Set-ShellControls $true $false $false $false 'Ctrl+Alt+O' $true)
   $lockLog = [string](Eval "JSON.stringify(window.__lockLog)")
   Write-Host "   还原保存反馈：$($script:lastSaveMsg) | 保存点击前已锁屏：$($script:lockBefore) | 事件日志：$lockLog"
-  Check 'I.1 还原后注册表无 LocalOTP 残留' ((Get-RunKeyNames).Count -eq 0) ''
+  if (-not $script:skipAutostart) { Check 'I.1 还原后注册表无 LocalOTP 残留' ((Get-RunKeyNames).Count -eq 0) '' }
   Check 'I.1b 还原保存报「已保存。」且壳层已按还原值执行' ($script:lastSaveMsg -eq '已保存。') $script:lastSaveMsg
 
   Bring-ToFront
@@ -596,11 +586,8 @@ try {
   if (-not $Keep) { Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue }
 
   # ── 注册表收尾（与开跑预检同一套读取函数）──
-  $afterRun = Get-RunKeySnapshot
-  if ($script:skipAutostart) {
-    # -SkipAutostart 模式：用户既有值必须逐字节原样（同一函数前后各导一次，只比较不打印）
-    Check 'Z.1 -SkipAutostart 模式下既有 LocalOTP 值逐字节未动' (Test-SnapshotEqual $script:preExistingRun $afterRun) ''
-  } elseif ($script:preExistingRun.Count -eq 0 -and $afterRun.Count -gt 0) {
+  $afterRun = if ($script:skipAutostart) { @{} } else { Get-RunKeySnapshot }
+  if (-not $script:skipAutostart -and $script:preExistingRun.Count -eq 0 -and $afterRun.Count -gt 0) {
     # 开跑前没有、跑完留下了 = 异常中断（G 段 enable 后没走到 disable）。
     # 只删指向本仓库 debug exe 的那条；内容对不上就留着并报出来，绝不误删用户配置。
     $owned = $false
@@ -617,5 +604,12 @@ try {
 }
 
 Write-Output ''
-if ($script:failures -eq 0) { Write-Output '═══ 托盘/自启/热键验收全部通过 ═══' } else { Write-Output "═══ 验收失败 $($script:failures) 项 ═══" }
+if ($script:failures -eq 0) {
+  Write-Output '═══ 托盘/自启/热键验收全部通过 ═══'
+} elseif ($script:skipAutostart -and $script:failures -eq 1) {
+  Write-Output '═══ 已执行的检查通过；开机自启已跳过，全量验收未完成 ═══'
+} else {
+  $failedChecks = $script:failures - [int]$script:skipAutostart
+  Write-Output "═══ 验收失败 $failedChecks 项 ═══"
+}
 exit $script:failures

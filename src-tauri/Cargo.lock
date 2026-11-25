@@ -2251,7 +2251,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "localotp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "lotp-aegis",
  "lotp-store",
@@ -2303,6 +2303,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

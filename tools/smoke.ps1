@@ -23,6 +23,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'owned-window.ps1')
 $script:failures = 0
 $script:ws = $null
 $script:id = 0
@@ -107,14 +108,26 @@ function Connect {
   throw "拉起来之后仍然连不上 CDP（端口 $Port）"
 }
 
-function Restart-DevExe {
+function Request-OwnedClose {
+  $window = [Native.OwnedWindow]::FindMain($script:launched.Id)
+  if ($window -eq [IntPtr]::Zero) { throw '找不到本轮进程的 LocalOTP 主窗' }
+  if (-not [Native.OwnedWindow]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw '未能向本轮主窗发出关闭请求' }
+}
+
+function Restart-DevExe([switch]$Graceful) {
   if (-not $script:launched) { throw '拒绝重启：当前不是本脚本启动的实例' }
   $oldPid = $script:launched.Id
-  if ($script:ws) { $script:ws.Dispose(); $script:ws = $null }
   if (-not $script:launched.HasExited) {
-    Stop-Process -Id $oldPid -Force
+    if ($Graceful) {
+      Request-OwnedClose
+      if (-not $script:launched.WaitForExit(30000)) {
+        $state = Eval "JSON.stringify({visible:document.visibilityState,failed:document.getElementById('retry-account-draft')?.hidden===false,saved:document.getElementById('account-draft-status')?.textContent.includes('已保存在本机')})"
+        throw "正常退出未完成；窗口与草稿状态 $state"
+      }
+    } else { Stop-Process -Id $oldPid -Force }
     Wait-Process -Id $oldPid -Timeout 10 -ErrorAction SilentlyContinue
   }
+  if ($script:ws) { $script:ws.Dispose(); $script:ws = $null }
   $oldExited = $script:launched.HasExited
   $portClosed = $false
   for ($i = 0; $i -lt 20; $i++) {
@@ -174,11 +187,16 @@ function Cdp([string]$method, [hashtable]$params = @{}) {
 
 function Eval([string]$expr) {
   $msg = Cdp 'Runtime.evaluate' @{ expression = $expr; returnByValue = $true; awaitPromise = $true }
-  if ($msg.result.exceptionDetails) { throw "页面求值抛错：$($msg.result.exceptionDetails.text) — $expr" }
+  if ($msg.result.exceptionDetails) { throw '页面求值抛错，未输出包含表单数据的表达式。' }
   return $msg.result.result.value
 }
 
 function Text { [string](Eval 'document.body.innerText') }
+
+function Press-Enter {
+  [void](Cdp 'Input.dispatchKeyEvent' @{type='keyDown'; key='Enter'; code='Enter'; windowsVirtualKeyCode=13; text=[string][char]13})
+  [void](Cdp 'Input.dispatchKeyEvent' @{type='keyUp'; key='Enter'; code='Enter'; windowsVirtualKeyCode=13})
+}
 
 function Shot([string]$name) {
   $msg = Cdp 'Page.captureScreenshot' @{ format = 'png' }
@@ -312,9 +330,10 @@ try {
   Start-Sleep -Seconds 2
 
   # ── 1. 首启空库：零预置、添加与恢复入口 ──────────────
-  $t = Wait-View '库里还没有条目'
-  Check '1.1 首屏直接是空列表' ($t -match '验证码' -and $t -match '库里还没有条目') ''
+  $t = Wait-View '添加账号，获取登录验证码'
+  Check '1.1 首屏说明如何获得登录验证码' ($t -match '添加账号，获取登录验证码') ''
   Check '1.2 没有任何预置条目' ([bool](Eval "document.querySelectorAll('article.entry').length === 0")) ''
+  Check '1.2b 空库首屏只引导添加和恢复，校时在设置中可用' ([bool](Eval "document.getElementById('clock-alert').hidden && !!document.getElementById('btn-settings')")) ''
   Check '1.3 不显示 count/live/未设防/落盘小字' ([bool](Eval "!document.getElementById('entry-count') && !document.querySelector('.live') && !document.getElementById('unseated-banner') && !document.getElementById('foot-path') && !document.body.innerText.includes('未设防')")) ''
   Check '1.4 空态可添加首条或从备份恢复' ([bool](Eval "document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")) ''
   Check '1.5 空态不显示完整备份中心或跨应用导入按钮' ([bool](Eval "!document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import')")) ''
@@ -327,76 +346,56 @@ try {
   [void](Wait-Dom "document.getElementById('view-main')?.hidden === false && document.activeElement?.id === 'main-title'" 10)
   Shot '01-empty'
 
-  # 自动化先关自动锁，仅设置内存候选，不建库。
-  [void](SetSettings '0' $false $true $defaultServers)
-  Check '1.7 设置未触发建库' (-not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
-
-  # ── 2. 首次添加：取消回草稿、口令校验、失败不虚报、成功密文落盘 ──
+  # 半成品不会出现在账号列表。用窗口关闭请求赶在最后一笔输入的防抖计时器之前退出。
   $recovery = "AbC-0001`nXyZ-0002"
-  Write-Output ("   点击：" + (ClickFab))
-  $t = Wait-View '加入保管库' 12
-  Check '2.1 录入表单只留四个业务字段' ([bool](Eval "document.querySelectorAll('.dialog input[type=text]').length === 2 && document.querySelectorAll('.dialog textarea').length === 2 && !document.querySelector('.dialog details.adv')")) ''
+  [void](Eval "document.querySelector('#btn-add-empty').focus(); 1")
+  Press-Enter
+  [void](Wait-Dom "!!document.querySelector('.dialog textarea')" 10)
+  Check '2.1 录入表单只留四个业务字段' ([bool](Eval "document.querySelectorAll('.dialog input[type=text]').length===2 && document.querySelectorAll('.dialog textarea').length===2")) ''
+  [void](Eval "(async()=>{const m=await import('/src/platform.ts');m.__failNextVaultInitForTest();return true})()")
   [void](TypeNth '.dialog input[type=text]' 0 'RFC6238 演示')
+  Check '2.2 草稿写入故障留在原表单并可重试' (Wait-Dom "document.getElementById('retry-account-draft')?.hidden === false && document.querySelector('.dialog input[type=text]')?.value==='RFC6238 演示'" 12) ''
+  [void](Eval "document.getElementById('retry-account-draft').click(); 1")
+  Check '2.3 保存草稿时不向列表加入半成品' (Wait-Dom "document.querySelector('#account-draft-status')?.textContent.includes('已保存在本机') && !document.querySelector('article.entry')" 60) ''
   [void](TypeNth '.dialog input[type=text]' 1 'vector@example.com')
   [void](TypeNth '.dialog textarea' 0 $DemoSecret)
-  [void](TypeNth '.dialog textarea' 1 $recovery)
-  Start-Sleep -Milliseconds 800
+  [void](Wait-Dom "document.getElementById('account-draft-status')?.textContent.includes('已保存在本机')" 15)
+  # 暂时独占测试库模拟文件不可写。关窗遇到写入失败应保留原表单和最新输入。
+  $lockedFile = [IO.File]::Open((Join-Path $VaultDir 'vault.lotp'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+  try {
+    [void](TypeNth '.dialog textarea' 1 $recovery)
+    Request-OwnedClose
+    Check '2.3b 磁盘不可写时退出请求保留完整草稿窗口' (Wait-Dom "document.querySelector('.toast')?.textContent.includes('窗口已保留') && !document.getElementById('retry-account-draft')?.hidden && document.querySelectorAll('.dialog textarea')[1]?.value.includes('XyZ-0002')" 15) ''
+  } finally { $lockedFile.Dispose() }
+  Restart-DevExe -Graceful
+  Check '2.4 正常退出重开，未确认的完整草稿回到录入表单' (Wait-Dom "document.querySelector('.dialog input[type=text]')?.value==='RFC6238 演示' && document.querySelectorAll('.dialog textarea')[1]?.value.includes('XyZ-0002') && !document.querySelector('article.entry')" 45) ''
   [void](ClickText '加入保管库')
-  [void](Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)
-  Check '2.2 桌面首次提交打开极简主口令模态' ((Text) -match '设置主口令') ''
-  Check '2.3 提交前没有库文件、列表仍为空' ((-not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) -and ([bool](Eval "document.querySelectorAll('article.entry').length === 0"))) ''
-  [void](ClickText '^取消$')
-  [void](Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '添加验证码'" 10)
-  $draftKept = [bool](Eval "document.querySelector('.dialog input[type=text]').value === 'RFC6238 演示' && document.querySelectorAll('.dialog textarea')[1].value.includes('AbC-0001')")
-  Check '2.4 取消返回原草稿且不建库' $draftKept ''
-  [void](ClickText '加入保管库')
-  [void](Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)
-  [void](Eval "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})); 1")
-  [void](Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '添加验证码'" 10)
-  Check '2.4b Esc 关闭主口令模态并恢复草稿' (([bool](Eval "document.querySelector('.dialog input[type=text]').value === 'RFC6238 演示' && document.querySelectorAll('.dialog textarea')[1].value.includes('AbC-0001')")) -and (-not (Test-Path (Join-Path $VaultDir 'vault.lotp')))) ''
-  [void](Wait-Dom "!!document.getElementById('pv-cap')?.textContent" 10)
-  $pvBefore = [string](Eval "document.getElementById('pv-cap')?.textContent || ''")
-  Start-Sleep -Milliseconds 1200
-  $pvAfter = [string](Eval "document.getElementById('pv-cap')?.textContent || ''")
-  Check '2.4c 取消返回后预览倒计时继续更新' ($pvBefore -ne '' -and $pvBefore -ne $pvAfter) "before=$pvBefore after=$pvAfter"
-  [void](ClickText '加入保管库')
-  [void](Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)
-  [void](Eval "document.querySelector('.scrim').click(); 1")
-  [void](Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '添加验证码'" 10)
-  Check '2.4d 遮罩关闭主口令模态并恢复草稿' (([bool](Eval "document.querySelector('.dialog input[type=text]').value === 'RFC6238 演示' && document.querySelectorAll('.dialog textarea')[1].value.includes('XyZ-0002')")) -and (-not (Test-Path (Join-Path $VaultDir 'vault.lotp')))) ''
-  [void](ClickText '加入保管库')
-  [void](Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)
-  [void](TypeNth '.dialog input[type=password]' 0 'short')
-  [void](TypeNth '.dialog input[type=password]' 1 'short')
-  [void](ClickText '加密保存')
-  Start-Sleep -Milliseconds 300
-  Check '2.5 短口令不提交且模态保留' (((Text) -match '至少 8 位') -and (-not (Test-Path (Join-Path $VaultDir 'vault.lotp')))) ''
-  [void](TypeNth '.dialog input[type=password]' 0 $Master)
-  [void](TypeNth '.dialog input[type=password]' 1 ($Master + 'x'))
-  [void](ClickText '加密保存')
-  Start-Sleep -Milliseconds 300
-  Check '2.6 两次不一致不提交' (((Text) -match '不一致') -and (-not (Test-Path (Join-Path $VaultDir 'vault.lotp')))) ''
-  [void](Eval "(async()=>{const m=await import('/src/platform.ts'); m.__failNextVaultInitForTest(); return 1})()")
-  [void](TypeNth '.dialog input[type=password]' 0 $Master)
-  [void](TypeNth '.dialog input[type=password]' 1 $Master)
-  [void](ClickText '加密保存')
-  [void](Wait-Dom "document.querySelector('.dialog.first-master .msg.err')?.textContent.includes('synthetic init failure')" 15)
-  Check '2.7 模拟 init 失败后草稿仍在且不报成功' (((Text) -match 'synthetic init failure') -and ((Text) -notmatch '已加密保存') -and (-not (Test-Path (Join-Path $VaultDir 'vault.lotp')))) ''
-  [void](ClickText '^取消$')
-  [void](Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '添加验证码'" 10)
-  $draftKept = [bool](Eval "document.querySelector('.dialog input[type=text]').value === 'RFC6238 演示' && document.querySelectorAll('.dialog textarea')[1].value.includes('XyZ-0002')")
-  Check '2.8 失败后取消仍能回到完整草稿' $draftKept ''
-  [void](Eval "(async()=>{const m=await import('/src/platform.ts'); m.__resetVaultCallsForTest(); return 1})()")
-  [void](ClickText '加入保管库')
-  [void](Wait-Dom "!!document.querySelector('.dialog.first-master')" 10)
-  [void](TypeNth '.dialog input[type=password]' 0 $Master)
-  [void](TypeNth '.dialog input[type=password]' 1 $Master)
-  [void](ClickText '加密保存')
-  [void](Wait-Dom "!document.querySelector('.dialog') && document.body.innerText.includes('RFC6238 演示')" 90)
-  $saved = [bool](Eval "document.querySelectorAll('article.entry').length === 1 && !document.querySelector('.dialog') && !document.getElementById('btn-lock').hidden")
-  Check '2.9 成功后采用候选 payload 并关闭两层表单' $saved ''
-  $calls = [string](Eval "(async()=>JSON.stringify(await (await import('/src/platform.ts')).__vaultCallsForTest()))()")
-  Check '2.9b 首保存仅调用一次 init、没有额外 unlock' ($calls -eq '{"init":1,"unlock":0}') $calls
+  Check '2.5 确认后出现一个账号，无需另设主口令' (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length === 1" 30) ''
+  Restart-DevExe
+  Check '2.6 Windows 当前用户直接打开已保存账号，草稿已经移除' (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1 && document.querySelector('.issuer')?.textContent==='RFC6238 演示'" 45) ''
+  [void](Eval "window.dispatchEvent(new Event('blur'));1")
+  Check '2.7 未启用应用锁时失焦不会拦住下次取码' ([bool](Eval "document.getElementById('view-locked').hidden && !document.getElementById('view-main').hidden")) ''
+  [void](ClickFab)
+  [void](Wait-Dom "!!document.querySelector('.dialog input[type=text]')" 10)
+  [void](TypeNth '.dialog input[type=text]' 0 '待放弃')
+  [void](ClickText '放弃草稿')
+  Check '2.7b 放弃未确认草稿后列表保持一条' (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1" 10) ''
+  Restart-DevExe -Graceful
+  Check '2.7c 再次启动没有恢复已放弃草稿' (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1" 45) ''
+  # 后续旧库兼容、轮换与自动锁回归均走用户明确开启的应用锁。
+  [void](Eval "document.getElementById('btn-settings').click();1")
+  [void](Wait-Dom "!!document.getElementById('btn-enable-app-lock')" 10)
+  [void](Eval "document.getElementById('btn-enable-app-lock').click();1")
+  [void](Wait-Dom "!!document.getElementById('app-lock-form')" 10)
+  [void](TypeNth '#app-lock-form input[type=password]' 0 'short')
+  [void](TypeNth '#app-lock-form input[type=password]' 1 'short')
+  [void](Eval "document.getElementById('app-lock-form').requestSubmit();1")
+  Check '2.8 开启应用锁要求至少八位主口令' (Wait-Dom "document.querySelector('#app-lock-form .msg')?.textContent.includes('8')" 5) ''
+  [void](TypeNth '#app-lock-form input[type=password]' 0 $Master)
+  [void](TypeNth '#app-lock-form input[type=password]' 1 $Master)
+  [void](Eval "document.getElementById('app-lock-form').requestSubmit();1")
+  Check '2.9 启用锁后账号仍可用' (Wait-Dom "!document.querySelector('.dialog') && !document.getElementById('view-main').hidden && !!document.querySelector('article.entry')" 45) ''
+  [void](SetSettings '0' $false $true $defaultServers)
   Check '2.10 库文件真的落在临时目录' (Test-Path (Join-Path $VaultDir 'vault.lotp')) ''
   Check '2.11 建库无唯一临时文件残留' (-not [bool](Get-ChildItem $VaultDir -Filter '*.init-*' -ErrorAction SilentlyContinue)) ''
   $bytes = [IO.File]::ReadAllBytes((Join-Path $VaultDir 'vault.lotp'))
@@ -409,22 +408,51 @@ try {
   $node = (& node (Join-Path $root 'scripts\selftest.mjs') $DemoSecret 2>$null) -join "`n"
   # 对码表长这样：「  T−1  029434」「  T    295139      <- 当前这一格」「  T+1  135910」
   $steps = @([regex]::Matches($node, '^\s+T\S*\s+(\d{6})', 'Multiline') | ForEach-Object { $_.Groups[1].Value })
-  Check "4.1 界面码 $shown 命中独立实现的 T−1/T/T+1 之一" ($steps -contains $shown) ("selftest: $($steps -join ', ')")
+  Check '4.1 界面码命中独立实现的 T−1/T/T+1 之一' ($steps -contains $shown) ''
   $left = [string](Eval "(()=>{const n=document.querySelector('[data-left]'); return n?n.textContent:''})()")
   Check '4.2 倒计时在 1–30 之间' ($left -match '^(?:[1-9]|[12]\d|30)$') "left=$left"
   [void](Eval "(()=>{const s=document.getElementById('search'); s.value='no-such-entry'; s.dispatchEvent(new Event('input',{bubbles:true})); return 1})()")
   Check '4.2b 搜索无结果时列表同步为空且无计数小字' ([bool](Eval "document.querySelectorAll('article.entry').length === 0 && !document.getElementById('entry-count')")) ''
   [void](Eval "(()=>{const s=document.getElementById('search'); s.value=''; s.dispatchEvent(new Event('input',{bubbles:true})); return 1})()")
-  Check '4.2c 清除搜索后条目恢复为 1' ([bool](Eval "document.querySelectorAll('article.entry').length === 1")) ''
+  Check '4.2c 清除搜索后条目恢复为 1，空库引导已收起' ([bool](Eval "document.querySelectorAll('article.entry').length === 1 && !document.getElementById('empty-state')")) ''
   # 4.3 从更多菜单打开独立详情，参数、倒计时与置顶原位更新。
-  [void](Eval "document.querySelector('[data-action=entry-detail]').click(); 1")
+  [void](Eval "document.querySelector('.more-btn').focus(); 1")
+  Press-Enter
+  Check '4.2d 键盘展开菜单后首项为详情' ([bool](Eval "document.activeElement?.dataset.action === 'entry-detail'")) ''
+  Check '4.2e 复制登录配置链接前，菜单说明恢复码去向' ([bool](Eval "(()=>{const b=document.querySelector('[role=menu]:not([hidden]) [data-action=entry-copy-link]'); const n=document.getElementById(b.getAttribute('aria-describedby')); return n?.getClientRects().length>0 && n.textContent.includes('此链接不含恢复码') && n.textContent.includes('.lotp')})()")) ''
+  Press-Enter
   [void](Wait-Dom "!!document.querySelector('.dialog[data-detail-id]')" 10)
   $t = Text
   Check '4.3 条目参数显示 SHA1 / 6 位 / 30 秒一格' (($t -match 'SHA1') -and ($t -match '6 位') -and ($t -match '30 秒一格')) ''
-  $before = [string](Eval "document.querySelector('.dialog .d-meta b').textContent")
+  $before = [string](Eval "document.querySelector('.dialog [data-detail-left]').textContent")
   Start-Sleep -Milliseconds 1200
-  $after = [string](Eval "document.querySelector('.dialog .d-meta b').textContent")
+  $after = [string](Eval "document.querySelector('.dialog [data-detail-left]').textContent")
   Check '4.3b 详情倒计时持续更新' ($before -ne $after) "before=$before after=$after"
+  Check '4.3b1 大码旁只有一处复制验证码按钮，登录配置链接另列' ([bool](Eval "(()=>{const d=document.querySelector('.dialog'); const buttons=[...d.querySelectorAll('button')]; return buttons.filter(b=>b.textContent==='复制验证码').length===1 && d.querySelector('.detail-code-row button')?.textContent==='复制验证码' && buttons.some(b=>b.textContent.includes('复制登录配置链接')) && !d.textContent.includes('本格剩余')})()")) ''
+  Check '4.3b1a 详情的配置链接提示可见并与按钮关联' ([bool](Eval "(()=>{const b=document.querySelector('.dialog .d-actions button'); const n=document.getElementById(b.getAttribute('aria-describedby')); return n?.getClientRects().length>0 && n.textContent.includes('此链接不含恢复码') && n.textContent.includes('.lotp')})()")) ''
+  # 合成剪贴板只比较一次写入与当前显示的码，不读取系统剪贴板，也不输出码值。
+  [void](Eval @'
+(() => {
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const probe = window.__detailCopy = { count: 0, matches: false }
+  probe.restore = () => { if (original) Object.defineProperty(navigator, 'clipboard', original); else delete navigator.clipboard }
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    async writeText(value) {
+      probe.count++
+      probe.matches = /^\d{6}$/.test(value) && value === document.querySelector('.dialog [data-detail-code]')?.textContent.replace(/\s/g, '')
+    },
+    async readText() { return '' }
+  } })
+  document.querySelector('.detail-code-row button').focus()
+  return true
+})()
+'@)
+  try {
+    Press-Enter
+    Check '4.3b2 Enter 只复制一次且内容为当前验证码' (Wait-Dom 'window.__detailCopy.count === 1 && window.__detailCopy.matches' 5) ''
+  } finally {
+    [void](Eval "window.__detailCopy.restore(); delete window.__detailCopy; 1")
+  }
   [void](Eval "document.querySelector('.dialog [data-action=toggle-pin]').click(); 1")
   [void](Wait-Dom "document.querySelector('.dialog [data-action=toggle-pin]')?.getAttribute('aria-pressed') === 'true'" 10)
   Check '4.3c 详情置顶 title/aria 即时更新' ([bool](Eval "document.querySelector('.dialog [data-action=toggle-pin]')?.title === '取消置顶'")) ''
@@ -650,6 +678,7 @@ try {
   # 更多菜单 → 编辑：触发器的 aria 状态与菜单项键盘路径均可达。
   [void](Eval "(()=>{const a=[...document.querySelectorAll('article.entry')].find(x=>x.textContent.includes('GitHub')); const b=a&&a.querySelector('.more-btn'); if(!b) return 'NOBTN'; b.focus(); b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true})); return b.getAttribute('aria-expanded')})()")
   Check '8.4b 更多菜单键盘打开并标记 expanded' ([bool](Eval "document.querySelector('[aria-haspopup=menu][aria-expanded=true]') !== null")) ''
+  Check '8.4c 无恢复码的条目正常复制配置链接，不显示排除提示' ([bool](Eval "!document.querySelector('[role=menu]:not([hidden]) [data-action=entry-copy-link]')?.hasAttribute('aria-describedby')")) ''
   $editBtn = [string](Eval "(()=>{const b=document.querySelector('[role=menu]:not([hidden]) [data-action=entry-edit]'); if(b){b.click(); return 'ok'} return 'NOBTN'})()")
   [void](Wait-View '编辑条目' 12)
   $dlg = [string](Eval "(()=>{const d=document.querySelector('.dialog'); return d? d.innerText : ''})()")
@@ -670,6 +699,18 @@ try {
   $menuDismiss = [bool](Eval "(()=>{const ts=[...document.querySelectorAll('.more-btn')]; if(ts.length<2) return false; ts[0].click(); const first=ts[0].parentElement.querySelector('[role=menu]'); ts[1].click(); const second=ts[1].parentElement.querySelector('[role=menu]'); const onlyOne=first.hidden && !second.hidden && document.querySelectorAll('.entry-menu:not([hidden])').length===1; document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); return onlyOne && second.hidden})()")
   Check '8.8c 更多菜单单一展开，外部 pointerdown 关闭' $menuDismiss ''
   Shot '07-recovery-hint'
+  [void](Eval "document.getElementById('btn-settings').click();1")
+  [void](Wait-Dom "!!document.getElementById('btn-disable-app-lock')" 10)
+  [void](Eval "document.getElementById('btn-disable-app-lock').click();1")
+  [void](Wait-Dom "!!document.getElementById('app-lock-form')" 10)
+  [void](TypeNth '#app-lock-form input[type=password]' 0 'incorrect-for-test')
+  [void](Eval "document.getElementById('app-lock-form').requestSubmit();1")
+  Check '9.1 关闭应用锁必须提供原口令' (Wait-Dom "!!document.querySelector('#app-lock-form .msg.err')?.textContent" 15) ''
+  [void](TypeNth '#app-lock-form input[type=password]' 0 $Master)
+  [void](Eval "document.getElementById('app-lock-form').requestSubmit();1")
+  Check '9.2 关闭应用锁后保留全部账号' (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===2" 35) ''
+  Restart-DevExe -Graceful
+  Check '9.3 重开能直接取码，两个账号均已保留' (Wait-Dom "!document.getElementById('view-main').hidden && document.querySelectorAll('article.entry').length===2" 45) ''
 } finally {
   if ($script:ws) { $script:ws.Dispose() }
   if ($script:launched -and -not $Keep) {

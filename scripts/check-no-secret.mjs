@@ -185,7 +185,7 @@ const OTPAUTH = /otpauth:\/\/[^\s"'`)<>\\]*/gi;
 const MIGRATION = /otpauth-migration:\/\/[^\s"'`)<>\\]*/gi;
 
 for (const f of files) {
-  if (/(^|\/)vault\.lotp$|\.lotp$|(^|\/)clock\.json$/.test(f)) {
+  if (/\.lotp(?:\.bak|\.tmp|\.init-[^/]+\.tmp)?$|(^|\/)(?:clock\.json|vault\.device)$/.test(f)) {
     problems.push(`S3 ${f}：加密保管库 / 时基文件不该进版本控制`);
     continue;
   }

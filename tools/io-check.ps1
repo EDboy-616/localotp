@@ -36,7 +36,6 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 $DemoSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 $ImportPass = 'io-check-import-pass-9911'
 $ExportPass = 'io-check-export-pass-7712'
-$MasterPass = 'io-check-master-pass-5519'
 
 # ---------------------------------------------------------------- 进程与 CDP
 
@@ -66,6 +65,7 @@ function Launch-DevExe {
   if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
   Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
   $env:LOCALOTP_VAULT_DIR = $VaultDir
+  $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $VaultDir 'webview-test'
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
   $script:launched = Start-Process -FilePath $exe -PassThru
   Write-Output "自己拉起 localotp.exe (pid $($script:launched.Id))，库目录 $VaultDir"
@@ -153,11 +153,7 @@ function Cdp([string]$method, [hashtable]$params = @{}) {
 
 function Eval([string]$expr) {
   $msg = Cdp 'Runtime.evaluate' @{ expression = $expr; returnByValue = $true; awaitPromise = $true }
-  if ($msg.result.exceptionDetails) {
-    $d = $msg.result.exceptionDetails
-    $desc = if ($d.exception) { [string]$d.exception.description } else { '' }
-    throw "页面求值抛错：$($d.text) — $desc"
-  }
+  if ($msg.result.exceptionDetails) { throw 'CDP 页面求值失败。' }
   return $msg.result.result.value
 }
 
@@ -206,6 +202,30 @@ function Open-Backup {
 }
 
 # ---------------------------------------------------------------- 收尾与兜底
+
+function Open-MoreExport([string]$buttonId) {
+  [void](Eval "document.querySelector('details.more-options').open = true; document.getElementById('$buttonId').click(); 1")
+}
+
+function Close-TestDialog {
+  [void](Eval "document.querySelector('.dialog-head button').click(); 1")
+  if (-not (WaitFor "!document.querySelector('.dialog')" 5 '关闭对话框')) { throw '对话框未关闭' }
+}
+
+function Check-ExportSummary([string]$label, [int]$included, [int]$withRecovery) {
+  $check = @"
+(() => {
+  const summary = document.querySelector('.dialog .export-summary');
+  if (!summary || !summary.getClientRects().length || !summary.nextElementSibling?.matches('.actions')) return false;
+  const warning = summary.querySelector('.export-recovery');
+  const countOk = summary.firstElementChild?.textContent === '本次导出 $included 个账号。';
+  const warningOk = $withRecovery === 0 ? !warning :
+    warning?.textContent.includes('本机有 $withRecovery 个账号保存了恢复码') && warning.textContent.includes('完整 .lotp 快照');
+  return countOk && warningOk && !summary.textContent.includes('AbC-0001') && !summary.textContent.includes('XyZ-0002');
+})()
+"@
+  Check "${label}：最终操作前的实际导出数量、恢复码说明及不回显" (WaitFor $check 5 '导出摘要') ''
+}
 
 # 正常路径与异常路径共用一套现场清理：trap 兜住任何 throw（比如 [2] 页面求值抛错），
 # 先收掉自己拉起的 exe 与 dev server 再终止 —— 别把停在错误页的破窗留在用户屏幕上。
@@ -335,6 +355,7 @@ Check '用真 IPC 造一份加密 vault' (([string](Eval $buildJs)) -match '^ok:
 Open-Backup
 [void](Eval "document.getElementById('btn-import').click(); 1")
 [void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
+Check '导入首页有三个可聚焦的来源按钮' ([bool](Eval "[...document.querySelectorAll('.dialog button.opt')].map(b=>b.textContent.trim()).join('|') === '二维码图片|Aegis 备份文件|Google 验证器迁移链接'")) ''
 [void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/Aegis/.test(x.textContent)); if(o) o.click(); return 1})()")
 Start-Sleep -Milliseconds 700
 Check '文件送进管线' (([string](Eval "window.__ioCheck.inject('io-check-vault.json', window.__ioCheck.vault)")) -eq 'INJECTED') ''
@@ -360,21 +381,20 @@ Check '预览给出 1 条可导入、0 条拒收' (($caps -match '\u53ef\u5bfc\u
 $notesBox = [string](Eval "(()=>{const n=[...document.querySelectorAll('.dialog .d-card')].find(c=>/\u6ce8\u8bb0/.test(c.textContent)); return n? n.textContent : ''})()")
 Check '注记不含恢复码提醒（issuer=IOCHECK 不命中 —— 负向控制）' ($notesBox -notmatch '\u6062\u590d\u7801') $notesBox
 
+Check '选文件、解密与预览仍未创建 Windows 库' ((-not (Test-Path -LiteralPath (Join-Path $VaultDir 'vault.lotp'))) -and ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>!s.exists && s.state==='absent')"))) ''
 $merge = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
 Write-Output "    $merge"
 Check '并入被触发' ($merge -like 'CLICKED:*') $merge
-Check '首次导入先要求设置主口令' (WaitFor "!!document.querySelector('.dialog.first-master')" 10 '首次主口令') ''
-Write-Output ('    ' + (ClickByText '"^\u53d6\u6d88$"'))
-Check '取消设口令回到导入预览且不建库' ((WaitFor "!!document.querySelector('.dialog input[type=checkbox]')" 10 '返回预览') -and -not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
-$mergeRetry = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
-Check '重试并入再次打开首次主口令模态' (($mergeRetry -like 'CLICKED:*') -and (WaitFor "!!document.querySelector('.dialog.first-master')" 10 '重试主口令')) $mergeRetry
-[void](SetVal '.dialog input[type=password]' 0 $MasterPass)
-[void](SetVal '.dialog input[type=password]' 1 $MasterPass)
-[void](ClickByText '"^\u52a0\u5bc6\u4fdd\u5b58$"')
-Check '首次导入加密保存后对话框关闭' (WaitFor "!document.querySelector('.dialog')" 90 '对话框关闭') ''
-Check '首次导入真的建立加密库' (Test-Path (Join-Path $VaultDir 'vault.lotp')) ''
+Check '首次确认并入直接完成保存并关闭预览' (WaitFor "!document.querySelector('.dialog')" 90 '关闭导入预览') ''
+Check '首次导入已落盘且当前 Windows 用户可直接打开' ((Test-Path -LiteralPath (Join-Path $VaultDir 'vault.lotp')) -and ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.state==='unlocked' && s.protection==='device')"))) ''
 $after = CardCount
 Check '库里正好多出一条' ($after -eq ($before + 1)) "before=$before after=$after"
+
+Open-Backup
+Open-MoreExport 'btn-export-plain'
+Check-ExportSummary '无恢复码的明文导出' 1 0
+Close-TestDialog
+[void](Eval "document.getElementById('btn-back-entries').click(); 1")
 
 # 给已入库条目补合成恢复码；后续导出必须排除它，主库仍保留。
 [void](Eval "(()=>{const a=[...document.querySelectorAll('article.entry')][0]; const b=a&&a.querySelector('.more-btn'); if(!b) return 'NOBTN'; b.click(); const e=document.querySelector('[data-action=entry-edit]'); if(e){e.click(); return 'EDIT'} return 'NOEDIT'})()")
@@ -398,10 +418,11 @@ Start-Sleep -Milliseconds 400
 Write-Output ('    ' + (ClickByText '"^\u4e0b\u4e00\u6b65$"'))
 Check '第一步（校验口令）通过' (WaitFor "(()=>{const b=[...document.querySelectorAll('.dialog button')].find(x=>/\u52a0\u5bc6\u5e76\u4fdd\u5b58/.test((x.textContent||'').trim())); return !!b})()" 30 '第二步按钮') ''
 # 有被排除的条目时必须先勾「已知悉」，否则按钮是禁用的
+Check-ExportSummary '带恢复码的 Aegis 加密导出' 1 1
 [void](Eval "(()=>{const cbs=[...document.querySelectorAll('.dialog input[type=checkbox]')]; cbs.forEach(c=>{c.checked=true; c.dispatchEvent(new Event('change',{bubbles:true}))}); return cbs.length})()")
 Start-Sleep -Milliseconds 500
-$saveClick = ClickByText '"^\u52a0\u5bc6\u5e76\u4fdd\u5b58"'
 $savedBefore = [int](Eval "window.__ioCheck.saved.length")
+$saveClick = ClickByText '"^\u52a0\u5bc6\u5e76\u4fdd\u5b58"'
 Check '导出被触发' ($saveClick -like 'CLICKED:*') $saveClick
 Check '文件真的写出来了' (WaitFor "window.__ioCheck.saved.length > $savedBefore" 90 '写入文件') ''
 $size = [int](Eval "(()=>{const s=window.__ioCheck.saved[0]; return s? s.length : -1})()")
@@ -459,7 +480,7 @@ $tinyB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAE
 Open-Backup
 [void](Eval "document.getElementById('btn-import').click(); 1")
 [void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
-# 第三卡按「二维码图片」找：文案刻意不含 Aegis/加密，[2]/[3] 的按字找卡不受影响
+# 通过名称选择二维码图片入口，与排列位置无关。
 [void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
 Start-Sleep -Milliseconds 700
 Check 'fixture PNG 送进识别管线' (([string](Eval "window.__ioCheck.injectBytes('otpauth-rfc-demo.public.png', '$fixtureB64')")) -eq 'INJECTED') ''
@@ -487,12 +508,53 @@ Start-Sleep -Milliseconds 700
 [void](Eval "window.__ioCheck.injectBytes('tiny.png', '$tinyB64')")
 Check '没有 QR 的图给出显式报错' (WaitFor "(()=>{const m=document.querySelector('.dialog .msg.err'); return !!m && m.textContent.includes('\u6ca1\u6709\u8bc6\u522b\u5230\u4e8c\u7ef4\u7801')})()" 20 '错误提示') ''
 Check '预览勾选行没有出现' (-not [bool](Eval "!!document.querySelector('.dialog input[type=checkbox]')")) ''
+Check '二维码失败留在对应步骤，重试可直接按键' ([bool](Eval "document.querySelector('.dialog h3')?.textContent==='二维码图片' && document.activeElement?.textContent==='重试'")) ''
 [void](Eval "(()=>{const b=[...document.querySelectorAll('.dialog button')].find(x=>/\u8fd4\u56de/.test(x.textContent)); if(b) b.click(); return 1})()")
+Check '返回导入来源后焦点回到二维码图片' ([bool](Eval "document.activeElement?.textContent==='二维码图片'")) ''
 
 # 识别不联网的窗口级证据：wasm 是本机资源（同源 fetch），全程无外联
 $fetchInfo = [string](Eval "JSON.stringify({n: window.__ioCheck.fetched.length, urls: window.__ioCheck.fetched})")
 Write-Output "    fetch 记录：$fetchInfo"
 Check '识别只发起同源请求（wasm 本地自托管，零外联）' ([bool](Eval "window.__ioCheck.fetched.length >= 1 && window.__ioCheck.fetched.every(u => /^(https?:\/\/(127\.0\.0\.1|localhost)(:[0-9]+)?(\/|$)|\/|\.\/|data:|blob:)/.test(u))")) $fetchInfo
+
+# 三个公开测试账号：两个可导出、一个 epoch 不受支持；只有一个账号保存了合成恢复码。
+Write-Output '[6] 三种导出出口都将恢复码说明与整条排除分开'
+Close-TestDialog
+[void](Eval "document.getElementById('btn-back-entries').click(); document.getElementById('btn-add').click(); 1")
+[void](SetVal '.dialog textarea' 0 "otpauth://totp/IOCHECK:nonstandard?secret=$DemoSecret&issuer=IOCHECK&epoch=1")
+[void](ClickByText '"^加入保管库$"')
+Check '加入公开的非零 epoch 条目' (WaitFor "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===3" 15 '测试账号') ''
+Open-Backup
+foreach ($format in 'aegis', 'plain', 'migration') {
+  if ($format -eq 'aegis') {
+    [void](Eval "document.getElementById('btn-export-aegis').click(); 1")
+    [void](SetVal '.dialog input[type=password]' 0 $ExportPass)
+    [void](SetVal '.dialog input[type=password]' 1 $ExportPass)
+    [void](ClickByText '"^下一步$"')
+  } else {
+    Open-MoreExport "btn-export-$format"
+  }
+  Check-ExportSummary $format 2 1
+  $checkGate = @'
+(() => {
+  const d = document.querySelector('.dialog');
+  const button = d?.querySelector('.export-summary + .actions button.primary');
+  const excluded = d?.querySelector('.d-card');
+  if (!button?.disabled || !excluded?.textContent.includes('nonstandard')) return false;
+  const checks = [...d.querySelectorAll('input[type=checkbox]')];
+  const ack = checks.find(c => c.closest('label')?.textContent.includes('1 条未包含'));
+  if (!ack || ack.checked) return false;
+  checks.filter(c => c !== ack).forEach(c => c.click());
+  if (!button.disabled) return false;
+  ack.click();
+  if (button.disabled) return false;
+  ack.click();
+  return button.disabled;
+})()
+'@
+  Check "$format 整条排除单列，勾选及撤回知悉控制最终动作" ([bool](Eval $checkGate)) ''
+  Close-TestDialog
+}
 
 # ---------------------------------------------------------------- 收尾
 

@@ -68,10 +68,19 @@ export interface VaultSettings {
 /** 全局热键的出厂组合。常量放这里便于将来整体改；用户改完仍以 vault 里的值为准。 */
 export const DEFAULT_HOTKEY_ACCELERATOR = 'Ctrl+Alt+O'
 
+/** 尚未确认的录入原文。允许输入到一半，只随加密库保存，不参与出码或跨应用导出。 */
+export interface AccountDraft {
+  issuer: string
+  accountName: string
+  secret: string
+  recoveryCodes: string
+}
+
 export interface VaultPayload {
   format: typeof VAULT_FORMAT
   version: typeof VAULT_VERSION
   entries: TotpEntry[]
+  accountDraft?: AccountDraft
   settings: VaultSettings
   createdAt: number
   updatedAt: number
@@ -291,6 +300,16 @@ export function validatePayload(input: unknown): ValidateResult {
     hotkeyAccelerator: accelerator === '' ? DEFAULT_HOTKEY_ACCELERATOR : accelerator,
   })
 
+  let accountDraft: AccountDraft | undefined
+  if (obj.accountDraft !== undefined) {
+    const draft = obj.accountDraft as Partial<AccountDraft> | null
+    if (draft && typeof draft.issuer === 'string' && typeof draft.accountName === 'string' &&
+        typeof draft.secret === 'string' && typeof draft.recoveryCodes === 'string') {
+      accountDraft = { issuer: draft.issuer, accountName: draft.accountName, secret: draft.secret, recoveryCodes: draft.recoveryCodes }
+    } else {
+      errors.push('录入草稿格式异常')
+    }
+  }
   if (errors.length > 0) return { ok: false, errors }
 
   return {
@@ -299,6 +318,7 @@ export function validatePayload(input: unknown): ValidateResult {
       format: VAULT_FORMAT,
       version: VAULT_VERSION,
       entries,
+      ...(accountDraft && { accountDraft }),
       settings,
       createdAt: num(obj.createdAt, Date.now()),
       updatedAt: num(obj.updatedAt, Date.now()),

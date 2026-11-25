@@ -38,7 +38,10 @@ fn vault_dir(app: &tauri::App) -> Result<(PathBuf, bool), String> {
         if !p.trim().is_empty() {
             let dir = PathBuf::from(p);
             std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建 {}：{e}", dir.display()))?;
-            return Ok((dir, true));
+            let temp = std::fs::canonicalize(std::env::temp_dir()).ok();
+            let canonical = std::fs::canonicalize(&dir).map_err(|e| format!("无法定位测试库目录：{e}"))?;
+            let scratch = temp.is_some_and(|temp| canonical != temp && canonical.starts_with(temp));
+            return Ok((dir, scratch));
         }
     }
     let dir = app
@@ -56,7 +59,7 @@ fn vault_dir(app: &tauri::App) -> Result<(PathBuf, bool), String> {
 // wrapper.rs:50/425），scrypt、错口令罚站 sleep、SNTP 全额预算都会把窗口冻住。
 // 带 `async` 参数的命令走 sync_threadpool 档（wrapper.rs:116/258），同步函数体被丢进
 // 异步运行时的工作线程 —— 所有做磁盘 I/O、scrypt、网络或可能 sleep 的命令一律要标。
-// 只做内存操作或纯字符串返回的（vault_lock / vault_path / vault_kdf）保持同步即可。
+// 纯字符串查询（vault_path / vault_kdf）保持同步；vault_lock 会等候在途写入。
 
 #[tauri::command(async)]
 fn vault_status(store: State<'_, Store>) -> Result<Status, IpcError> {
@@ -69,11 +72,31 @@ fn vault_init(store: State<'_, Store>, master: String, payload: String) -> Resul
 }
 
 #[tauri::command(async)]
+fn vault_init_device(store: State<'_, Store>, payload: String) -> Result<(), IpcError> {
+    store.init_device(&payload).map_err(IpcError::from)
+}
+
+#[tauri::command(async)]
+fn vault_unlock_device(store: State<'_, Store>) -> Result<String, IpcError> {
+    store.unlock_device().map_err(IpcError::from)
+}
+
+#[tauri::command(async)]
+fn vault_enable_app_lock(store: State<'_, Store>, master: String) -> Result<(), IpcError> {
+    store.enable_app_lock(&master).map_err(IpcError::from)
+}
+
+#[tauri::command(async)]
+fn vault_disable_app_lock(store: State<'_, Store>, master: String) -> Result<(), IpcError> {
+    store.disable_app_lock(&master).map_err(IpcError::from)
+}
+
+#[tauri::command(async)]
 fn vault_unlock(store: State<'_, Store>, master: String) -> Result<String, IpcError> {
     store.unlock(&master).map_err(IpcError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn vault_lock(store: State<'_, Store>) -> Result<(), IpcError> {
     store.lock().map_err(IpcError::from)
 }
@@ -109,54 +132,16 @@ fn vault_path(store: State<'_, Store>) -> String {
     store.vault_path().display().to_string()
 }
 
-/// 完整备份的唯一无损通道：把 vault.lotp 密文原样读出来交给用户另存。
-/// 不解密、不解析、不写日志；Aegis / 迁移 / otpauth 出口都表达不了恢复码，只有这份能。
+/// 口令库原样快照；设备库先用独立备份口令重新加密，以便在另一台机器恢复。
 #[tauri::command(async)]
-fn vault_snapshot(store: State<'_, Store>) -> Result<Vec<u8>, IpcError> {
-    std::fs::read(store.vault_path()).map_err(|e| IpcError {
-        kind: "io",
-        message: format!("读取库文件失败：{e}"),
-    })
+fn vault_snapshot(store: State<'_, Store>, master: Option<String>) -> Result<Vec<u8>, IpcError> {
+    store.snapshot(master.as_deref()).map_err(IpcError::from)
 }
 
-/// 从一份 .lotp 快照解出 payload JSON：先落到唯一临时目录、用快照自己的主口令解开，
-/// 再删掉临时目录。**不碰当前库** —— 建库还是写回由前端决定，Rust 仍然不懂条目语义。
-/// 目录名带进程号 + 原子序号 + 纳秒时间戳，并以 create_new 独占创建，避免并发撞车。
-static RESTORE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 仅校验并解密便携快照，不创建临时库或触碰当前会话。
 #[tauri::command(async)]
 fn vault_restore_snapshot(bytes: Vec<u8>, master: String) -> Result<String, IpcError> {
-    use std::io::Write;
-    fn io_err(e: std::io::Error) -> IpcError {
-        IpcError {
-            kind: "io",
-            message: format!("快照校验临时文件失败：{e}"),
-        }
-    }
-    let seq = RESTORE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "localotp-restore-{}-{seq}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).map_err(io_err)?;
-    let path = dir.join(lotp_store::VAULT_FILE);
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(io_err)?;
-        f.write_all(&bytes).map_err(io_err)?;
-        f.sync_all().map_err(io_err)?;
-    }
-    // unlock 用的是文件头里的 KDF 参数，与 Store::new 的默认档无关；这里只借它做校验。
-    let snapshot = Store::new(&dir);
-    let result = snapshot.unlock(&master).map_err(IpcError::from);
-    let _ = std::fs::remove_dir_all(&dir);
-    result
+    Store::open_snapshot(&bytes, &master).map_err(IpcError::from)
 }
 
 // ———————— Aegis 备份容器的加解密（lotp-aegis）————————
@@ -213,6 +198,73 @@ fn vault_kdf(store: State<'_, Store>) -> String {
 /// 托盘可见、X=退出、无热键。托盘图标本身在启动时构建（出厂默认可见）。
 #[derive(Default)]
 struct ShellPrefs(Mutex<ShellPrefsInner>);
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum ExitPhase { #[default] Off, Ready, Waiting }
+
+#[derive(Default)]
+struct ExitGuard(Mutex<ExitPhase>);
+
+#[tauri::command]
+fn shell_set_exit_guard(guard: State<'_, ExitGuard>, ready: bool) {
+    *guard.0.lock().unwrap_or_else(|e| e.into_inner()) =
+        if ready { ExitPhase::Ready } else { ExitPhase::Off };
+}
+
+#[tauri::command(async)]
+fn shell_cancel_exit(app: AppHandle, guard: State<'_, ExitGuard>) {
+    let mut phase = guard.0.lock().unwrap_or_else(|e| e.into_inner());
+    if *phase != ExitPhase::Waiting {
+        return;
+    }
+    *phase = ExitPhase::Ready;
+    drop(phase);
+    // 从托盘退出时写盘失败，已隐藏的主窗必须重新显示，才能看到原因并重试。
+    if app.get_webview_window("main").is_some_and(|w| matches!(w.is_visible(), Ok(false))) {
+        show_main_window(&app);
+    }
+}
+
+#[tauri::command(async)]
+fn shell_finish_exit(app: AppHandle, guard: State<'_, ExitGuard>) {
+    let mut phase = guard.0.lock().unwrap_or_else(|e| e.into_inner());
+    if *phase == ExitPhase::Waiting {
+        *phase = ExitPhase::Off;
+        drop(phase);
+        app.exit(0)
+    }
+}
+
+/// 前端仅在已安装监听后注册。连续关闭只派发一次，直到成功退出或显式取消。
+fn defer_exit(app: &AppHandle) -> bool {
+    let guard = app.state::<ExitGuard>();
+    let mut phase = guard.0.lock().unwrap_or_else(|e| e.into_inner());
+    match *phase {
+        ExitPhase::Off => false,
+        ExitPhase::Waiting => true,
+        ExitPhase::Ready => {
+            // 获取回执的状态先就绪，绝不持锁调用 WebView eval。原生 CloseRequested
+            // 回调须立即返回，以便 UI 线程接收事件、处理草稿 IO 和 finish/cancel IPC。
+            *phase = ExitPhase::Waiting;
+            drop(phase);
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if app.get_webview_window("main").is_none()
+                    || app.emit_to("main", "localotp://before-exit", ()).is_err()
+                {
+                    let guard = app.state::<ExitGuard>();
+                    let mut phase = guard.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if *phase == ExitPhase::Waiting {
+                        *phase = ExitPhase::Off;
+                        drop(phase);
+                        app.exit(0);
+                    }
+                }
+            });
+            true
+        }
+    }
+}
 
 #[derive(Default)]
 struct ShellPrefsInner {
@@ -286,7 +338,7 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             "lock" => {
                 let _ = app.emit("localotp://lock", ());
             }
-            "quit" => app.exit(0),
+            "quit" if !defer_exit(app) => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -416,14 +468,16 @@ pub fn run() {
                 })
                 .build(),
         )
+        .manage(ExitGuard::default())
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                let guard = webview.state::<ExitGuard>();
+                *guard.0.lock().unwrap_or_else(|e| e.into_inner()) = ExitPhase::Off;
+            }
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // 默认（false）维持既有语义：X = 退出。开了「关闭到托盘」才拦截成隐藏。
-                // 隐藏后锁屏走的是前端 blur 路径（app.ts window.addEventListener('blur')）：
-                // 实测 visibilityState 保持 'visible' —— tao-0.37.3 的 hide 只 ShowWindow(SW_HIDE)，
-                // 不动 WebView2 controller 的 IsVisible（wry-0.57.3 只有 webview.set_visible 才调），
-                // 所以 Chromium 不认为页面进了后台，visibilitychange 永不触发；但真实 blur 照发。
-                // 若未来 WebView2 改掉 hide 时的 blur 行为，tray-check 的加密会话段会红。
                 let close_to_tray = window
                     .app_handle()
                     .state::<ShellPrefs>()
@@ -437,7 +491,13 @@ pub fn run() {
                 let hide = effective_close_to_tray(tray_available(window.app_handle()), true, close_to_tray);
                 if hide {
                     api.prevent_close();
-                    let _ = window.hide();
+                    // WebView2 隐藏时可能不派发 blur / visibilitychange。确认原生隐藏成功
+                    // 后通知前端，让已启用应用锁的会话执行同一条草稿保存及锁定流程。
+                    if window.hide().is_ok() {
+                        let _ = window.app_handle().emit("localotp://hidden", ());
+                    }
+                } else if defer_exit(window.app_handle()) {
+                    api.prevent_close();
                 }
             }
         })
@@ -489,6 +549,10 @@ pub fn run() {
             vault_read,
             vault_write,
             vault_change_master,
+            vault_init_device,
+            vault_unlock_device,
+            vault_enable_app_lock,
+            vault_disable_app_lock,
             clock_load,
             clock_save,
             clock_probe,
@@ -499,6 +563,9 @@ pub fn run() {
             aegis_decrypt,
             aegis_encrypt,
             shell_apply_settings,
+            shell_set_exit_guard,
+            shell_finish_exit,
+            shell_cancel_exit,
             shell_set_autostart
         ])
         .run(tauri::generate_context!())
