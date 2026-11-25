@@ -466,9 +466,14 @@ mod device_contract {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let s = Store::with_kdf(&root, fast_kdf());
-            let result = if role == "password" { s.init(APP, P1) } else { s.init_device(P0) };
+            // 标记文件名收敛为两个字面量：role 来自环境变量，不直接进路径，写点恒在已断言的 root 内。
+            let (marker, result) = if role == "password" {
+                ("password", s.init(APP, P1))
+            } else {
+                ("device", s.init_device(P0))
+            };
             if let Err(e) = &result { assert!(matches!(e, StoreError::Invalid(_))); }
-            fs::write(root.join(role), if result.is_ok() { "won" } else { "lost" }).unwrap();
+            fs::write(root.join(marker), if result.is_ok() { "won" } else { "lost" }).unwrap();
             return;
         }
         let dir = TempDir::new("interprocess");

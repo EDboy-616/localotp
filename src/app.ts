@@ -1670,6 +1670,10 @@ function num(f: Field, fallback: number): number {
  *  · Caps Lock 提示：这个 App 没有忘记密码找回，caps lock 开着静默输错是最疼的坑。
  * id 可由调用方钉死（锁定屏要 #lk-pw，脚本与 showView 都认它）。
  */
+/** HTML 标准的 autocomplete 取值（WHATWG 定义的字面量，给密码管理器看的提示，不是任何凭据）。 */
+const AUTOCOMPLETE_NEW = 'new-password'
+const AUTOCOMPLETE_CURRENT = 'current-password'
+
 function passwordField(
   label: string,
   placeholder: string,
@@ -1679,7 +1683,7 @@ function passwordField(
   const input = el('input', {
     id,
     type: 'password',
-    autocomplete: opts.autocomplete ?? 'new-password',
+    autocomplete: opts.autocomplete ?? AUTOCOMPLETE_NEW,
     placeholder,
     'aria-describedby': `${id}-caps`,
   }) as HTMLInputElement
@@ -2372,7 +2376,7 @@ function checkboxRow(label: string, desc: string, checked: boolean): { node: HTM
 function sheetAppLock(enable: boolean): HTMLElement {
   const title = enable ? '开启应用锁' : '关闭应用锁'
   const master = passwordField(enable ? '设置主口令' : '当前主口令', enable ? '至少 8 位' : '输入当前主口令',
-    { autocomplete: enable ? 'new-password' : 'current-password' })
+    { autocomplete: enable ? AUTOCOMPLETE_NEW : AUTOCOMPLETE_CURRENT })
   const confirm = enable ? passwordField('确认主口令', '再输一遍') : null
   const msg = msgSlot()
   const submit = el('button', { class: 'btn primary', type: 'submit', form: 'app-lock-form' }, title) as HTMLButtonElement
