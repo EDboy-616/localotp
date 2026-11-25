@@ -1,4 +1,4 @@
-<#
+﻿<#
   导入导出真窗口验收：把 v1.1 的备份通道在真实 WebView2 里端到端跑一遍。
 
   验的是「只有打开界面才能知道」的那几条 —— vitest 与 Rust 契约测试都覆盖不到：
@@ -297,8 +297,8 @@ $shim = @'
 Check 'shim 装好（文件选择与保存对话框改为内存通道 + fetch 外联护栏）' (([string](Eval $shim)) -eq 'shimmed') ''
 $before = CardCount
 Check '库是空的' ($before -eq 0) "cards=$before"
-$emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && document.querySelectorAll('#empty-state button').length === 1")
-Check '空库单主按钮，主界面无备份入口' $emptyChrome ''
+$emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")
+Check '空库可添加或恢复，未显示跨应用导入按钮' $emptyChrome ''
 
 Write-Output ''
 Write-Output '[1] 平台能力：File System Access 与 IPC 通道'
@@ -308,7 +308,7 @@ Check '安全上下文（File System Access 的前置条件）' $secure "isSecur
 $invoke = [string](Eval "typeof (window.__TAURI_INTERNALS__ ? window.__TAURI_INTERNALS__.invoke : undefined)")
 Check 'Tauri IPC 通道可用' ($invoke -eq 'function') "typeof=$invoke"
 Open-Backup
-Check '设置中的备份入口可达且空库未自动建库' (((Text) -match '空库。实际导入并确认时') -and -not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
+Check '设置中的备份入口可达且空库未自动建库' (([bool](Eval "document.querySelector('#btn-restore-snapshot')?.getClientRects().length > 0")) -and -not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
 
 Write-Output ''
 Write-Output '[2] 导入：加密 Aegis vault 走完整 UI 链路'
@@ -379,7 +379,8 @@ Check '库里正好多出一条' ($after -eq ($before + 1)) "before=$before afte
 # 给已入库条目补合成恢复码；后续导出必须排除它，主库仍保留。
 [void](Eval "(()=>{const a=[...document.querySelectorAll('article.entry')][0]; const b=a&&a.querySelector('.more-btn'); if(!b) return 'NOBTN'; b.click(); const e=document.querySelector('[data-action=entry-edit]'); if(e){e.click(); return 'EDIT'} return 'NOEDIT'})()")
 Check '打开编辑表单补恢复码夹具' (WaitFor "document.querySelector('.dialog')?.getAttribute('aria-label') === '编辑条目'" 10 '编辑条目') ''
-[void](SetVal '.dialog textarea' 1 "AbC-0001`nXyZ-0002")
+[void](ClickByText '"^填写恢复码$"')
+[void](SetVal '[data-protected-field=recovery] textarea' 0 "AbC-0001`nXyZ-0002")
 Write-Output ('    ' + (ClickByText '"^\u4fdd\u5b58\u4fee\u6539$"'))
 Check '恢复码夹具随主库保存' (WaitFor "!document.querySelector('.dialog')" 15 '保存修改') ''
 

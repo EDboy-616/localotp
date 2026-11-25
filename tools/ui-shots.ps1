@@ -1,10 +1,10 @@
-<#
+﻿<#
   UI 截图套件（方向 C 大码双栏批）：用 CDP + 临时库把关键界面拍成 PNG，
   供人工视觉评审与像素断言（empty-light.png 的 (10,10) 应为 251,250,247 = --bg #fbfaf7；
   系统深色模式下未解锁仍必须是浅色 —— 首帧主题由 index.html 的 data-theme="light" 钉住）。
 
   覆盖面（≥5 张，全部落在 .zcode/artifacts/ui/）：
-    empty-light.png        空库首屏（空态单主按钮；备份入口在设置内）
+    empty-light.png        空库首屏（可添加首条、从快照恢复）
     add-recovery-hint.png  添加表单：issuer=GitHub + RFC 演示密钥 + 恢复码 textarea + 缺口提醒
     first-master-light.png 首次实际保存触发的极简主口令模态
     first-master-cancel-draft.png 取消主口令后完整草稿恢复
@@ -248,12 +248,12 @@ try {
   Start-Sleep -Seconds 2
   Set-Viewport $Width $Height
 
-  # 1. 空库首屏：无小字、无备份入口、零预置（系统深色下仍由 index.html 钉住浅色）
+  # 1. 空库首屏：添加与恢复入口、零预置（系统深色下仍由 index.html 钉住浅色）
   $t = [string](Eval 'document.body.innerText')
   if ($t -notmatch '库里还没有条目') { throw "首屏不是空库态：$($t.Substring(0, [Math]::Min(120, $t.Length)))" }
-  $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.querySelectorAll('article.entry').length === 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && !document.getElementById('entry-count') && !document.querySelector('.live') && !document.getElementById('foot-path') && document.querySelectorAll('#empty-state button').length === 1")
-  if (-not $emptyChrome) { throw '空库单主按钮/无小字/无备份入口断言失败' }
-  Write-Output '  ok  空库单主按钮，主界面无 count/live/footer 小字与备份入口'
+  $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.querySelectorAll('article.entry').length === 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && !document.getElementById('entry-count') && !document.querySelector('.live') && !document.getElementById('foot-path') && document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")
+  if (-not $emptyChrome) { throw '空库添加与恢复入口或页面布局断言失败' }
+  Write-Output '  ok  空库可添加首条或从备份恢复，主界面无 count/live/footer 小字'
   Shot 'empty-light.png'
 
   # 2. 添加表单：GitHub + RFC 6238 附录 B 演示种子 → 恢复码缺口提醒 + 出码预览

@@ -1,4 +1,4 @@
-<#
+﻿<#
   P4+P5 端到端冒烟：驱动真实 WebView2 窗口，把「只有打开界面才能验」的路径变成断言。
 
   它会：dev server（tauri.conf.json 的 build.devUrl）不在听就自己拉起 pnpm dev，已在听
@@ -311,18 +311,18 @@ try {
   [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
   Start-Sleep -Seconds 2
 
-  # ── 1. 首启空库：零预置、无小字、无备份入口 ──────────────
+  # ── 1. 首启空库：零预置、添加与恢复入口 ──────────────
   $t = Wait-View '库里还没有条目'
   Check '1.1 首屏直接是空列表' ($t -match '验证码' -and $t -match '库里还没有条目') ''
   Check '1.2 没有任何预置条目' ([bool](Eval "document.querySelectorAll('article.entry').length === 0")) ''
   Check '1.3 不显示 count/live/未设防/落盘小字' ([bool](Eval "!document.getElementById('entry-count') && !document.querySelector('.live') && !document.getElementById('unseated-banner') && !document.getElementById('foot-path') && !document.body.innerText.includes('未设防')")) ''
-  Check '1.4 空态只有一个主按钮' ([bool](Eval "document.querySelectorAll('#empty-state button').length === 1 && !!document.getElementById('btn-add-empty')")) ''
-  Check '1.5 主界面与空态都没有备份入口' ([bool](Eval "!document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import')")) ''
+  Check '1.4 空态可添加首条或从备份恢复' ([bool](Eval "document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")) ''
+  Check '1.5 空态不显示完整备份中心或跨应用导入按钮' ([bool](Eval "!document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import')")) ''
   [void](Eval "document.getElementById('btn-settings').click(); 1")
   [void](Wait-Dom "!!document.getElementById('btn-settings-backup')" 10)
   [void](Eval "document.getElementById('btn-settings-backup').click(); 1")
   [void](Wait-Dom "document.getElementById('view-backup')?.hidden === false && document.activeElement?.id === 'backup-title'" 10)
-  Check '1.6 设置备份入口可达且空库文案不冒充已落盘' (((Text) -match '空库。实际导入并确认时') -and -not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
+  Check '1.6 备份中心可直接恢复且未建库' (([bool](Eval "document.querySelector('#btn-restore-snapshot')?.getClientRects().length > 0")) -and -not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
   [void](Eval "document.getElementById('btn-back-entries').click(); 1")
   [void](Wait-Dom "document.getElementById('view-main')?.hidden === false && document.activeElement?.id === 'main-title'" 10)
   Shot '01-empty'
@@ -476,15 +476,19 @@ try {
   [void](SetSettings '0' $false $true $defaultServers)  # 后面几段不再被自动锁打扰
 
   # ── 5b. 详情恢复码数量与高级参数；真实停止/重启进程后仍在 ──
+  [void](Eval "(()=>{const b=document.querySelector('#btn-mask'); if(b.getAttribute('aria-pressed')!=='true') b.click(); return 1})()")
   [void](Eval "document.querySelector('[data-action=entry-detail]').click(); 1")
   [void](Wait-Dom "!!document.querySelector('.dialog[data-detail-id]')" 10)
   Check '5b.1 详情只显示恢复码数量，不回显内容' (((Text) -match '已记录 2 个') -and ((Text) -notmatch 'AbC-0001')) ''
   Check '5b.2 高级参数收进详情' ([bool](Eval "!!document.querySelector('.dialog .detail-adv')")) ''
   [void](Eval "[...document.querySelectorAll('.dialog button')].find(b=>b.textContent.includes('查看 / 编辑恢复码')).click(); 1")
   [void](Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '编辑条目'" 10)
-  Check '5b.2b 详情恢复码入口打开编辑并聚焦恢复码框' ([bool](Eval "document.activeElement === document.querySelectorAll('.dialog textarea')[1]")) ''
-  [void](ClickText '取消')
-  [void](Wait-Dom "!document.querySelector('.dialog')" 10)
+  Check '5b.2b 详情恢复码入口只展开只读恢复码，焦点在框内' ([bool](Eval "document.querySelectorAll('.dialog textarea').length===1 && document.activeElement.matches('[data-protected-field=recovery] textarea[readonly]') && document.activeElement.value.includes('AbC-0001')")) ''
+  Check '5b.2c 遮住验证码后，编辑页的实时预览也只显示遮码' ([bool](Wait-Dom "document.querySelector('#pv-code')?.textContent==='••• •••' && !document.querySelector('.pv').hidden" 10)) ''
+  Check '5b.2d 上锁同步移除主动展开的恢复码和预览' ([bool](Eval "(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'l',ctrlKey:true})); return !document.querySelector('.dialog') && !document.querySelector('#pv-code') && !document.getElementById('view-locked').hidden})()")) ''
+  [void](TypeNth '.gate input[type=password]' 0 $Master)
+  [void](ClickText '^解锁$')
+  [void](Wait-Dom "document.body.innerText.includes('RFC6238 演示')" 90)
   $vaultFile = Join-Path $VaultDir 'vault.lotp'
   $hashBeforeRestart = (Get-FileHash -LiteralPath $vaultFile -Algorithm SHA256).Hash
   Restart-DevExe
@@ -501,7 +505,14 @@ try {
   [void](Eval "(()=>{const a=[...document.querySelectorAll('article.entry')][0]; a.querySelector('.more-btn').click(); return 1})()")
   [void](Eval "document.querySelector('[data-action=entry-edit]').click(); 1")
   [void](Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '编辑条目'" 10)
-  $recovery2Probe = [string](Eval "(()=>{const ns=[...document.querySelectorAll('.dialog textarea')]; const a=(ns[1]?.value||'').split(/\r?\n/); return JSON.stringify({count:ns.length,lens:ns.map(n=>n.value.length),n:a.length,l0:a[0]?.length,l1:a[1]?.length,e0:a[0]==='AbC-0001',e1:a[1]==='XyZ-0002'})})()")
+  Check '5b.3c 普通编辑默认不挂载密钥和恢复码输入框' ([bool](Eval "!document.querySelector('.dialog textarea') && !document.querySelector('.dialog').textContent.includes('AbC-0001')")) ''
+  [void](ClickText '^查看密钥$')
+  Check '5b.3d 主动查看密钥只展开只读密钥' ([bool](Eval "document.querySelector('[data-protected-field=secret] textarea[readonly]')?.value.length===32 && !document.querySelector('[data-protected-field=recovery] textarea')")) ''
+  [void](ClickText '^替换密钥$')
+  Check '5b.3e 替换密钥从空框开始，原值退出页面' ([bool](Eval "document.querySelector('[data-protected-field=secret] textarea:not([readonly])')?.value==='' && !document.querySelector('.dialog textarea[readonly]')")) ''
+  [void](ClickText '^取消替换$')
+  [void](ClickText '^查看恢复码$')
+  $recovery2Probe = [string](Eval "(()=>{const a=document.querySelector('[data-protected-field=recovery] textarea[readonly]').value.split(/\r?\n/); return JSON.stringify({n:a.length,e0:a[0]==='AbC-0001',e1:a[1]==='XyZ-0002'})})()")
   Check '5b.4 重启解锁后恢复码数组逐项相等' ($recovery2Probe -match '"n":2.*"e0":true.*"e1":true') $recovery2Probe
   [void](Eval "document.querySelector('.dialog .dialog-head button').click(); 1")
   [void](Wait-Dom "!document.querySelector('.dialog')" 10)
@@ -512,7 +523,9 @@ try {
   [void](Eval "document.querySelector('[data-action=entry-edit]').click(); 1")
   [void](Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '编辑条目'" 10)
   [void](TypeNth '.dialog input[type=text]' 1 'vector+persist@example.com')
-  [void](TypeNth '.dialog textarea' 1 "AbC-0001`nXyZ-0002`nNew-0003")
+  [void](ClickText '^替换恢复码$')
+  Check '5b.4b2 替换恢复码从空框开始' ([bool](Eval "document.querySelector('[data-protected-field=recovery] textarea:not([readonly])')?.value===''")) ''
+  [void](TypeNth '[data-protected-field=recovery] textarea' 0 "AbC-0001`nXyZ-0002`nNew-0003")
   [void](ClickText '保存修改')
   [void](Wait-Dom "!document.querySelector('.dialog')" 15)
   $hashAfterEdit = (Get-FileHash -LiteralPath $vaultFile -Algorithm SHA256).Hash
@@ -526,7 +539,8 @@ try {
   [void](Eval "(()=>{const a=[...document.querySelectorAll('article.entry')][0]; a.querySelector('.more-btn').click(); return 1})()")
   [void](Eval "document.querySelector('[data-action=entry-edit]').click(); 1")
   [void](Wait-Dom "document.querySelector('.dialog')?.getAttribute('aria-label') === '编辑条目'" 10)
-  $persistProbe = [string](Eval "(()=>{const ins=[...document.querySelectorAll('.dialog input[type=text]')]; const a=document.querySelectorAll('.dialog textarea')[1].value.split(/\r?\n/); return JSON.stringify({account:ins[1]?.value==='vector+persist@example.com',n:a.length,e0:a[0]==='AbC-0001',e1:a[1]==='XyZ-0002',e2:a[2]==='New-0003'})})()")
+  [void](ClickText '^查看恢复码$')
+  $persistProbe = [string](Eval "(()=>{const ins=[...document.querySelectorAll('.dialog input[type=text]')]; const a=document.querySelector('[data-protected-field=recovery] textarea[readonly]').value.split(/\r?\n/); return JSON.stringify({account:ins[1]?.value==='vector+persist@example.com',n:a.length,e0:a[0]==='AbC-0001',e1:a[1]==='XyZ-0002',e2:a[2]==='New-0003'})})()")
   Check '5b.5 第二次真实重启后非敏感字段与恢复码数组仍在' ($persistProbe -match '"account":true.*"n":3.*"e0":true.*"e1":true.*"e2":true') $persistProbe
   [void](Eval "document.querySelector('.dialog .dialog-head button').click(); 1")
   [void](Wait-Dom "!document.querySelector('.dialog')" 10)
@@ -636,11 +650,11 @@ try {
   # 更多菜单 → 编辑：触发器的 aria 状态与菜单项键盘路径均可达。
   [void](Eval "(()=>{const a=[...document.querySelectorAll('article.entry')].find(x=>x.textContent.includes('GitHub')); const b=a&&a.querySelector('.more-btn'); if(!b) return 'NOBTN'; b.focus(); b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true})); return b.getAttribute('aria-expanded')})()")
   Check '8.4b 更多菜单键盘打开并标记 expanded' ([bool](Eval "document.querySelector('[aria-haspopup=menu][aria-expanded=true]') !== null")) ''
-  $editBtn = [string](Eval "(()=>{const b=[...document.querySelectorAll('[role=menuitem]')].find(x=>x.textContent==='编辑'); if(b){b.click(); return 'ok'} return 'NOBTN'})()")
+  $editBtn = [string](Eval "(()=>{const b=document.querySelector('[role=menu]:not([hidden]) [data-action=entry-edit]'); if(b){b.click(); return 'ok'} return 'NOBTN'})()")
   [void](Wait-View '编辑条目' 12)
   $dlg = [string](Eval "(()=>{const d=document.querySelector('.dialog'); return d? d.innerText : ''})()")
   Check '8.5 重开编辑表单存在' (($editBtn -eq 'ok') -and ($dlg -match '\u7f16\u8f91\u6761\u76ee')) "btn=$editBtn"
-  Check '8.6 已 ack 的条目不再显示缺口提醒（恢复码字段仍保留）' (($dlg -match '恢复码（可空') -and ($dlg -notmatch '通常随 2FA 发放恢复码')) ''
+  Check '8.6 已 ack 的条目不再显示缺口提醒（仍可填写恢复码）' (($dlg -match '填写恢复码') -and ($dlg -notmatch '通常随 2FA 发放恢复码')) ''
   Write-Output ("   点击：" + (ClickText '取消'))
   Start-Sleep -Milliseconds 400
   Check '8.7 对话框收起回到列表' ([bool](Eval "document.querySelectorAll('article.entry').length === 2")) ''

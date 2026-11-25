@@ -61,6 +61,7 @@ import { qrToDataUrl } from './qr.js'
 import { autostartPendingAfter, decideAutostartPush } from './autostart.js'
 import { createModalLockGate } from './system-modal.js'
 import { pickFilesNative } from './filepick.js'
+import { prepareSnapshotRestore } from './restore.js'
 import {
   saveBinaryFile as saveBinaryFileCore,
   saveOutcomeText,
@@ -124,7 +125,7 @@ type Tab = 'entries' | 'backup'
 
 type Sheet =
   | { kind: 'add' }
-  | { kind: 'edit'; id: string }
+  | { kind: 'edit'; id: string; openRecovery?: boolean }
   | { kind: 'settings' }
   | { kind: 'detail'; id: string }
   | { kind: 'master' }
@@ -135,7 +136,7 @@ type Sheet =
   | { kind: 'exportAegis' }
   | { kind: 'exportMigration' }
   | { kind: 'exportPlain' }
-  | { kind: 'restoreSnapshot'; bytes: Uint8Array; name: string }
+  | { kind: 'restoreSnapshot'; bytes: Uint8Array; name: string; busy: boolean }
 
 interface PendingDraft {
   payload: VaultPayload
@@ -148,6 +149,8 @@ interface PendingDraft {
 
 let pendingDraft: PendingDraft | null = null
 let firstMasterBusy = false
+// 快照替换要等已经发出的普通保存完成；恢复期间也不能再提交旧条目。
+let writesInFlight = 0
 
 interface CodeCache {
   code: string
@@ -587,13 +590,13 @@ function renderEntries(): void {
   if (list.length === 0) {
     const empty = model.payload !== null && model.payload.entries.length === 0
     if (empty) {
-      // 空库：只给状态与两个下一步，零预置条目、零示例种子。
       host.appendChild(
         el(
           'div', { class: 'empty', id: 'empty-state' },
           el('b', {}, '库里还没有条目'),
           el('div', { class: 'empty-actions' },
             el('button', { class: 'btn primary', id: 'btn-add-empty', onclick: () => openSheet({ kind: 'add' }) }, icon('i-plus'), '添加第一枚验证码'),
+            platform.kind === 'tauri' ? restoreButton('btn-restore-empty', '从备份恢复') : null,
           ),
         ),
       )
@@ -813,11 +816,8 @@ function sheetDetail(id: string): HTMLElement {
 }
 
 function openRecoveryEditor(id: string): void {
-  openSheet({ kind: 'edit', id })
-  window.requestAnimationFrame(() => {
-    const fields = document.querySelectorAll<HTMLTextAreaElement>('.dialog textarea')
-    fields[1]?.focus()
-  })
+  openSheet({ kind: 'edit', id, openRecovery: true })
+  document.querySelector<HTMLTextAreaElement>('.dialog [data-protected-field="recovery"] textarea')?.focus()
 }
 
 function sheetAdvanced(entry: TotpEntry): HTMLElement {
@@ -1091,10 +1091,11 @@ function resumeFirstDraft(): void {
 }
 
 async function persist(next: VaultPayload, opts: { silent?: boolean; rerender?: boolean } = {}): Promise<boolean> {
-  if (!model.payload) return false
+  if (!model.payload || (model.sheet?.kind === 'restoreSnapshot' && model.sheet.busy)) return false
   const epoch = sessionEpoch
   const before = model.payload
   const withStamp: VaultPayload = { ...next, updatedAt: Date.now() }
+  writesInFlight++
   try {
     if (model.vaultExists) {
       await platform.vault.write(withStamp)
@@ -1110,6 +1111,8 @@ async function persist(next: VaultPayload, opts: { silent?: boolean; rerender?: 
   } catch (err) {
     if (!opts.silent) toast(`没能写入：${err instanceof Error ? err.message : String(err)}`, 'err')
     return false
+  } finally {
+    writesInFlight--
   }
 }
 
@@ -1121,6 +1124,8 @@ async function persist(next: VaultPayload, opts: { silent?: boolean; rerender?: 
  * 通道里：注册表只在用户明确保存设置时写一次，不随解锁反复落笔。
  */
 let shellPrefsApplied: ShellPrefsView | null = null
+let shellApplyQueue: Promise<void> = Promise.resolve()
+let savingSettings = false
 
 /**
  * 「开机自启」上一次朝哪个目标写过 OS 且**没成功**（null = 没有待补的尝试）。
@@ -1133,6 +1138,22 @@ let shellPrefsApplied: ShellPrefsView | null = null
  * 判定内核与回归用例：`src/autostart.ts` / `tests/autostart.test.ts`。
  */
 let autostartPending: boolean | null = null
+// 只记本会话成功落到 OS 的值。初次恢复不能根据快照或未成功的自启请求修改注册表。
+let autostartApplied: boolean | null = null
+
+async function setLocalAutostart(stored: boolean, desired: boolean): Promise<string> {
+  const decision = { stored, desired, pending: autostartPending }
+  if (decideAutostartPush(decision) === 'skip') return ''
+  try {
+    await platform.shell.setAutostart(desired)
+    autostartApplied = desired
+    autostartPending = autostartPendingAfter(decision, true)
+    return desired ? '开机自启项已写入并确认。' : '开机自启项已移除并确认。'
+  } catch (err) {
+    autostartPending = autostartPendingAfter(decision, false)
+    throw new Error(`开机自启项未能${desired ? '写入' : '移除'}：${err instanceof Error ? err.message : String(err)}`)
+  }
+}
 
 function currentShellPrefs(): ShellPrefsView | null {
   const s = model.payload?.settings
@@ -1161,6 +1182,13 @@ type ShellPushResult = { status: 'applied' | 'same' | 'no-payload' } | { status:
 async function pushShellSettings(prefsOverride?: ShellPrefsView): Promise<ShellPushResult> {
   const prefs = prefsOverride ?? currentShellPrefs()
   if (!prefs) return { status: 'no-payload' }
+  // 启动、保存、恢复和解锁可能紧邻；按请求顺序比较缓存并应用最后一次偏好。
+  const result = shellApplyQueue.then(() => applyShellPrefs(prefs))
+  shellApplyQueue = result.then(() => {})
+  return result
+}
+
+async function applyShellPrefs(prefs: ShellPrefsView): Promise<ShellPushResult> {
   if (
     shellPrefsApplied &&
     shellPrefsApplied.trayEnabled === prefs.trayEnabled &&
@@ -1175,7 +1203,28 @@ async function pushShellSettings(prefsOverride?: ShellPrefsView): Promise<ShellP
     shellPrefsApplied = prefs
     return { status: 'applied' }
   } catch (err) {
+    // 托盘可能已切换，热键才失败；此时旧缓存也不能再证明 OS 仍用原配置。
+    shellPrefsApplied = null
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** 只在首次快照建库成功后执行。本机未成功改过自启时，重置期望即可。 */
+async function applyNewVaultDefaults(settings: VaultSettings): Promise<string[]> {
+  savingSettings = true
+  try {
+    autostartPending = null
+    const previous = autostartApplied
+    const autoFault = previous !== null && previous !== settings.autostartEnabled
+      ? setLocalAutostart(previous, settings.autostartEnabled).then(() => '', (e: Error) => e.message)
+      : ''
+    const pushed = await pushShellSettings(settings)
+    const faults = pushed.status === 'failed' ? [`托盘或热键：${pushed.error}`] : []
+    const error = await autoFault
+    if (error) faults.push(error)
+    return faults
+  } finally {
+    savingSettings = false
   }
 }
 
@@ -1324,6 +1373,7 @@ function installFocusTrap(scrim: HTMLElement): void {
 }
 
 function openSheet(sheet: Sheet, trigger?: HTMLElement | null): void {
+  stopPreviewTimer()
   model.sheet = sheet
   const host = $('dialog-host')
   if (!host) return
@@ -1333,7 +1383,7 @@ function openSheet(sheet: Sheet, trigger?: HTMLElement | null): void {
     sheet.kind === 'add'
       ? sheetAdd(null)
       : sheet.kind === 'edit'
-        ? sheetEdit(sheet.id)
+        ? sheetEdit(sheet.id, sheet.openRecovery)
         : sheet.kind === 'settings'
           ? sheetSettings()
           : sheet.kind === 'detail'
@@ -1353,7 +1403,7 @@ function openSheet(sheet: Sheet, trigger?: HTMLElement | null): void {
                       : sheet.kind === 'exportPlain'
                         ? sheetExportPlain()
                         : sheet.kind === 'restoreSnapshot'
-                          ? sheetRestoreSnapshot(sheet.bytes, sheet.name)
+                          ? sheetRestoreSnapshot(sheet)
                           : sheetDelete(sheet.id)
   if (sheet.kind === 'detail' && body instanceof HTMLElement) body.dataset.detailId = sheet.id
   const scrim = el(
@@ -1377,7 +1427,7 @@ function replaceDialogContent(body: HTMLElement): void {
 }
 
 function requestCloseDialog(): void {
-  if (firstMasterBusy) return
+  if (firstMasterBusy || (model.sheet?.kind === 'restoreSnapshot' && model.sheet.busy)) return
   if (model.sheet?.kind === 'firstMaster') resumeFirstDraft()
   else closeDialog()
 }
@@ -1551,11 +1601,54 @@ function passwordField(
 }
 
 // —— 添加 / 编辑 ——
-function sheetAdd(entry: TotpEntry | null): HTMLElement {
+/** 已存值仅在查看时放入只读框；替换框只接收本次输入，留空会沿用原值。 */
+function storedField(
+  replacement: Field, kind: 'secret' | 'recovery', label: string, saved: string, status: string,
+  open = false, clearOnSave?: HTMLInputElement,
+): HTMLElement {
+  const content = el('div', { id: fieldId('protected') })
+  const view = el('button', { class: 'btn small', type: 'button', 'aria-controls': content.id })
+  const replace = el('button', { class: 'btn small', type: 'button', 'aria-controls': content.id })
+  const group = el('div', { class: 'protected-field', role: 'group', 'aria-label': label, 'data-protected-field': kind },
+    el('div', { class: 'protected-controls' }, el('strong', {}, label), el('span', {}, status), view, replace), content)
+  let mode: 'hidden' | 'view' | 'replace' = 'hidden'
+  function render(next: typeof mode, focus = true): void {
+    const hadReplacement = replacement.input.value !== ''
+    replacement.input.value = ''
+    content.replaceChildren()
+    mode = next
+    view.hidden = !saved || mode === 'replace'
+    view.textContent = mode === 'view' ? `收起${label}` : `查看${label}`
+    view.setAttribute('aria-expanded', String(mode === 'view'))
+    replace.textContent = mode === 'replace' ? '取消替换' : `${saved ? '替换' : '填写'}${label}`
+    replace.setAttribute('aria-label', mode === 'replace' ? `取消替换${label}` : replace.textContent)
+    replace.setAttribute('aria-expanded', String(mode === 'replace'))
+    if (mode === 'view') {
+      const shown = area(`已存${label}`, '', { readonly: true, rows: '2', spellcheck: 'false', autocomplete: 'off' })
+      shown.input.value = saved
+      content.append(shown.node)
+      if (focus) shown.input.focus()
+    } else if (mode === 'replace') {
+      content.append(replacement.node)
+      if (focus) replacement.input.focus()
+    }
+    if (hadReplacement) replacement.input.dispatchEvent(new Event('input'))
+  }
+  view.addEventListener('click', () => render(mode === 'view' ? 'hidden' : 'view'))
+  replace.addEventListener('click', () => render(mode === 'replace' ? 'hidden' : 'replace'))
+  clearOnSave?.addEventListener('change', () => {
+    render('hidden')
+    group.hidden = clearOnSave.checked
+  })
+  render(open ? (saved ? 'view' : 'replace') : 'hidden', false)
+  return group
+}
+
+function sheetAdd(entry: TotpEntry | null, openRecovery = false): HTMLElement {
   const f = {
     issuer: field('名称（如 GitHub）', entry?.issuer ?? '', { placeholder: 'GitHub' }),
     account: field('账号（可空）', entry?.accountName ?? '', { placeholder: 'you@example.com' }),
-    secret: area(entry ? '密钥（Base32，留空=不改）' : '密钥或 otpauth:// 链接', entry ? entry.secretBase32 : '', {
+    secret: area(entry ? '新密钥（留空保留原值）' : '密钥或 otpauth:// 链接', '', {
       placeholder: 'otpauth://totp/GitHub:you@example.com?secret=...&issuer=GitHub\n或只填 GEZDGNBVGY3TQOJQ...',
       rows: entry ? '2' : '3',
     }),
@@ -1563,7 +1656,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
     digits: numberField('位数', entry?.digits ?? 6, MIN_DIGITS, MAX_DIGITS),
     period: numberField('周期（秒）', entry?.period ?? 30, 1, 3600),
     epoch: numberField('起点 T0（Unix 秒）', entry?.epoch ?? 0, -2_147_483_648, 2_147_483_647),
-    recovery: area('恢复码（可空，一行一个）', entry?.recoveryCodes ?? '', {
+    recovery: area(entry ? '新恢复码（一行一个，留空保留原值）' : '恢复码（可空，一行一个）', '', {
       rows: '2',
       placeholder: '一行一个，按原样保存',
       autocomplete: 'off',
@@ -1573,7 +1666,10 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
   const clearRecovery = el('input', { type: 'checkbox', id: 'clear-recovery' }) as HTMLInputElement
   const clearRecoveryRow = el('label', { class: 'check-row', for: 'clear-recovery', hidden: !entry?.recoveryCodes }, clearRecovery, el('span', {}, '清除已存恢复码'))
   const msg = msgSlot()
-  const preview = el('div', { class: 'pv', hidden: true }, el('div', { class: 'pv-code mono', id: 'pv-code' }, '······'), el('div', { class: 'pv-cap', id: 'pv-cap' }, ''))
+  const previewCode = el('div', { class: 'pv-code mono', id: 'pv-code' }, '······')
+  const previewCaption = el('div', { class: 'pv-cap', id: 'pv-cap' })
+  const preview = el('div', { class: 'pv', hidden: true }, previewCode, previewCaption)
+  let previewRevision = 0
 
   // 恢复码缺口提醒（v1.1 第 4 项）：非阻塞一行提示，渲染在 issuer 字段正下方，
   // 可点「知道了，不再提醒」关闭 —— 不挡表单、不禁用保存、不进 toast/横幅/抽屉。
@@ -1617,6 +1713,8 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
   }
 
   const updatePreview = (): void => {
+    if (!preview.isConnected) return
+    const revision = ++previewRevision
     refreshHint()
     // 编辑态密钥留空 = 沿用库里已有密钥：预览照常出码并标注来源，改名称也能核对码
     const raw = f.secret.input.value
@@ -1648,12 +1746,14 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
       const now = trustedNowMs(model.clock, Date.now())
       try {
         const code = await totpAtStep(parsed.uri.secret, timeStep(now, period, epoch), digits, algo)
-        ;($('pv-code') as HTMLElement).textContent = groupCode(code)
-        ;($('pv-cap') as HTMLElement).textContent = `${algo} · ${digits} 位 · ${period}s · 剩 ${secondsRemaining(now, period, epoch)}s${useUri ? '（参数取自链接）' : editingKeep ? '（使用已存密钥）' : ''}`
+        if (revision !== previewRevision || !preview.isConnected) return
+        previewCode.textContent = model.mask ? '••• •••' : groupCode(code)
+        previewCaption.textContent = `${algo} · ${digits} 位 · ${period}s · 剩 ${secondsRemaining(now, period, epoch)}s${useUri ? '（参数取自链接）' : editingKeep ? '（使用已存密钥）' : ''}`
         preview.hidden = false
         msg.classList.add(parsed.uri.warnings.length ? 'warn' : 'ok')
         msg.textContent = parsed.uri.warnings.join('\n') || '解析成功'
       } catch (err) {
+        if (revision !== previewRevision || !preview.isConnected) return
         preview.hidden = true
         msg.classList.add('err')
         msg.textContent = err instanceof Error ? err.message : String(err)
@@ -1664,7 +1764,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
 
   f.secret.input.addEventListener('input', updatePreview)
   f.issuer.input.addEventListener('input', refreshHint)
-  if (entry) updatePreview()
+  if (entry) queueMicrotask(updatePreview)
 
   const form = el(
     'form',
@@ -1767,11 +1867,14 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
     // 最常见路径「粘贴链接」放第一位；实时预览跟在密钥框正下方，反馈与输入同位
     f.issuer.node,
     f.account.node,
-    f.secret.node,
+    entry ? storedField(f.secret, 'secret', '密钥', entry.secretBase32, '已设置') : f.secret.node,
     preview,
     msg,
     hintRow,
-    f.recovery.node,
+    entry
+      ? storedField(f.recovery, 'recovery', '恢复码', entry.recoveryCodes ?? '',
+          entry.recoveryCodes ? `已保存 ${recoveryCodeCount(entry)} 行` : '未保存', openRecovery, clearRecovery)
+      : f.recovery.node,
     clearRecoveryRow,
     el(
       'div',
@@ -1794,10 +1897,10 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
   }
 }
 
-function sheetEdit(id: string): HTMLElement {
+function sheetEdit(id: string, openRecovery = false): HTMLElement {
   const entry = model.payload?.entries.find((e) => e.id === id) ?? null
   if (!entry) return dialogShell('编辑条目', '', el('p', { class: 'msg' }, '这条已经不在了。'))
-  return sheetAdd(entry)
+  return sheetAdd(entry, openRecovery)
 }
 
 // —— 删除 ——
@@ -1892,7 +1995,12 @@ function sheetSettings(): HTMLElement {
     {
       class: 'btn primary',
       type: 'button',
-      onclick: () =>
+      onclick: () => {
+        if (savingSettings) {
+          msg.textContent = '正在应用本机设置，请稍后再保存。'
+          return
+        }
+        savingSettings = true
         void (async () => {
           if (!model.payload) return
           const list = servers.input.value
@@ -1943,26 +2051,11 @@ function sheetSettings(): HTMLElement {
           // 库里那份在上一步 persist 里已经变成 next 了，拿它当基准会让第一次失败变成永久失败：
           // 重开面板什么也没改再保存 → next === 库值 → 判「没变化」→ 静默跳过 → 报「已保存。」
           // 而注册表从头到尾没被碰过。判定内核见 src/autostart.ts（有纯单测）。
-          const autostartDecision = {
-            stored: s.autostartEnabled,
-            desired: next.autostartEnabled,
-            pending: autostartPending,
-          }
           let autostartNote = ''
-          if (decideAutostartPush(autostartDecision) === 'write') {
-            try {
-              await platform.shell.setAutostart(next.autostartEnabled)
-              autostartPending = autostartPendingAfter(autostartDecision, true)
-              autostartNote = next.autostartEnabled ? '开机自启项已写入并确认。' : '开机自启项已移除并确认。'
-            } catch (err) {
-              // 待补记账必须留下：下一次保存（哪怕什么都没改）会重试写注册表，而不是
-              // 静默跳过再报一次「已保存」
-              autostartPending = autostartPendingAfter(autostartDecision, false)
-              faults.push(
-                `开机自启项未能${next.autostartEnabled ? '写入' : '移除'}：` +
-                  `${err instanceof Error ? err.message : String(err)}`,
-              )
-            }
+          try {
+            autostartNote = await setLocalAutostart(s.autostartEnabled, next.autostartEnabled)
+          } catch (err) {
+            faults.push(err instanceof Error ? err.message : String(err))
           }
           // （desired !== stored 时 decideAutostartPush 必然回 'write'，不存在"要求改了却被
           //  跳过"的分支；待补记账只在尝试失败时留下 —— 两条路径都有纯单测兜着）
@@ -1979,9 +2072,10 @@ function sheetSettings(): HTMLElement {
           renderTimebase()
           // 存一次不必再点关闭：600ms 后自动收起（若用户已转去别的对话框则不抢）
           window.setTimeout(() => {
-            if (model.sheet?.kind === 'settings') closeDialog()
+            if (save.isConnected && model.sheet?.kind === 'settings') closeDialog()
           }, 600)
-        })(),
+        })().finally(() => { savingSettings = false })
+      },
     },
     '保存设置',
   )
@@ -2205,7 +2299,7 @@ function sheetFirstMaster(): HTMLElement {
       })()
     },
   }, master.node, confirm.node, msg)
-  return dialogShell('设置主口令', '至少 8 位。主口令只在本机用于解开保管库，本机不保存、也无法找回；忘记后只能靠完整 .lotp 快照恢复。建议用一长串好记的话。', form,
+  return dialogShell('设置主口令', '请设置至少 8 位的主口令。主口令无法找回。恢复备份时，仍需输入创建那份快照时使用的主口令。', form,
     el('div', { class: 'actions' }, cancel, submit),
   )
 }
@@ -2405,8 +2499,17 @@ async function exportSnapshot(): Promise<void> {
   }
 }
 
+function restoreButton(id: string, label = '从快照恢复…'): HTMLElement {
+  return el('button', { class: 'btn small', id, onclick: () => void openRestoreSnapshot() },
+    icon('i-import'), label)
+}
+
 async function openRestoreSnapshot(): Promise<void> {
+  const epoch = sessionEpoch
+  const tab = model.tab
+  const canOpen = (): boolean => sessionIsCurrent(epoch) && !model.sheet && model.tab === tab
   const picked = await pickFilesNative(modalGate, '.lotp,application/octet-stream', false)
+  if (!canOpen()) return
   model.lastActivity = Date.now()
   if (!picked.ok) {
     if (picked.error) toast(`选不了快照：${picked.error}`, 'err')
@@ -2417,63 +2520,112 @@ async function openRestoreSnapshot(): Promise<void> {
   try {
     bytes = new Uint8Array(await file.arrayBuffer())
   } catch {
-    toast(`读不出「${file.name}」的内容`, 'err')
+    if (canOpen()) toast(`读不出「${file.name}」的内容`, 'err')
     return
   }
-  openSheet({ kind: 'restoreSnapshot', bytes, name: file.name })
+  if (canOpen()) openSheet({ kind: 'restoreSnapshot', bytes, name: file.name, busy: false })
 }
 
-function sheetRestoreSnapshot(bytes: Uint8Array, name: string): HTMLElement {
+function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>): HTMLElement {
+  const existing = model.vaultExists
+  const confirmedDestination = model.payload
   const master = passwordField('快照的主口令', '解开这份 .lotp 时用的口令', { autocomplete: 'current-password' })
   const msg = msgSlot()
-  const submit = el('button', { class: 'btn primary', type: 'submit', form: 'restore-snapshot-form' }, '替换并恢复') as HTMLButtonElement
+  const action = existing ? '替换并恢复' : '恢复到本机'
+  const submit = el('button', { class: 'btn primary', type: 'submit', form: 'restore-snapshot-form' }, action) as HTMLButtonElement
+  const cancel = el('button', { class: 'btn', type: 'button', onclick: () => requestCloseDialog() }, '取消') as HTMLButtonElement
   const form = el('form', {
     id: 'restore-snapshot-form',
     onsubmit: (ev: Event) => {
       ev.preventDefault()
-      if (submit.disabled) return
+      if (sheet.busy || model.sheet !== sheet || !model.payload || submit.closest('.closing')) return
+      if (model.payload !== confirmedDestination || model.vaultExists !== existing) {
+        msg.className = 'msg err'
+        msg.textContent = '本机条目或设置已改变，请取消后重新打开快照，确认当前库再恢复。'
+        return
+      }
       if (master.input.value.length === 0) {
         msg.className = 'msg err'
         msg.textContent = '请输入这份快照的主口令。'
         return
       }
-      submit.disabled = true
+      if (writesInFlight > 0 || savingSettings) {
+        msg.className = 'msg err'
+        msg.textContent = '正在保存本机更改，请稍后再点恢复。'
+        return
+      }
+      const epoch = sessionEpoch
+      const current = (): boolean => sessionIsCurrent(epoch) && model.sheet === sheet
+      const destination = existing ? model.payload : null
+      const passphrase = master.input.value
+      master.input.value = ''
+      sheet.busy = true
+      master.input.disabled = cancel.disabled = submit.disabled = true
       submit.textContent = '正在校验快照…'
       msg.className = 'msg'
       msg.textContent = ''
       void (async () => {
         try {
-          const payload = await platform.restoreSnapshot(bytes, master.input.value)
+          const snapshot = await platform.restoreSnapshot(sheet.bytes, passphrase)
+          if (!current()) return
           const status = await platform.vault.status()
-          if (!status.exists && status.state === 'absent') {
-            // 空库：用快照自己的口令建库，恢复后口令就是快照那一份。
-            await platform.vault.init(master.input.value, payload)
-          } else {
-            // 已有库：只写回条目内容，当前库口令不变；写回路径会自动留 .bak。
-            await platform.vault.write(payload)
-          }
-          master.input.value = ''
+          if (!current()) return
+          const payload = prepareSnapshotRestore(snapshot, destination, status)
+          // 以用户确认时的目标决定写入方式；init 原子拒绝并发建库，不能改走覆盖。
+          if (existing) await platform.vault.write(payload)
+          else await platform.vault.init(passphrase, payload)
+          if (!current()) return
+          // 同 id 的条目也可能换了种子。在途算码、旧缓存与显示状态到此失效。
+          sessionEpoch++
+          model.codes.clear()
+          model.revealed.clear()
+          model.query = ''
+          const search = $('search') as HTMLInputElement | null
+          if (search) search.value = ''
           model.payload = payload
           model.vaultExists = true
+          model.lastActivity = Date.now()
+          const restoredEpoch = sessionEpoch
+          let shellFaults: string[] = []
+          if (!existing) {
+            submit.textContent = '正在应用本机默认设置…'
+            shellFaults = await applyNewVaultDefaults(payload.settings).catch((err: unknown) => [String(err)])
+          }
+          if (!sessionIsCurrent(restoredEpoch) || model.sheet !== sheet) {
+            // 同步期间用户已上锁，保留锁屏；通知中只需说明如何重试。
+            if (shellFaults.length && model.view === 'locked') {
+              toast('快照已恢复。本机设置待重试，请解锁后打开设置并点「保存设置」。', 'warn')
+            }
+            return
+          }
           teardownDialogImmediately()
+          showPage('entries')
           renderAll()
-          toast('已从快照恢复；当前库自动留有一份 .bak', 'ok')
+          if (shellFaults.length) {
+            toast(`快照已恢复并建立本机保管库。本机设置待重试：${shellFaults.join('；')}。请打开设置并点「保存设置」。`, 'warn')
+          } else {
+            toast(existing ? '已从快照恢复；原库已备份为 vault.lotp.bak。' : '已从快照恢复并建立本机保管库。', 'ok')
+          }
         } catch (err) {
-          master.input.value = ''
-          submit.disabled = false
-          submit.textContent = '替换并恢复'
+          if (!current()) return
+          sheet.busy = false
+          master.input.disabled = cancel.disabled = submit.disabled = false
+          submit.textContent = action
           msg.className = 'msg err'
-          msg.textContent = `恢复失败：${err instanceof Error ? err.message : String(err)}；当前库没有被改动。`
+          msg.textContent = `恢复失败：${err instanceof Error ? err.message : String(err)}`
+          master.input.focus()
         }
       })()
     },
   }, master.node, msg)
-  return dialogShell('从快照恢复', `文件：${name}。这会替换当前库里的全部条目（旧库自动留一份 .bak）。`,
+  return dialogShell('从快照恢复', `文件：${sheet.name}。请输入创建这份快照时使用的主口令。`,
     el('div', { class: 'warn-note' }, icon('i-alert'),
-      el('span', {}, '空库时会用这份快照的主口令重新建库；已有库则保留当前主口令，只替换条目内容。恢复码只存在于完整 .lotp 快照里，Aegis / 迁移 / otpauth 导出文件不能当恢复来源。')),
+      el('span', {}, existing
+        ? `快照中的验证码条目及恢复码将替换本机现有的 ${model.payload?.entries.length ?? 0} 条记录。本机设置与当前主口令会保留，替换前的库将保存在 vault.lotp.bak。`
+        : '将在本机建立保管库，并恢复快照中的验证码条目及恢复码。新库使用快照的主口令和本机默认设置。')),
     form,
     el('div', { class: 'actions' },
-      el('button', { class: 'btn', type: 'button', onclick: () => requestCloseDialog() }, '取消'),
+      cancel,
       submit,
     ),
   )
@@ -2497,7 +2649,7 @@ function renderBackup(): void {
         { class: 'lede' },
         persistentVault
           ? '完整 .lotp 快照是唯一含恢复码的无损备份，建议导出到另一块盘。下面的通道负责跨 App 进出，导出会排除恢复码。'
-          : platform.kind === 'tauri' ? '空库。实际导入并确认时，将先设置主口令并加密保存。' : '浏览器内存演示：没有 .lotp 快照，不加密、不落盘，刷新或关闭页面即丢失。',
+          : platform.kind === 'tauri' ? '已有 LocalOTP 的 .lotp 快照，可以直接恢复。其他验证器的备份可从下方导入。' : '浏览器内存演示：没有 .lotp 快照，不加密、不落盘，刷新或关闭页面即丢失。',
       ),
     ),
   )
@@ -2520,8 +2672,7 @@ function renderBackup(): void {
     const statusLine = el('div', { class: 'backup-status', id: 'backup-status' }, backupStatusText())
     const exportBtn = el('button', { class: 'btn small', id: 'btn-export-snapshot', title: '把整份加密库另存为 .lotp 文件' }, icon('i-export'), '导出加密快照…')
     exportBtn.addEventListener('click', () => void exportSnapshot())
-    const restoreBtn = el('button', { class: 'btn small', id: 'btn-restore-snapshot', title: '从一份完整 .lotp 快照恢复条目' }, icon('i-import'), '从快照恢复…')
-    restoreBtn.addEventListener('click', () => void openRestoreSnapshot())
+    const restoreBtn = restoreButton('btn-restore-snapshot')
     const markBtn = el('button', { class: 'link-btn', id: 'btn-mark-backup', title: '走下载兜底时，确认文件已保存后再手动标记' }, '标记为已备份')
     markBtn.addEventListener('click', () => {
       platform.markBackup()
@@ -2547,6 +2698,8 @@ function renderBackup(): void {
     void platform.vaultPath().then((p) => {
       pathText.textContent = p ?? '浏览器模式：没有落盘文件'
     })
+  } else if (platform.kind === 'tauri') {
+    host.appendChild(restoreButton('btn-restore-snapshot', '从备份恢复'))
   } else {
     host.appendChild(
       el(
@@ -2556,9 +2709,7 @@ function renderBackup(): void {
         el(
           'span',
           {},
-          platform.kind === 'tauri'
-            ? '空库。实际导入并确认时，将先设置主口令并加密保存。'
-            : '浏览器内存演示：没有 .lotp 快照，刷新或关闭页面即丢失。',
+          '浏览器内存演示：没有 .lotp 快照，刷新或关闭页面即丢失。',
         ),
       ),
     )

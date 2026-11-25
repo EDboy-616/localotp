@@ -2,6 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 修复
+
+- Windows 首次启动可直接从完整 `.lotp` 快照恢复账号和恢复码。新库采用默认设置；已有库保留本机设置和当前主口令，并在替换前说明会覆盖的条目数量。
+- 编辑条目默认收起已有密钥与恢复码，改名时保留原值。查看或替换可分别操作，编辑预览遵守列表的遮码选择。
+- 首次设置主口令时明确说明恢复快照仍需快照原口令。列表的「更多操作」按钮补全三点图标。
+
 ## [0.5.0] — 2026-11-25（仅 Windows x86_64）
 
 本版在方向 C「大码双栏」基础上，将桌面端改为**首次实际保存即建立加密保管库**，并新增条目恢复码、极简主界面与设置内备份迁移。`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 均保持 `0.5.0`。算法、KDF、AES-GCM、LOTP1 布局、`VAULT_VERSION=1` 与普通更新的 `write_atomic` 语义未改；首次建库另加并发互斥与不覆盖发布。**已于 2026-11-25 发布 v0.5.0：tag `v0.5.0` + GitHub Release，产物仅 Windows x86_64（NSIS / 中文 MSI / 免安装 exe），三项 Authenticode 均 `NotSigned`。**

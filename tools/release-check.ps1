@@ -1,4 +1,4 @@
-<#
+﻿<#
   正式构建（release）专项体检 —— 和 tools/smoke.ps1 的区别：
 
   · smoke.ps1 打的是 dev/debug 实例，库在临时目录（靠只有 debug 构建才认的
@@ -144,9 +144,9 @@ try {
   Check '2.1 首屏直接是空列表' ($t -match '库里还没有条目') ($t.Substring(0, [Math]::Min(120, $t.Length)))
   Check '2.2 不显示未设防/内存小字' ($t -notmatch '未设防|条目只存在内存') ''
   Check '2.3 没有残留占位' ($t -notmatch '正在初始化') ''
-  Check '2.4 空态只有添加主按钮' ([bool](Eval "document.querySelectorAll('#empty-state button').length === 1")) ''
+  Check '2.4 空态提供添加与恢复' ([bool](Eval "document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")) ''
   $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('entry-count')")
-  Check '2.5 空库无备份入口与计数小字' $emptyChrome ''
+  Check '2.5 空库首屏保留精简页脚' $emptyChrome ''
   [void](Eval "document.getElementById('btn-settings').click(); 1")
   for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ([bool](Eval "!!document.getElementById('btn-settings-backup')")) { break } }
   Check '2.6 空库时设置备份入口可达且仍未建库' (([bool](Eval "!!document.getElementById('btn-settings-backup')")) -and (-not (Test-Path $vault))) ''
