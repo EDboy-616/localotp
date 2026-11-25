@@ -1,37 +1,192 @@
+<div align="center">
+
+<img src="src-tauri/icons/128x128.png" width="96" alt="LocalOTP" />
+
 # LocalOTP
 
-> 离线、本地、加密的 TOTP 验证码器。
+### 离线、本地、加密的 TOTP 验证码器
 
-![LocalOTP 主界面](docs/assets/app.png)
+**验证码只保存在你的设备上。断网也能出码，不注册、不上传、不同步。**
 
-LocalOTP 把网页登录用的两步验证码集中放在本机。断网也能出码，数据加密保存在本机；第一次保存时设置主口令，之后重启软件，解锁即可继续使用。
+<br/>
 
-**当前版本：0.5.0（尚未发布安装包）**
+[![Version](https://img.shields.io/badge/version-v0.5.0%20unreleased-D4A72C?style=for-the-badge&logo=semantic-release&logoColor=white)](CHANGELOG.md)
+[![CI](https://img.shields.io/badge/CI-passing-2E7D32?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/EDboy-616/localotp/actions/workflows/verify.yml)
+[![Windows](https://img.shields.io/badge/Windows-current%20platform-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#-平台状态)
+[![License](https://img.shields.io/badge/license-MIT-7C3AED?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](#-license)
 
-## 功能
+[![Tauri](https://img.shields.io/badge/Tauri-2-24C1E0?style=for-the-badge&logo=tauri&logoColor=white)](#-架构)
+[![Rust](https://img.shields.io/badge/Rust-store-000000?style=for-the-badge&logo=rust&logoColor=white)](#-架构)
+[![TypeScript](https://img.shields.io/badge/TypeScript-core-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](#-架构)
+[![AES-256-GCM](https://img.shields.io/badge/AES--256--GCM-0F766E?style=for-the-badge&logo=letsencrypt&logoColor=white)](#-数据与安全)
 
-- **大码双栏**：验证码一眼可见，点击即复制。
-- **本地加密保管**：种子、恢复码和设置保存在本机加密库中。
-- **首次保存即加密**：添加、编辑或导入后设置主口令，候选内容直接加密落盘。
-- **恢复码保管**：每个条目可记录一行一个的恢复码，随主库加密保存。
-- **离线出码**：不依赖网络；校时失败时使用本机时钟或上次偏移。
-- **导入与备份**：支持 Aegis、Google Authenticator 迁移链接和本地二维码图片。
-- **托盘与热键**：可隐藏到托盘、开机自启、全局热键唤出。
-- **跨平台内核**：Rust 保管层与 TypeScript 核心可复用到 macOS、Android 和 iOS。
+<br/>
 
-## 开始使用
+[快速开始](#-快速开始) · [功能](#-功能) · [数据与安全](#-数据与安全) · [更新日志](CHANGELOG.md) · [开发交接](HANDOFF.md)
 
-### Windows
+</div>
 
-0.5.0 正式安装包尚未发布。当前可从源码运行：
+---
+
+LocalOTP 把网页登录用的两步验证码集中放在本机。第一次保存时设置主口令，之后重启软件，解锁即可继续使用。主界面采用「大码双栏」：验证码、剩余秒数和复制操作始终在同一视野内。
+
+当前版本为 **0.5.0，尚未发布安装包**。Windows 桌面端已具备完整使用闭环；macOS、Android 与 iOS 目前只验证了可复用 Rust 内核，不代表移动应用已经可用。
+
+<div align="center">
+
+<img src="docs/assets/app.png" width="900" alt="LocalOTP 主界面：大码双栏、搜索、条目详情与倒计时" />
+
+</div>
+
+---
+
+## ✨ 功能
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### 🔐 本地加密保管
+
+- 首次实际保存时设置主口令
+- AES-256-GCM 加密本机保管库
+- scrypt 派生密钥
+- 条目、恢复码与设置一起加密
+
+</td>
+<td width="33%" valign="top">
+
+### ⚡ 大码出码
+
+- 大码双栏，点击即复制
+- 独立倒计时与时间轨
+- 支持 SHA1 / SHA256 / SHA512
+- 支持 6–8 位与自定义周期
+
+</td>
+<td width="33%" valign="top">
+
+### 📦 导入与备份
+
+- Aegis JSON 导入
+- Google Authenticator 迁移链接
+- 本地二维码图片识别
+- 完整 `.lotp` 加密快照
+
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
+
+### 🛡 恢复码保管
+
+- 每个条目可记录恢复码
+- 恢复码随主库加密保存
+- 跨应用导出明确排除
+- 完整备份才包含恢复码
+
+</td>
+<td width="33%" valign="top">
+
+### 🖥 桌面壳层
+
+- 托盘与关窗到托盘
+- 当前用户开机自启
+- 全局热键唤出
+- 空闲、失焦与隐藏时锁定
+
+</td>
+<td width="33%" valign="top">
+
+### 🌙 离线优先
+
+- 出码路径不依赖网络
+- 校时失败只降级提示
+- 支持浅色、深色、跟随系统
+- 无遥测、统计或崩溃上报
+
+</td>
+</tr>
+</table>
+
+---
+
+## 📊 平台状态
+
+| 平台 | 状态 | 说明 |
+|---|---|---|
+| **Windows** | **当前主要开发平台** | Tauri 桌面端、加密保管库、托盘、自启、热键与安装包 |
+| **macOS** | 内核已验证 | Rust 保管层与 TypeScript 核心可复用，尚未发布桌面应用 |
+| **Android** | 仅内核检查 | `lotp-store` 与 `lotp-aegis` 已通过多 target 编译检查，移动应用未动工 |
+| **iOS** | 仅内核检查 | 同上；需要 Apple 工具链与签名后才能发布 |
+
+> 手机端的既定方向是复用 `src/core/` 与 Rust 保管内核，只做出码器，不做密码管理器。
+
+---
+
+## 🖼 界面与交互
+
+- **大码双栏**：宽窗双列、窄窗单列，验证码保持 39–43px 的视觉优先级。
+- **详情独立模态**：密钥显隐、备注、高级参数、复制、置顶、编辑与删除集中在详情中。
+- **备份退为进阶入口**：主界面只保留出码必需操作，备份与迁移位于设置内。
+- **键盘与可访问性**：原生按钮、完整焦点环、模态焦点循环、背景 `inert`、可见焦点回退。
+- **触控命中区**：窄屏页脚与图标按钮保持至少 44px 的可点击区域。
+
+---
+
+## 🔒 数据与安全
+
+| 机制 | 行为 |
+|---|---|
+| 主库加密 | AES-256-GCM；主口令经 scrypt 派生密钥，KDF 参数纳入 AAD |
+| 首次保存即加密 | 添加、编辑或导入确认时直接生成密文落盘，不先写内存再补存 |
+| 原子写与备份 | 临时文件、原子发布与 `.bak` 轮换；首次建库使用独占创建与不覆盖发布 |
+| 恢复码 | 一行一个，仅随完整加密 `.lotp` 保存，不进入日志、搜索或跨应用导出 |
+| 跨应用导出 | Aegis / Google 迁移 / otpauth 不包含恢复码，导出前会明确提示受影响条目 |
+| 剪贴板 | 复制后默认 15 秒自动覆盖，可调整；读取失败时仍执行覆盖 |
+| 网络边界 | 出码永不依赖网络；除可手动触发的校时外，不发起产品网络请求 |
+| 遥测边界 | 无账号、无云同步、无统计、无崩溃上报、无找回后门 |
+
+数据文件位置：
+
+```text
+%APPDATA%\dev.localotp.desktop\vault.lotp
+```
+
+> **主口令无法找回。** 恢复码是站点提供的备用登录码，不能解密主库；请使用足够强且只用于 LocalOTP 的主口令。
+
+---
+
+## 🚀 快速开始
+
+### 环境要求
+
+- Windows 10 / 11
+- Node.js 24.x
+- pnpm 11.x
+- Rust stable（含 `rustfmt`、`clippy`）
+- Microsoft Edge WebView2 Runtime
+
+### 从源码运行
+
+在 PowerShell 7 中执行：
 
 ```powershell
-git clone git@github.com:EDboy-616/localotp.git
+git clone https://github.com/EDboy-616/localotp.git
 cd localotp
 pnpm install
 pnpm check:env
 pnpm tauri dev
 ```
+
+### 构建正式安装包
+
+```powershell
+pnpm verify
+pnpm tauri build
+```
+
+产物包括 NSIS 安装包、中文 MSI 与免安装 exe。正式构建只使用 `pnpm tauri build`，不要用 `cargo build --release` 代替。
 
 ### 第一次使用
 
@@ -41,35 +196,64 @@ pnpm tauri dev
 4. 保存成功后，条目已加密写入本机。
 5. 下次启动时，输入主口令解锁即可看到之前的条目。
 
-> 主口令无法找回。请使用足够强且只用于 LocalOTP 的口令。
+---
 
-## 数据与安全
+## 🧪 开发与验证
 
-- 数据只保存在本机，不上传、不同步、不遥测。
-- 加密使用 **AES-256-GCM**，主口令通过 **scrypt** 派生密钥。
-- 解锁后明文仅存在于当前会话内存中；锁定或退出后会清理前端可达引用。
-- 恢复码与种子一起加密保存，但**不会**进入 Aegis、Google 迁移链接或 otpauth 导出。
-- 需要连恢复码一起迁移时，请备份完整的加密 `.lotp` 文件。
-- 复制验证码后默认 15 秒自动覆盖剪贴板，可在设置中调整。
+| 命令 | 覆盖内容 |
+|---|---|
+| `pnpm check:env` | Node、pnpm、Rust、Tauri CLI 与系统前置 |
+| `pnpm check:secrets` | 泄密、不可移植路径与公开测试向量闸门 |
+| `pnpm verify` | 环境 + 泄密扫描 + `tsc` + 前端测试 + Rust 全工作区测试 |
+| `node scripts/selftest.mjs` | 独立第二套 TOTP 实现对拍 RFC 6238 / 4226 向量 |
+| `pwsh -NoProfile -File tools\smoke.ps1` | 真窗口首启、出码、锁定、恢复码与设置回归 |
+| `pwsh -NoProfile -File tools\io-check.ps1` | Aegis / Google 迁移 / 二维码识别与导出全链路 |
+| `pwsh -NoProfile -File tools\tray-check.ps1` | 托盘、自启、热键与隐藏即锁 |
+| `pwsh -NoProfile -File tools\ui-shots.ps1` | 宽窗、窄窗、详情、设置与几何断言 |
+| `pwsh -NoProfile -File tools\release-check.ps1` | 正式产物、加密、二维码与清理验收 |
 
-数据文件位置：
+所有测试只使用 RFC 公开向量或明确注明的公开演示数据。真实凭据不进入代码、测试、日志、截图或提交信息。
+
+---
+
+## 🏗 架构
 
 ```text
-%APPDATA%\dev.localotp.desktop\vault.lotp
+src/core/                    纯 TypeScript 内核：TOTP、时钟、schema、导入导出
+src/app.ts                   界面、状态与安全时序
+src/platform.ts              Tauri / 浏览器平台适配
+src/filepick.ts              原生文件选择与失焦锁闸门
+src-tauri/crates/lotp-store  Rust 加密保管库：信封、scrypt、AES-GCM、原子写
+src-tauri/crates/lotp-aegis  Aegis 格式兼容层
+src-tauri/src/               桌面壳：IPC、托盘、自启、热键、校时
+tools/                       真窗口验收脚手架，不进产品
+scripts/                     泄密扫描、环境检查、独立对拍
 ```
 
-## 导入与备份
+结构约束：
 
-入口在 **设置 → 备份与迁移**。
+- `src/core/*.ts` 不 import 任何平台 API，时钟与随机数从参数注入。
+- Rust 侧不理解条目语义，只接收不透明 JSON payload；schema 权威定义在 `src/core/schema.ts`。
+- 保管层有两套语义对应的契约测试：TypeScript 内存后端与 Rust 真文件后端。
+- `scripts/selftest.mjs` 是独立第二套实现，不 import 生产代码。
+- 格式变化必须向后兼容；不支持的版本明确报错，不静默读错。
 
-- **导入**：Aegis JSON、Google 迁移链接、二维码图片。
-- **导出**：Aegis 加密 JSON、Google 迁移链接、Aegis 明文 JSON。
-- **无损备份**：完整 `.lotp` 加密快照，包含恢复码。
-- **跨应用导出**：不包含恢复码，导出前会提示受影响条目。
+---
 
-备份属于进阶功能，因此不占用主界面。
+## 📚 文档
 
-## 常见问题
+| 文档 | 用途 |
+|---|---|
+| [HANDOFF.md](HANDOFF.md) | 当前状态、命令、踩坑表、验收记录与后续顺序 |
+| [CHANGELOG.md](CHANGELOG.md) | 每个版本的能力、修复、验证与已知边界 |
+| [AGENTS.md](AGENTS.md) | 仓库协作规则、不可破坏的结构约束与安全铁律 |
+| [package.json](package.json) | 可用脚本与版本 |
+| [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json) | 窗口、CSP 与安装包配置 |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | 前端、Windows/macOS Rust 与移动内核 CI |
+
+---
+
+## ❓ 常见问题
 
 ### 忘记主口令怎么办？
 
@@ -93,32 +277,40 @@ pnpm tauri dev
 
 ### 会同步到其他设备吗？
 
-不会。LocalOTP 不提供云同步；迁移请使用备份与恢复。
+不会。LocalOTP 不提供云同步；迁移请使用完整 `.lotp` 快照或跨应用导出，并注意恢复码不会被跨应用导出携带。
 
-## 开发
+---
 
-技术栈：**Rust + TypeScript + Tauri 2**。
+## 🗺 路线图
 
-```powershell
-pnpm check:env
-pnpm verify
-pnpm test
-pnpm test:rust
-pnpm tauri build
-```
+| 阶段 | 状态 |
+|---|---|
+| **0.5.0** | 代码已完成，发布封口与原生 OS 人工验收待完成 |
+| **0.5.1** | 计划中：断电持久化、备份恢复闭环、口令策略与 CI 补强 |
+| **移动端** | 未动工：先 Android MVP，再 iOS；只做出码器 |
 
-- 前端核心：`src/core/`
-- 界面层：`src/app.ts`、`src/styles.css`
-- Rust 保管层：`src-tauri/crates/lotp-store/`
-- 详细架构与验收记录：[HANDOFF.md](HANDOFF.md)
-- 版本记录：[CHANGELOG.md](CHANGELOG.md)
+云同步、忘记口令找回、遥测/统计/崩溃上报、非标算法不在路线图内。
 
-## 路线图
+---
 
-- Windows：当前主要开发平台
-- macOS：复用现有 Rust 与 TypeScript 核心
-- Android / iOS：优先实现离线出码器，不做密码管理器
+## 🤝 贡献与安全
 
-## 许可证
+- 提交前运行 `pnpm verify`。
+- 修改 `src/core/` 或 `lotp-store` 时，必须同时通过两套保管层契约测试和独立对拍。
+- 每个提交说明“为什么”，不只写“update code”。
+- 不要在 issue、截图、日志或提交信息中放真实凭据。
+- 修改 `.ps1` 后先用 PowerShell 7 做语法体检。
 
-MIT
+---
+
+## 📄 License
+
+MIT © 2026 EDboy-616.
+
+<div align="center">
+
+**LocalOTP** · 验证码留在本机，数据也留在本机。
+
+[⬆ 返回顶部](#localotp)
+
+</div>
