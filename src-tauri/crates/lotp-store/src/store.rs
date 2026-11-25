@@ -19,6 +19,26 @@ use crate::kdf::{self, KdfParams};
 pub const VAULT_FILE: &str = "vault.lotp";
 pub const DEVICE_FILE: &str = "vault.device";
 pub const CLOCK_FILE: &str = "clock.json";
+/// 设备库的**逃生副本**：每次「关闭应用锁」成功时，把关闭前那一刻的口令版主库字节
+/// 原样（不重加密、不换 salt/iv）发布到这个固定名，覆盖上一代。
+///
+/// 它与 `vault.lotp.bak` 是两个不互相兼任的角色：`.bak` 是**每次写入都轮换**的断电回滚件
+/// （见 `write_atomic`），活不过第一次成功写入；逃生件只在「关闭应用锁」这一条路径上刷新，
+/// `write_atomic` 永不触碰它。
+///
+/// DPAPI 失效（重装系统 / profile 损坏 / 域密码重置且未备份）时的自救是**手工**的：把
+/// `vault.escape.lotp` 改名成 `vault.lotp` 放进库目录，再用关闭应用锁那一刻的应用主口令打开。
+/// App 自己不读这个文件（全仓只有 `disable_app_lock` 写它、`status` 只读它的头部结构），
+/// 所以这句话**必须同时出现在给用户的文档里**才算交付 —— Rust 注释不是界面，用户看不到。
+///
+/// 诚实边界：它固定在关闭时点，之后的增删不在里面；纯设备保护出生、从未开过应用锁的库
+/// 从来没有口令存在过，数学上不存在逃生件（唯一出路仍是便携快照导出）。
+pub const ESCAPE_FILE: &str = "vault.escape.lotp";
+
+/// 隔离副本的后缀，**承重**：见 `quarantine_orphan_sidecar` 的注释 —— 带 `.lotp` 结尾才会被
+/// `.gitignore` 的 `*.lotp` 与 `scripts/check-no-secret.mjs` 的 S3 文件名判据看见。
+/// 刻意做成私有常量而 `store_contract.rs` 里另写一份字面量：两侧对不上时测试该红。
+const ORPHAN_SUFFIX: &str = ".lotp";
 
 /// 连续错多少次之后开始加时；每次额外等待 500ms × 次数，最多 5 秒。
 const THROTTLE_AFTER: u32 = 3;
@@ -112,6 +132,29 @@ pub struct Status {
     /// 界面靠它区分「该去建库」和「该问口令」，只给一个 bool 会把两件事混起来。
     pub state: &'static str,
     pub format_version: Option<u32>,
+    /// 逃生副本（`vault.escape.lotp`）此刻是否**结构完整**：主库是设备保护库 ∧ 逃生件存在 ∧
+    /// 头部按 LOTP1 解析通过 ∧ 头部声明的是口令保护。
+    ///
+    /// 这只证明「文件头与长度字段自洽」，**不等于一定能解开**：GCM 标签要到 open 才校验，
+    /// 而解开它靠的是关闭应用锁那一刻的应用主口令 —— 口令忘了或被改过，这里仍然是 true。
+    /// 读逃生件时的任何错误（缺失、解析失败、IO 失败）一律归 false：宁可少报，
+    /// 也绝不承诺「打不开的东西」。本字段不派生密钥、不解密（与 status 的便宜只读口径一致）。
+    pub escape_available: bool,
+    /// **孤儿设备密钥**：主库 `vault.lotp` 不存在 ∧ `vault.device` 存在 ∧ 当前用户解不开它。
+    ///
+    /// 典型来源是从别的机器/账户把库目录拷过来（DPAPI 密文只认原账户），或首次建库在中途被打断。
+    /// 这时磁盘上**没有任何已提交的库**，所以这不是「有库打不开」，而是「一句都没说过要存什么」的
+    /// 残骸：`state` 仍是 `"absent"`、`exists` 仍是 false，`init` / `init_device` 也不再被它挡住
+    /// （改名隔离后照常建库）—— 修的是「status 冒错 → init 被挡 → 首启死锁」这个死结本身。
+    ///
+    /// 到这儿为止 Rust 侧只做了**如实报告**。这个字段能不能变成用户看得见的一句话，取决于上层：
+    /// `vault_status` 原样透传，但 TS 侧的 `RustStatus`（`src/platform.ts`）还没把它读出来，
+    /// 界面也就还没给「检测到无法打开的旧设备密钥，已保留为 vault.device.orphan-*.lotp，
+    /// 现在新建空库」这句提示。**在接上之前，重置对用户是静默发生的** —— 那是待办，不是已完成。
+    ///
+    /// 判据只在主库确认不存在（`NotFound`）时成立；主库存在的分支从不探测 sidecar，
+    /// 因为那时 sidecar 是已提交库的一部分，一律 fail-closed（见 `create_vault` 的隔离条件）。
+    pub orphan_device_key: bool,
 }
 
 struct Unlocked {
@@ -184,6 +227,7 @@ impl Store {
     // ---------- 只读 ----------
 
     /// 不派生密钥、不解密，只看魔数与版本，所以很便宜。
+    /// （逃生件字段同样只读文件头做结构自检，见 `escape_copy_intact`，不派生密钥。）
     pub fn status(&self) -> Result<Status, StoreError> {
         match std::fs::read(self.vault_path()) {
             Ok(bytes) => {
@@ -198,23 +242,64 @@ impl Store {
                         "unlocked"
                     },
                     format_version: Some(sealed.version),
+                    // 逃生件只对「主库已交给 DPAPI」有意义：主库还是口令保护时它只是那份库的冗余
+                    // 副本，报 false 免得这个字段暗示「还有个后备」。注意这是**数据口径**，
+                    // 上层界面今天还读不到它（见 `Status::orphan_device_key` 上那段说明）。
+                    escape_available: sealed.header.device && self.escape_copy_intact(),
+                    // 主库已经提交 = 孤儿分支不可达：这里从不探测 sidecar，恒 false（fail-closed，
+                    // sidecar 是已提交库的一部分，它的对错只由 unlock_device / write 那条链裁决）。
+                    orphan_device_key: false,
                 })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // 建库的发布提交点是主文件。若在已发布 sidecar 后中断，仅允许用原密钥重试。
-                if self.sidecar_present()? { self.device_master()?; }
+                // 建库的发布提交点是主文件。若在已发布 sidecar 后中断，仅允许用**解得开**的原密钥重试
+                // —— 可解 sidecar 这段行为与改动前逐字节一致（state == "absent"，不隔离）。
+                // 解不开时它不属于任何已提交的库（主库根本不存在），继续冒错会把首启钉死：
+                // status 报错 → init / init_device 同样被挡 → 屏幕上只剩「请使用便携备份恢复」，
+                // 而此时压根没有库可恢复。所以这里降级成 `orphan_device_key` 状态字段，
+                // 处置权交给 create_vault（改名隔离，字节留在盘上）。
+                // 注意：`sidecar_present()` 自身的 IO 错误仍然冒 —— 那是目录读不了，不是密钥解不开。
+                let mut orphan_device_key = false;
+                if self.sidecar_present()? {
+                    // device_master() 只做 DPAPI 解包与长度检查：不派生密钥、不碰网络，
+                    // 口令解出来后立刻随 Zeroizing 落地销毁，不回显。
+                    // 任何失败一律按「当前用户打不开」计，不去猜原因（重装系统 / 换账户 /
+                    // 文件被截断，对用户的处置都一样）。
+                    orphan_device_key = self.device_master().is_err();
+                }
                 Ok(Status {
                     exists: false,
                     protection: if cfg!(windows) { "device" } else { "password" },
                     device_available: cfg!(windows),
                     state: "absent",
                     format_version: None,
+                    // 主库还不存在，就没有「设备库逃生」这回事（条件里有 header.device）。
+                    escape_available: false,
+                    orphan_device_key,
                 })
             }
             Err(source) => Err(StoreError::Io {
                 context: format!("读取 {:?}", self.vault_path()),
                 source,
             }),
+        }
+    }
+
+    fn escape_path(&self) -> PathBuf {
+        self.dir.join(ESCAPE_FILE)
+    }
+
+    /// 逃生副本的结构自检：存在 ∧ `unseal` 通过 ∧ 头部声明为口令保护。
+    /// 任何错误都吞成 `false`（包括 IO 失败）—— status 不许因为一个冗余副本读不动而冒错，
+    /// 也不许把「读不到」报成「有备用」。注意这只到**结构**层：标签校验在 `envelope::open`
+    /// 才发生，所以 true 不代表这份副本解得开（它还依赖关闭应用锁那一刻的主口令）。
+    fn escape_copy_intact(&self) -> bool {
+        let Ok(bytes) = std::fs::read(self.escape_path()) else {
+            return false;
+        };
+        match envelope::unseal(&bytes) {
+            Ok(sealed) => !sealed.header.device,
+            Err(_) => false,
         }
     }
 
@@ -242,6 +327,19 @@ impl Store {
         self.assert_payload_json(payload_json)?;
         if password.is_none() && self.vault_path().try_exists().map_err(io_error)? {
             return Err(StoreError::Invalid("库已存在，不会被覆盖".into()));
+        }
+        // 孤儿 sidecar 的安全重置。判据与 status() 的 `orphan_device_key` 同源，三件事必须同时成立：
+        // 主库不存在 ∧ sidecar 存在 ∧ 当前用户解不开它。这里在两把锁之内复检，`!try_exists()`
+        // 是双保险 —— 只要 vault.lotp 在，任何路径都不许碰 sidecar（已提交库一律 fail-closed）。
+        // 没有已提交的主库，就没有任何数据是用这把设备口令加密过的，重置不丢可解数据；
+        // 而「隔离」（改名保留字节）而非删除，连「用户其实能恢复 DPAPI 主密钥」这条极小的路也不堵死。
+        // 隔离动作本身失败（被占用 / 权限）就整次 init 报错、目录原状：绝不静默跳过 sidecar 检查，
+        // 那等于把「可解 sidecar 被覆盖」的通道重新打开。
+        if !self.vault_path().try_exists().map_err(io_error)?
+            && self.sidecar_present()?
+            && self.device_master().is_err()
+        {
+            self.quarantine_orphan_sidecar()?;
         }
         let device = if password.is_none() { Some(self.prepare_device_master()?) } else { None };
         if device.is_none() && self.sidecar_present()? {
@@ -472,17 +570,33 @@ impl Store {
         header.created = sealed.header.created;
         header.device = to_device;
         let sealed_new = envelope::seal(&key, &header, &plaintext)?;
-        // 两个发布点之间若中断，.bak 也必须受应用口令保护：关闭时保留原库密文；
-        // 开启时在提交新主库之前将同一份原数据用新口令加密。
+        // 中断一致性：tmp(新主库) → .bak(原字节) → escape(原字节，仅关闭方向) → 三个发布点。
+        // 关闭方向（to_device）多一个发布点：把关闭前那份口令版主库字节原样发布到独立逃生件
+        // vault.escape.lotp（覆盖上一代），顺序是 .bak → escape → 主库。任一中断点上磁盘上的
+        // vault.lotp 都还是关闭前那份可解的口令库，.bak 与逃生件都只是它的字节级副本；
+        // 逃生件发布排在主库 rename 之前，不存在「口令库已销毁、逃生件未落盘」的窗口。
+        // 逃生件的发布是**硬失败**，与 .bak 同一失败域（同目录、同 Writer 锁内）：宁可让这次
+        // 关闭整体失败并保持口令保护，也绝不静默产出一个「用户以为有逃生件、其实没有」的设备库。
+        // 开启方向（to_device=false）每个中断点上主库或 .bak 必有一份口令保护，逃生件缺席无害，
+        // 故该方向不发布、只在成功后与 sidecar 一并清除。
         let tmp = create_init_temp(&self.vault_path(), &sealed_new)?;
         let bak = self.vault_path().with_extension("lotp.bak");
         let rollback = create_init_temp(&bak, if to_device { &bytes } else { &sealed_new })?;
         std::fs::rename(&rollback.path, bak).map_err(io_error)?;
+        if to_device {
+            let escape = self.escape_path();
+            let copy = create_init_temp(&escape, &bytes)?;
+            std::fs::rename(&copy.path, &escape).map_err(io_error)?;
+        }
         std::fs::rename(&tmp.path, self.vault_path()).map_err(io_error)?;
         *active = Some(Unlocked { key, header, device_binding: device.map(|d| d.binding) });
         if !to_device {
             // 此时旧密钥既不能解主库也不能解新 .bak。即使清理中断，下次仍按主库头启动。
             let _ = std::fs::remove_file(self.dir.join(DEVICE_FILE));
+            // 主库已回到口令保护，逃生件只剩「泄露已删账号」的坏处，与 sidecar 同处删除。
+            // 这里删除失败是刻意吞掉的（与上一行同级）：残留件从此不可见（escape_available
+            // 只在主库为设备保护时才可能为 true），下一次成功关闭应用锁会把它覆盖掉。
+            let _ = std::fs::remove_file(self.escape_path());
         }
         self.reset_attempts();
         Ok(())
@@ -490,6 +604,46 @@ impl Store {
 
     fn sidecar_present(&self) -> Result<bool, StoreError> {
         self.dir.join(DEVICE_FILE).try_exists().map_err(io_error)
+    }
+
+    /// 把「解不开的孤儿 sidecar」改名隔离：字节留在库目录里供事后人工取回，**不是删除**。
+    /// 只在 `create_vault` 判定「无已提交主库 ∧ sidecar 解不开」后、且在该函数持有的
+    /// Writer 跨进程锁与进程内路径锁之内调用；主库存在时永不调用。
+    ///
+    /// 命名规则三件事都承重，改名字之前先读完：`vault.device.orphan-<pid>-<seq>-<nonce>.lotp`
+    ///
+    /// 1. 必须**字符串拼接**：`Path::with_extension` 会把 `vault.device` 的最后一段扩展名整段
+    ///    替换掉，产出 `vault.orphan-*`。
+    /// 2. 必须**以 `.lotp` 结尾**：`.lotp` 那一族后缀是两道泄密闸门**今天**认得的形状 ——
+    ///    `.gitignore` 的 `*.lotp` 与 `scripts/check-no-secret.mjs` S3 的
+    ///    `\.lotp(?:\.bak|\.tmp|\.init-[^/]+\.tmp)?$`。
+    ///    带不带这个后缀结果完全不同（实测：`vault.device.orphan-1-2-aa` → git check-ignore 报
+    ///    NOT IGNORED、S3 正则 MISSED；加 `.lotp` → `.gitignore:8 *.lotp` 命中、S3 CAUGHT）。
+    ///    别信「有 vault.device 前缀就够了」——`.gitignore` 里 `vault.device` 是精确名匹配，
+    ///    S3 里 `vault\.device$` 锚在行尾，两者都看不见任何带后缀的名字。
+    ///    契约测试的 `orphan_copies()` 把前缀与后缀一起钉死，就是防着哪天改名把它挪出闸门视野。
+    /// 3. 后缀只是闸门的抓手，**不是格式声明**：里面是 DPAPI 密文而非 LOTP1 信封；App 只按
+    ///    精确文件名找库，绝不会去解它（真拿去 unseal 也只会得到 Corrupt）。
+    ///
+    /// 这里刻意不返回、也不持有 `InitTemp` 守卫：临时件的 `Drop` 会把文件删掉，
+    /// 「保留字节供事后取回」当场失效。rename 失败原样冒错（调用方据此拒绝建库），不静默降级。
+    fn quarantine_orphan_sidecar(&self) -> Result<(), StoreError> {
+        let source = self.dir.join(DEVICE_FILE);
+        let nonce = random_bytes(16);
+        let nonce = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let seq = INIT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let target = self.dir.join(format!(
+            "{}.orphan-{}-{}-{}{}",
+            DEVICE_FILE,
+            std::process::id(),
+            seq,
+            nonce,
+            ORPHAN_SUFFIX
+        ));
+        std::fs::rename(&source, &target).map_err(|e| StoreError::Io {
+            context: format!("隔离不可解的 {:?}", source),
+            source: e,
+        })
     }
 
     fn read_device_blob(&self) -> Result<Vec<u8>, StoreError> {

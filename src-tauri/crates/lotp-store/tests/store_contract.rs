@@ -56,6 +56,38 @@ fn store_in(dir: &TempDir) -> Store {
     Store::with_kdf(dir.path(), fast_kdf())
 }
 
+/// 隔离副本名字里被钉死的后缀。**承重**：`vault.device.orphan-*` 这种名字，
+/// `.gitignore`（`vault.device` 是精确名匹配）与 `scripts/check-no-secret.mjs` 的 S3 判据
+/// （`vault\.device$` 锚在行尾）**都看不见** —— 实测：`git check-ignore -v` 对
+/// `vault.device.orphan-1234-0-aabbccdd` 报 NOT IGNORED，对加后缀的 `...lotp` 报
+/// `.gitignore:8:*.lotp` 命中；node 复刻 S3 正则同样是 MISSED / CAUGHT 的分别。
+/// 所以隔离副本必须以 `.lotp` 结尾，才能落进两道闸门**现有**的覆盖里。
+const ORPHAN_SUFFIX: &str = ".lotp";
+
+/// 隔离副本的命名前缀：由 store.rs 里 `quarantine_orphan_sidecar` 的**字符串拼接**得来。
+/// 前缀与后缀合起来才是完整的哨兵 —— 谁改回 `Path::with_extension`（会产出 `vault.orphan-*`）
+/// 或者把 `.lotp` 尾巴去掉，本文件的孤儿用例都会当场红。
+fn orphan_prefix() -> String {
+    format!("{}.orphan-", lotp_store::DEVICE_FILE)
+}
+
+/// 列出目录里的隔离副本（按名字排序，便于断言「恰好一份」），并顺手钉住名字仍在泄密闸门的视野里。
+fn orphan_copies(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&orphan_prefix()))
+        .collect();
+    for n in &names {
+        assert!(
+            n.ends_with(ORPHAN_SUFFIX),
+            "隔离副本 {n} 不再以 {ORPHAN_SUFFIX} 结尾：.gitignore 的 *.lotp 与 check-no-secret 的 S3 都会放过它"
+        );
+    }
+    names.sort();
+    names
+}
+
 // ---------------------------------------------------------------- 首启
 
 #[test]
@@ -65,6 +97,7 @@ fn 新机器上没有库时状态是空而不是报错() {
     let st = s.status().unwrap();
     assert!(!st.exists);
     assert_eq!(st.format_version, None);
+    assert!(!st.orphan_device_key, "干干净净的机器上没有 sidecar，也就没有孤儿");
     assert!(s.is_locked());
     assert!(matches!(s.read(), Err(StoreError::Missing)));
     assert!(matches!(s.unlock("x"), Err(StoreError::Missing)));
@@ -194,6 +227,46 @@ fn 空口令不能建库() {
     let s = store_in(&dir);
     assert!(matches!(s.init("", P0), Err(StoreError::Invalid(_))));
     assert!(!s.status().unwrap().exists);
+}
+
+#[test]
+fn 解不开的孤儿设备密钥被隔离而不是把首启钉死() {
+    // 从别的机器 / 别的账户拷过来的库目录里只有一份当前用户解不开的 vault.device，
+    // 主库根本不存在。今天的行为是 status() 直接冒错、init 也被挡（store.rs 的孤儿分支），
+    // 屏幕上还给一句「请使用便携备份恢复」—— 而此时压根没有库可恢复。
+    // 这条放在模块顶层（不在 #[cfg(windows)] 内）：非 Windows 上 unprotect 本就恒错
+    // （device.rs:78-87），所以「不可解 sidecar」在两个平台都成立，孤儿语义跨平台一致。
+    let dir = TempDir::new("orphan-any-platform");
+    let s = store_in(&dir);
+    let sidecar = dir.path().join(lotp_store::DEVICE_FILE);
+    std::fs::write(&sidecar, b"invalid").unwrap();
+
+    let st = s.status().unwrap();
+    assert!(!st.exists);
+    assert_eq!(st.state, "absent");
+    assert!(st.orphan_device_key, "解不开的 sidecar + 无主库 = 孤儿，不是错误");
+    assert!(!st.escape_available);
+    assert!(!dir.path().join(lotp_store::VAULT_FILE).exists(), "status 是只读的，不该顺手建库");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), b"invalid", "status 一个字节都不许动");
+
+    s.init("master-1", P0).unwrap();
+    assert!(!sidecar.exists(), "孤儿 sidecar 已让位给新建库");
+    let orphans = orphan_copies(&dir);
+    assert_eq!(orphans.len(), 1, "隔离副本恰好一份：{orphans:?}");
+    assert!(orphans[0].starts_with(&orphan_prefix()));
+    assert_eq!(
+        std::fs::read(dir.path().join(&orphans[0])).unwrap(),
+        b"invalid",
+        "隔离是保留字节的改名，不是静默丢弃"
+    );
+    assert_eq!(s.unlock("master-1").unwrap(), P0);
+
+    // 主库一旦提交，同一个孤儿场景必须退回 fail-closed：没有「重置」这回事。
+    let again = store_in(&dir);
+    let st = again.status().unwrap();
+    assert!(st.exists);
+    assert!(!st.orphan_device_key, "主库存在时孤儿分支必须不可达");
+    assert!(matches!(again.init("master-2", P1), Err(StoreError::Invalid(_))));
 }
 
 // ---------------------------------------------------------------- 解锁 / 上锁
@@ -444,7 +517,7 @@ fn 别的程序的文件不会被当成本库() {
 #[cfg(windows)]
 mod device_contract {
     use super::*;
-    use lotp_store::DEVICE_FILE;
+    use lotp_store::{DEVICE_FILE, ESCAPE_FILE};
     use std::fs;
     const APP: &str = "public-app-lock";
     const BACKUP: &str = "public-backup-pass";
@@ -569,17 +642,262 @@ mod device_contract {
         assert_eq!(s.status().unwrap().protection, "password");
         assert_eq!(fs::read(s.vault_path()).unwrap(), original);
         assert_eq!(fs::read(s.vault_path().with_extension("lotp.bak")).unwrap(), original);
+        // 三段发布（.bak → escape → 主库）的中途一致性：主库 rename 被挡住时，逃生件已经落盘，
+        // 但它承载的就是当前主库那份口令版字节，主库没被销毁，status 也不把它报成逃生口。
+        assert_eq!(fs::read(dir.path().join(ESCAPE_FILE)).unwrap(), original);
+        assert!(!s.status().unwrap().escape_available, "主库还是口令保护，谈不上设备库逃生");
         assert!(s.unlock_device().is_err(), "未提交的 sidecar 无法解开口令库");
         assert_eq!(store_in(&dir).unlock(APP).unwrap(), P1);
         s.disable_app_lock(APP).unwrap();
         assert_eq!(store_in(&dir).unlock_device().unwrap(), P1);
+        assert_eq!(fs::read(dir.path().join(ESCAPE_FILE)).unwrap(), original);
+        assert!(store_in(&dir).status().unwrap().escape_available);
 
         let blocker = fs::OpenOptions::new().read(true).share_mode(1).open(s.vault_path()).unwrap();
         assert!(s.enable_app_lock(APP).is_err());
         drop(blocker);
+        // 开启方向不发布逃生件，而清除它排在主库发布之后：切换没成功就不许先毁掉副本。
+        assert!(dir.path().join(ESCAPE_FILE).exists(), "主库还没转回口令保护，不得清除逃生件");
         assert_eq!(store_in(&dir).unlock_device().unwrap(), P1);
         s.enable_app_lock(APP).unwrap();
         assert_eq!(store_in(&dir).unlock(APP).unwrap(), P1);
+        assert!(!dir.path().join(ESCAPE_FILE).exists(), "主库回到口令保护后逃生件应被清除");
+    }
+
+    // ------------------------------------------------------------ P1：设备库逃生副本
+    //
+    // 设备模式的主钥匙是 DPAPI 包裹的随机口令，DPAPI 一失效（重装系统 / profile 损坏 /
+    // 域密码重置且未备份）主库就永久打不开。逃生口是独立的 vault.escape.lotp：每次「关闭
+    // 应用锁」把当时的口令版主库字节原样发布过去。它刻意不与 vault.lotp.bak 共用 —— .bak 是
+    // 每次写入都轮换的断电回滚件（write_atomic），活不过第一次成功写入；这里的断言之一反转
+    // 正是那件事（见 escape_copy_survives_later_writes_...）。
+    // 测试口令沿用文件里的公开合成常量 APP / BACKUP，零真实凭据。
+
+    /// 从 LOTP1 字节里取头部 JSON（布局见 envelope.rs 顶注：MAGIC 5 + version 4 + hlen 4）。
+    fn escape_header(bytes: &[u8]) -> Vec<u8> {
+        let hlen = u32::from_le_bytes([bytes[9], bytes[10], bytes[11], bytes[12]]) as usize;
+        bytes[13..13 + hlen].to_vec()
+    }
+
+    /// 用改过的头部 JSON 拼回整份文件（hlen/blen 都不动，所以结构仍然自洽）。
+    fn escape_with_header(bytes: &[u8], header: &[u8]) -> Vec<u8> {
+        let hlen = u32::from_le_bytes([bytes[9], bytes[10], bytes[11], bytes[12]]) as usize;
+        let mut out = bytes[..13].to_vec();
+        out.extend_from_slice(header);
+        out.extend_from_slice(&bytes[13 + hlen..]);
+        out
+    }
+
+    #[test]
+    fn escape_copy_survives_later_writes_and_reopens_the_vault_after_dpapi_loss() {
+        let dir = TempDir::new("escape-survive");
+        let s = store_in(&dir);
+        s.init_device(P0).unwrap();
+        s.enable_app_lock(APP).unwrap();
+        // 关闭先进几轮改动：逃生件必须承载「关闭那一刻」的负载，不是建库时的空库
+        s.write(P1).unwrap();
+        s.write(P0).unwrap();
+        s.write(P1).unwrap();
+        let at_disable = fs::read(s.vault_path()).unwrap();
+        s.disable_app_lock(APP).unwrap();
+
+        let escape = dir.path().join(ESCAPE_FILE);
+        assert_eq!(fs::read(&escape).unwrap(), at_disable, "逃生件应等于关闭前的口令版主库");
+        assert!(s.status().unwrap().escape_available);
+
+        // 回归钉（旧缺陷的反面）：此后每一次成功写入都不得销毁逃生副本。
+        for _ in 0..5 {
+            s.write(P0).unwrap();
+            s.write(P1).unwrap();
+        }
+        assert_eq!(fs::read(&escape).unwrap(), at_disable, "普通写入不得动逃生副本");
+        assert!(s.status().unwrap().escape_available);
+        // 对照：同一批写入里 .bak 被 write_atomic 轮换掉了 —— 这正是它当不了逃生件、
+        // 必须另立 vault.escape.lotp 的原因（旧文档承诺的逃生口活不过第一次成功写入）。
+        assert_ne!(
+            fs::read(s.vault_path().with_extension("lotp.bak")).unwrap(),
+            at_disable,
+            ".bak 应当已被后续写入轮换（否则这条对照没有钉住任何东西）"
+        );
+
+        // 逃生件是一个标准 LOTP1 口令库：device=false 被 skip_serializing 省略，头部里
+        // 根本没有这个字段 —— 不认识它的旧版二进制也会照样当普通口令库读，不会误判。
+        let header = String::from_utf8(escape_header(&at_disable)).unwrap();
+        assert!(header.contains("\"format\":\"localotp\""), "{header}");
+        assert!(!header.contains("\"device\""), "逃生件头部不该出现 device 字段：{header}");
+        // 同一份字节也满足便携快照的口径（open_snapshot 会拒绝设备保护头）。
+        assert_eq!(Store::open_snapshot(&at_disable, APP).unwrap(), P1);
+
+        // 模拟 DPAPI 失效：把逃生件改名成主库放进另一个目录，用关闭前的应用口令打开。
+        let rescue = TempDir::new("escape-rescue");
+        let r = store_in(&rescue);
+        fs::copy(&escape, r.vault_path()).unwrap();
+        let st = r.status().unwrap();
+        assert!(st.exists);
+        assert_eq!(st.protection, "password");
+        assert!(!st.escape_available, "主库不是设备保护库时没有逃生口可言");
+        assert!(r.unlock_device().is_err(), "逃生副本本身不受 DPAPI 保护");
+        assert_eq!(r.unlock(APP).unwrap(), P1);
+        assert!(!rescue.path().join(DEVICE_FILE).exists(), "恢复目录不该有 sidecar");
+    }
+
+    #[test]
+    fn enabling_app_lock_clears_the_escape_copy() {
+        let dir = TempDir::new("escape-clear");
+        let s = store_in(&dir);
+        s.init_device(P0).unwrap();
+        s.enable_app_lock(APP).unwrap();
+        assert!(!dir.path().join(ESCAPE_FILE).exists(), "开启应用锁不该产出逃生件");
+        s.disable_app_lock(APP).unwrap();
+        assert!(dir.path().join(ESCAPE_FILE).exists());
+        assert!(s.status().unwrap().escape_available);
+        s.enable_app_lock(APP).unwrap();
+        // 主库回到口令保护后，逃生件只剩「泄露已删账号」的坏处，与 sidecar 一并清除。
+        assert!(!dir.path().join(ESCAPE_FILE).exists(), "重开应用锁要连逃生件一起清除");
+        assert!(!dir.path().join(DEVICE_FILE).exists());
+        assert!(!s.status().unwrap().escape_available);
+        assert_eq!(store_in(&dir).unlock(APP).unwrap(), P0);
+    }
+
+    #[test]
+    fn a_stuck_escape_copy_is_reported_unavailable_once_the_vault_uses_a_password() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("escape-stuck");
+        let s = store_in(&dir);
+        s.init_device(P0).unwrap();
+        s.enable_app_lock(APP).unwrap();
+        s.disable_app_lock(APP).unwrap();
+        let escape = dir.path().join(ESCAPE_FILE);
+        // 以只读共享方式占住逃生件（索引器 / 杀软的典型占用），删除当场失败。
+        let blocker = fs::OpenOptions::new().read(true).share_mode(1).open(&escape).unwrap();
+        s.enable_app_lock(APP).unwrap();
+        assert!(fs::metadata(&escape).is_ok(), "删除失败时残留件仍留在磁盘上（不谎报已清除）");
+        let st = s.status().unwrap();
+        assert_eq!(st.protection, "password");
+        assert!(!st.escape_available, "主库已是口令库，残留件不得报成可用逃生口");
+        drop(blocker);
+        // 下一次成功关闭应用锁把它覆盖成新的逃生代次。
+        let at_disable = fs::read(s.vault_path()).unwrap();
+        s.disable_app_lock(APP).unwrap();
+        assert_eq!(fs::read(&escape).unwrap(), at_disable);
+        assert!(s.status().unwrap().escape_available);
+    }
+
+    #[test]
+    fn each_disable_publishes_a_fresh_escape_generation() {
+        let dir = TempDir::new("escape-generation");
+        let s = store_in(&dir);
+        s.init_device(P0).unwrap();
+        s.enable_app_lock(APP).unwrap();
+        let gen1 = fs::read(s.vault_path()).unwrap();
+        s.disable_app_lock(APP).unwrap();
+        let escape = dir.path().join(ESCAPE_FILE);
+        assert_eq!(fs::read(&escape).unwrap(), gen1);
+        // 换一条应用口令再来一轮：逃生件只保留末次关闭那一代，不是历史存档。
+        s.enable_app_lock(BACKUP).unwrap();
+        let gen2 = fs::read(s.vault_path()).unwrap();
+        s.disable_app_lock(BACKUP).unwrap();
+        let published = fs::read(&escape).unwrap();
+        assert_eq!(published, gen2);
+        assert_ne!(published, gen1, "两次关闭各自换 salt/iv，逃生件不得停在旧一代");
+        for (bytes, good, wrong) in [(&gen1[..], APP, BACKUP), (&gen2[..], BACKUP, APP)] {
+            let rescue = TempDir::new("escape-gen");
+            let r = store_in(&rescue);
+            fs::write(r.vault_path(), bytes).unwrap();
+            assert_eq!(r.unlock(good).unwrap(), P0);
+            r.lock().unwrap();
+            assert!(matches!(r.unlock(wrong), Err(StoreError::BadKey)));
+        }
+    }
+
+    #[test]
+    fn escape_available_only_means_the_copy_is_structurally_intact() {
+        let dir = TempDir::new("escape-structure");
+        let s = store_in(&dir);
+        s.init_device(P0).unwrap();
+        s.enable_app_lock(APP).unwrap();
+        s.disable_app_lock(APP).unwrap();
+        let escape = dir.path().join(ESCAPE_FILE);
+        let good = fs::read(&escape).unwrap();
+        assert!(s.status().unwrap().escape_available);
+        let aad_len = 13 + u32::from_le_bytes([good[9], good[10], good[11], good[12]]) as usize;
+
+        // unseal 必炸的两处偏移：version（第 5 字节，抬高即 Version 错）与 blen（声明长度与
+        // 实际不符即 Corrupt）。头部结构坏了 → 如实报 false，且主库读路径零影响、status 不冒错。
+        for pos in [5usize, aad_len] {
+            let mut bad = good.clone();
+            bad[pos] ^= 0xFF;
+            fs::write(&escape, &bad).unwrap();
+            let st = s.status().unwrap();
+            assert!(st.exists);
+            assert_eq!(st.protection, "device");
+            assert!(!st.escape_available, "偏移 {pos} 的头部破坏必须让逃生件报 false");
+        }
+
+        // 反面同样要钉住：unseal 只看头部结构与长度，不校验 GCM 标签、更不派生密钥。
+        // 所以 true 只代表「结构完整」，UI 与 README 都不许把它说成「可以解开」。
+        fs::write(&escape, &good).unwrap();
+        assert!(s.status().unwrap().escape_available);
+        let mut tag_flip = good.clone();
+        let last = tag_flip.len() - 1;
+        tag_flip[last] ^= 0x01; // 改认证标签：解不开，但结构仍然自洽
+        fs::write(&escape, &tag_flip).unwrap();
+        assert!(s.status().unwrap().escape_available, "标签要到 open 才校验，这里如实报结构完整");
+
+        let mut header = escape_header(&good);
+        let needle = b"\"salt\":\"";
+        let at = header.windows(needle.len()).position(|w| w == needle).unwrap() + needle.len();
+        header[at] = if header[at] == b'A' { b'B' } else { b'A' }; // 同长度的合法 base64 字符
+        let salt_flip = escape_with_header(&good, &header);
+        fs::write(&escape, &salt_flip).unwrap();
+        assert!(s.status().unwrap().escape_available);
+        // 这份「结构完整」的逃生件其实永远解不开了（头部进了 AAD）—— 口径必须诚实。
+        let dead = TempDir::new("escape-dead");
+        let d = store_in(&dead);
+        fs::copy(&escape, d.vault_path()).unwrap();
+        assert!(matches!(d.unlock(APP), Err(StoreError::BadKey)));
+        fs::write(&escape, &good).unwrap();
+        assert_eq!(fs::read(&escape).unwrap(), good);
+    }
+
+    #[test]
+    fn a_blocked_escape_publish_aborts_the_disable_and_keeps_the_password_vault() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("escape-blocked");
+        let s = store_in(&dir);
+        s.init_device(P0).unwrap();
+        s.enable_app_lock(APP).unwrap();
+        s.write(P1).unwrap();
+        let original = fs::read(s.vault_path()).unwrap();
+        // 逃生件被只读共享方式占住 → 覆盖它的 rename 失败。这里必须硬失败：
+        // 静默降级会造出「用户以为有逃生件、实际没有」，正是这个 P1 要消灭的根因。
+        let escape = dir.path().join(ESCAPE_FILE);
+        fs::write(&escape, b"stale synthetic copy").unwrap();
+        let blocker = fs::OpenOptions::new().read(true).share_mode(1).open(&escape).unwrap();
+        let err = s.disable_app_lock(APP).unwrap_err();
+        assert!(matches!(err, StoreError::Io { .. }), "逃生件发布失败必须冒错：{err:?}");
+        drop(blocker);
+
+        assert_eq!(fs::read(s.vault_path()).unwrap(), original, "主库一个字节都不许动");
+        assert_eq!(fs::read(&escape).unwrap(), b"stale synthetic copy", "发布失败不得留下半个逃生件");
+        // .bak 的既有双发布语义未改：失败路径上它等于当前主库（仍是可解的口令库）。
+        assert_eq!(fs::read(s.vault_path().with_extension("lotp.bak")).unwrap(), original);
+        let st = s.status().unwrap();
+        assert_eq!(st.protection, "password");
+        assert!(!st.escape_available);
+        assert_eq!(s.read().unwrap(), P1, "切换失败后原口令会话照旧可用");
+        // 三个 InitTemp 都由 Drop 自清理：目录里不许留下 .init- 临时件。
+        let residue: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".init-"))
+            .collect();
+        assert!(residue.is_empty(), "残留临时文件：{residue:?}");
+        // 解除占用后同一次关闭可以重做成功
+        let at_disable = fs::read(s.vault_path()).unwrap();
+        s.disable_app_lock(APP).unwrap();
+        assert_eq!(fs::read(&escape).unwrap(), at_disable);
+        assert_eq!(store_in(&dir).unlock_device().unwrap(), P1);
     }
 
     #[test]
@@ -606,6 +924,16 @@ mod device_contract {
         }
     }
 
+    // ------------------------------------------------------------ P2：孤儿 sidecar 与首启死锁
+    //
+    // 判据只有一条线：主库 vault.lotp 是否已提交。
+    //   没提交 → 解不开的 vault.device 是跨机拷贝 / 中断建库留下的残骸，改名隔离（保留字节）
+    //            之后照常建库；status() 报 orphan_device_key=true 而不是冒错。
+    //   已提交 → 一律 fail-closed：连状态字段都不去探测 sidecar，任何路径都不许碰它。
+    // 隔离副本命名为 vault.device.orphan-<pid>-<seq>-<nonce>.lotp（store.rs 里字符串拼接；
+    // .lotp 尾巴是承重，见 orphan_prefix()/ORPHAN_SUFFIX 上的实测说明），且刻意不包成
+    // InitTemp —— 临时件的 Drop 会把它删掉，「保留字节供事后人工取回」当场失效。
+
     #[test]
     fn interrupted_device_creation_reuses_only_a_readable_existing_sidecar() {
         let dir = TempDir::new("staged-sidecar");
@@ -614,17 +942,162 @@ mod device_contract {
         let staged = TempDir::new("orphan");
         let retry = store_in(&staged);
         let path = staged.path().join(DEVICE_FILE);
+        // 一、不可解的孤儿。旧断言是 status().is_err() + 两条 init 全 err —— 那正是首启死锁
+        // 本身（没有库、没有可解 sidecar、又被挡回去重建），现在反转成「如实报孤儿 + 能自救」。
         fs::write(&path, b"invalid").unwrap();
-        assert!(retry.status().is_err());
-        assert!(retry.init_device(P0).is_err());
-        assert!(retry.init(APP, P0).is_err());
-        assert!(!retry.vault_path().exists());
+        let st = retry.status().unwrap();
+        assert!(!st.exists);
+        assert_eq!(st.state, "absent");
+        assert!(st.orphan_device_key, "解不开的 sidecar + 无主库必须报孤儿");
+        retry.init_device(P0).unwrap();
+        // 孤儿是「改名移走」而不是就地覆盖：vault.device 现在是新库自己的、可解的密文。
+        assert_ne!(fs::read(&path).unwrap(), b"invalid", "旧孤儿必须让位给新 sidecar");
+        let orphans = orphan_copies(&staged);
+        assert_eq!(orphans.len(), 1, "隔离副本恰好一份：{orphans:?}");
+        assert!(
+            orphans[0].starts_with(&orphan_prefix()) && orphans[0].ends_with(ORPHAN_SUFFIX),
+            "隔离副本的前后缀都得钉死：少前缀认不出是谁的残骸，少 .lotp 就脱离 .gitignore/check-no-secret 的视野：{}",
+            orphans[0]
+        );
+        assert_eq!(
+            fs::read(staged.path().join(&orphans[0])).unwrap(),
+            b"invalid",
+            "隔离是改名保留字节，不是静默丢弃（用户也许还能恢复 DPAPI 主密钥）"
+        );
+        assert_eq!(store_in(&staged).unlock_device().unwrap(), P0, "新库用全新随机口令可解");
+        // 留着隔离副本不影响之后每次正常打开（它是残骸，不参与状态机）
+        assert_eq!(store_in(&staged).unlock_device().unwrap(), P0);
+
+        // 二、可解 sidecar：语义一字不动 —— 复用原 binding，而不是重置（这一截保持原断言）。
+        fs::remove_file(retry.vault_path()).unwrap(); // 回到「主库尚未提交」
         fs::copy(dir.path().join(DEVICE_FILE), &path).unwrap();
         let original = fs::read(&path).unwrap();
-        assert_eq!(retry.status().unwrap().state, "absent");
+        let st = retry.status().unwrap();
+        assert_eq!(st.state, "absent");
+        assert!(!st.orphan_device_key, "解得开的 sidecar 不是孤儿");
         retry.init_device(P0).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&path).unwrap(), original, "可解 sidecar 必须原样复用");
+        assert_eq!(orphan_copies(&staged).len(), 1, "复用路径不得再产隔离副本");
         assert_eq!(store_in(&staged).unlock_device().unwrap(), P0);
+    }
+
+    #[test]
+    fn password_init_quarantines_an_unreadable_orphan_but_never_a_readable_sidecar() {
+        let dir = TempDir::new("readable-for-password-init");
+        let s = store_in(&dir);
+        s.init_device(P0).unwrap();
+        let readable = fs::read(dir.path().join(DEVICE_FILE)).unwrap();
+
+        // 可解 sidecar + 无主库：口令 init 照旧拒覆盖，sidecar 与目录分毫不动。
+        // （那条「已有设备密钥，不能覆盖。」只保护解得开的 sidecar，语义未改。）
+        let kept = TempDir::new("readable-sidecar");
+        let kept_store = store_in(&kept);
+        fs::write(kept.path().join(DEVICE_FILE), &readable).unwrap();
+        let st = kept_store.status().unwrap();
+        assert_eq!(st.state, "absent");
+        assert!(!st.orphan_device_key);
+        assert!(
+            matches!(kept_store.init(APP, P1), Err(StoreError::Invalid(_))),
+            "已有可解设备密钥时不许用口令建库覆盖"
+        );
+        assert_eq!(fs::read(kept.path().join(DEVICE_FILE)).unwrap(), readable);
+        assert!(orphan_copies(&kept).is_empty(), "可解 sidecar 不得被隔离");
+
+        // 不可解孤儿：口令 init 走同一条重置路径（首启两条路都不该卡死）。
+        let fresh = TempDir::new("orphan-password-init");
+        let fresh_store = store_in(&fresh);
+        fs::write(fresh.path().join(DEVICE_FILE), b"invalid").unwrap();
+        fresh_store.init(APP, P1).unwrap();
+        assert!(!fresh.path().join(DEVICE_FILE).exists());
+        let orphans = orphan_copies(&fresh);
+        assert_eq!(orphans.len(), 1, "隔离副本恰好一份：{orphans:?}");
+        assert_eq!(fs::read(fresh.path().join(&orphans[0])).unwrap(), b"invalid");
+        assert_eq!(fresh_store.unlock(APP).unwrap(), P1);
+        assert_eq!(store_in(&fresh).unlock(APP).unwrap(), P1);
+    }
+
+    #[test]
+    fn a_blocked_quarantine_aborts_init_and_leaves_the_orphan_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("orphan-quarantine-blocked");
+        let s = store_in(&dir);
+        let path = dir.path().join(DEVICE_FILE);
+        fs::write(&path, b"invalid").unwrap();
+        assert!(s.status().unwrap().orphan_device_key);
+        // 只读共享方式占住 sidecar：rename 需要对源持 DELETE 访问，这里当场失败。
+        let blocker = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        let err = s.init_device(P0).unwrap_err();
+        assert!(matches!(err, StoreError::Io { .. }), "隔离失败必须整次 init 报错：{err:?}");
+        assert!(!s.vault_path().exists(), "隔离没成功就不该产出主库");
+        assert_eq!(fs::read(&path).unwrap(), b"invalid", "fail-closed：sidecar 不许被改名或删掉");
+        assert!(orphan_copies(&dir).is_empty(), "隔离失败不留半个副本");
+        // 也不能因为设备 init 失败就退化成建口令库（那会绕开同一道 sidecar 检查）
+        assert!(matches!(s.init(APP, P1), Err(StoreError::Io { .. })), "两条 init 路径共用同一判定");
+        assert!(!s.vault_path().exists());
+        drop(blocker);
+        // 解除占用后同一个目录可以正常自救一次
+        s.init_device(P0).unwrap();
+        assert_eq!(orphan_copies(&dir).len(), 1);
+        assert_eq!(store_in(&dir).unlock_device().unwrap(), P0);
+    }
+
+    #[test]
+    fn an_unreadable_sidecar_beside_a_committed_vault_is_never_quarantined() {
+        // P2 的红线：孤儿分支只在「主库不存在」时可达。这份库已经提交（vault.lotp 在盘上），
+        // sidecar 被换成解不开的字节 —— 那是「有库打不开」，不是残骸，一个字节都不许放松。
+        let dir = TempDir::new("committed-vault-foreign-sidecar");
+        let s = store_in(&dir);
+        s.init_device(P1).unwrap();
+        let primary = fs::read(s.vault_path()).unwrap();
+        let path = dir.path().join(DEVICE_FILE);
+        fs::write(&path, b"invalid").unwrap();
+
+        let restart = store_in(&dir);
+        let st = restart.status().unwrap();
+        assert!(st.exists);
+        assert_eq!(st.protection, "device");
+        assert!(!st.orphan_device_key, "主库存在时孤儿分支必须不可达（主库分支从不探测 sidecar）");
+        assert!(restart.unlock_device().is_err(), "DPAPI 解不开就是解不开，不许被重置绕过");
+        assert!(matches!(restart.init_device(P0), Err(StoreError::Invalid(_))));
+        assert!(matches!(restart.init(APP, P0), Err(StoreError::Invalid(_))));
+        assert!(matches!(s.write(P0), Err(StoreError::Invalid(_))), "换过 sidecar 后旧会话不得写回");
+        assert_eq!(fs::read(s.vault_path()).unwrap(), primary, "主库一个字节都不许动");
+        assert_eq!(fs::read(&path).unwrap(), b"invalid", "解不开的 sidecar 也不许被改名或删掉");
+        assert!(orphan_copies(&dir).is_empty(), "已提交库旁边不许出现隔离副本");
+    }
+
+    #[test]
+    fn another_instance_never_sees_a_building_sidecar_as_an_orphan() {
+        // 一个实例正在建库（sidecar 先发布、主库后发布），另一个实例只在旁边读 status()。
+        // 不变量：可解 sidecar 在任何交错下都不是孤儿。这条不保证一定踩中那个窗口，
+        // 它保证的是「只要踩中就绝不会误判」，顺带钉住 status() 只读、不会被建库锁饿死。
+        let dir = TempDir::new("orphan-while-building");
+        let a = store_in(&dir);
+        let b = store_in(&dir);
+        let gate = Arc::new(Barrier::new(2));
+        let ga = gate.clone();
+        let gb = gate.clone();
+        let (built, orphans) = std::thread::scope(|scope| {
+            let ta = scope.spawn(move || {
+                ga.wait();
+                a.init_device(P0)
+            });
+            let tb = scope.spawn(move || {
+                gb.wait();
+                let mut count = 0u32;
+                for _ in 0..400 {
+                    let st = b.status().expect("建库途中的可解 sidecar 不得让 status 冒错");
+                    assert_eq!(st.state, if st.exists { "locked" } else { "absent" });
+                    count += st.orphan_device_key as u32;
+                }
+                count
+            });
+            (ta.join().unwrap(), tb.join().unwrap())
+        });
+        built.unwrap();
+        assert_eq!(orphans, 0, "任何一次 status 都不许把正在建的库报成孤儿");
+        assert_eq!(store_in(&dir).unlock_device().unwrap(), P0);
+        assert!(orphan_copies(&dir).is_empty(), "可解 sidecar 不该被隔离");
     }
 
     #[test]

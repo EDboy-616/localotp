@@ -68,7 +68,10 @@ export interface VaultSettings {
 /** 全局热键的出厂组合。常量放这里便于将来整体改；用户改完仍以 vault 里的值为准。 */
 export const DEFAULT_HOTKEY_ACCELERATOR = 'Ctrl+Alt+O'
 
-/** 尚未确认的录入原文。允许输入到一半，只随加密库保存，不参与出码或跨应用导出。 */
+/**
+ * 尚未确认的录入原文。允许输入到一半，只随加密库保存，不参与出码或跨应用导出。
+ * 读回时四字段任一类型不符 → 整条丢弃 + 记一条 notice（便利字段，不许把用户锁在库外）。
+ */
 export interface AccountDraft {
   issuer: string
   accountName: string
@@ -187,11 +190,28 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 const bool = (v: unknown, d: boolean): boolean => (typeof v === 'boolean' ? v : d)
 
-export type ValidateResult = { ok: true; payload: VaultPayload } | { ok: false; errors: string[] }
+/**
+ * `ok` 支上的 `notices` 只在「负载打开了、但有**便利字段**坏了被就地丢弃」时出现（当前唯一来源是
+ * accountDraft）。文案固定，不含字段名、值与长度 —— 草稿里的 `secret` / `recoveryCodes` 可能就是
+ * 凭据本体，不许进任何提示、日志或错误串。干净负载不带这个键（条件展开），所以既有
+ * `payload` / `errors` 消费方与保管层契约测试的整体比较都不受影响。
+ */
+export type ValidateResult = { ok: true; payload: VaultPayload; notices?: string[] } | { ok: false; errors: string[] }
+
+/** accountDraft 坏值降级时记的唯一一句固定 notice（见 validatePayload 的两级口径）。 */
+const DRAFT_DISCARDED_NOTICE = '上次没填完的录入草稿不是本应用写的格式，已丢弃；账号、恢复码与设置都照常打开。'
 
 /**
- * 严格校验解密后的负载。不抛异常而是收集错误 —— 损坏的库要能告诉用户「第几条坏了」，
- * 而不是白屏；UI 层据此提供「跳过坏条目继续打开」的选项。
+ * 严格校验解密后的负载。不抛异常而是收集错误 —— 损坏的库要能告诉用户「第几条坏了」。
+ *
+ * 两级口径（别合并成一级）：
+ * 1. **条目**任一硬字段坏 → 整库拒绝。宁可让用户先用同目录的 `vault.lotp.bak` 手工回滚，
+ *    也不静默丢种子或放行一条有歧义的账号（AGENTS 风险表第 1 层）。
+ *    注：UI **没有**「跳过坏条目继续打开」的能力 —— `src/app.ts` 的 `describeUnlockError` 收到
+ *    `unlockKind === 'corrupt'` 只点名报错并提示回滚。旧注释承诺过这个选项，属注释说谎，2026-11-26 改成说实话。
+ * 2. **便利字段**坏 → 就地降级 + 记 notice，库照常打开：`settings` 脏值回落默认、
+ *    `recoveryHintAckedAt` 脏值补 null、`accountDraft` 坏值整条丢弃。一个没填完的草稿
+ *    （不参与出码、也不进跨应用导出）不许把用户锁在自己的库外面。
  */
 export function validatePayload(input: unknown): ValidateResult {
   const errors: string[] = []
@@ -300,14 +320,21 @@ export function validatePayload(input: unknown): ValidateResult {
     hotkeyAccelerator: accelerator === '' ? DEFAULT_HOTKEY_ACCELERATOR : accelerator,
   })
 
+  // 录入草稿是便利字段：类型不符就**整条丢弃 + 记一条固定 notice**，绝不升级成整库拒绝
+  // （口径照上面 recoveryHintAckedAt 的脏值补 null）。只按类型判，**不设长度阈值**：
+  // 全仓对所有文本字段都没有长度上限，而密钥框允许直接粘 otpauth:// / 迁移链接（KB 级是正常输入），
+  // 任何长度闸门都会把用户真数据当坏值丢。
+  const notices: string[] = []
   let accountDraft: AccountDraft | undefined
-  if (obj.accountDraft !== undefined) {
-    const draft = obj.accountDraft as Partial<AccountDraft> | null
-    if (draft && typeof draft.issuer === 'string' && typeof draft.accountName === 'string' &&
+  // 显式 null 视同「没有草稿」：静默丢弃、不惊动用户 —— 本应用清除草稿走**删键**
+  // （src/app.ts 的 withoutAccountDraft），null 只可能来自外部写手。
+  if (obj.accountDraft !== undefined && obj.accountDraft !== null) {
+    const draft = obj.accountDraft as Partial<AccountDraft>
+    if (typeof draft === 'object' && typeof draft.issuer === 'string' && typeof draft.accountName === 'string' &&
         typeof draft.secret === 'string' && typeof draft.recoveryCodes === 'string') {
       accountDraft = { issuer: draft.issuer, accountName: draft.accountName, secret: draft.secret, recoveryCodes: draft.recoveryCodes }
     } else {
-      errors.push('录入草稿格式异常')
+      notices.push(DRAFT_DISCARDED_NOTICE)
     }
   }
   if (errors.length > 0) return { ok: false, errors }
@@ -323,6 +350,8 @@ export function validatePayload(input: unknown): ValidateResult {
       createdAt: num(obj.createdAt, Date.now()),
       updatedAt: num(obj.updatedAt, Date.now()),
     },
+    // append 语义：只在真有降级发生时带这个键（干净库不多），将来第二类降级直接 push
+    ...(notices.length > 0 && { notices }),
   }
 }
 

@@ -99,7 +99,10 @@ describe('validatePayload', () => {
     expect(r.ok && r.payload.entries).toEqual([])
     const old = validatePayload(wrap({}))
     expect(old.ok && old.payload).not.toHaveProperty('accountDraft')
-    expect(validatePayload(wrap({ accountDraft: { issuer: 1 } })).ok).toBe(false)
+    // 坏草稿不再炸整库（A：便利字段降级，口径见下面那个 describe）
+    const bad = validatePayload(wrap({ accountDraft: { issuer: 1 } }))
+    expect(bad.ok).toBe(true)
+    if (bad.ok) expect(Object.hasOwn(bad.payload, 'accountDraft')).toBe(false)
   })
 
   it('接受自己产出的负载', () => {
@@ -222,6 +225,102 @@ describe('validatePayload', () => {
     expect(r.ok && r.payload.settings.hotkeyAccelerator).toBe(DEFAULT_HOTKEY_ACCELERATOR)
     const r2 = validatePayload(wrap({ settings: { hotkeyAccelerator: 'Ctrl+Alt+O' } }))
     expect(r2.ok && r2.payload.settings.hotkeyAccelerator).toBe('Ctrl+Alt+O')
+  })
+})
+
+/**
+ * A：`accountDraft` 是便利字段 —— 不参与出码、不进跨应用导出（src/core/schema.ts:71-78）。
+ * 它坏了过去会把整库判成 corrupt，用户因此打不开自己的账号。现在按同文件里
+ * `recoveryHintAckedAt` 脏值补 null 的同款口径降级：整条丢弃 + 恰记一条固定 notice。
+ * 只用 RFC 6238 附录 B 的公开常量 LONG（本文件 :19）与既有合成串（铁律②）。
+ */
+describe('accountDraft 脏值降级 —— 便利字段坏了不许炸整库', () => {
+  const wrap = (over: Record<string, unknown>): unknown => ({ ...createEmptyPayload(), entries: [entry()], ...over })
+  const good = { issuer: 'GitHub', accountName: 'EDboy-616', secret: LONG, recoveryCodes: 'AbC-0001' }
+
+  const dirty: Array<[string, unknown]> = [
+    ['字段类型错', { issuer: 1 }],
+    ['空对象（四字段全缺）', {}],
+    ['不是对象', 'x'],
+    ['数组', []],
+    ['只有 secret、其余缺失', { secret: LONG }],
+    ['某字段为 null', { issuer: '', accountName: '', secret: '', recoveryCodes: null }],
+  ]
+
+  it.each(dirty)('%s → 库照常打开、草稿整条丢弃、恰记一条 notice', (_label, accountDraft) => {
+    const r = validatePayload(wrap({ accountDraft }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(Object.hasOwn(r.payload, 'accountDraft')).toBe(false)
+    // 账号与设置一字未动：降级只发生在便利字段上
+    expect(r.payload.entries).toHaveLength(1)
+    expect(r.payload.entries[0]).toEqual(entry())
+    expect(r.payload.settings).toEqual(DEFAULT_SETTINGS)
+    expect(r.notices).toHaveLength(1)
+    expect(r.notices?.[0]).toContain('已丢弃')
+  })
+
+  it('显式 null 视同「没有草稿」：静默丢弃、不记 notice（本应用清除草稿走删键，null 只来自外部写手）', () => {
+    const r = validatePayload(wrap({ accountDraft: null }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(Object.hasOwn(r.payload, 'accountDraft')).toBe(false)
+    expect(r.notices).toBeUndefined()
+  })
+
+  it('好草稿与干净库都不记 notice —— 既不静默丢也不谎报', () => {
+    const withDraft = validatePayload(wrap({ accountDraft: good }))
+    expect(withDraft.ok && withDraft.payload.accountDraft).toEqual(good)
+    expect(withDraft.ok && withDraft.notices).toBeUndefined()
+    const clean = validatePayload(wrap({}))
+    expect(clean.ok && clean.notices).toBeUndefined()
+  })
+
+  it('长输入不等于坏值：几百行恢复码与 KB 级粘贴链接原样保留（全仓对文本字段没有长度闸门）', () => {
+    // 真会发生的长输入：恢复码框贴一整张单子，密钥框贴一条 otpauth 链接（本步不设任何长度闸门）
+    const codes = Array.from({ length: 300 }, (_, i) => `AbC-${1000 + i}`).join('\n')
+    const pasted = `otpauth://totp/Example:EDboy-616?secret=${LONG}&issuer=Example&algorithm=SHA1&digits=6&period=30`
+    const secret = pasted.repeat(30)
+    const r = validatePayload(wrap({ accountDraft: { ...good, secret, recoveryCodes: codes } }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(secret.length).toBeGreaterThan(2000)
+    expect(r.payload.accountDraft?.secret).toBe(secret)
+    expect(r.payload.accountDraft?.recoveryCodes).toBe(codes)
+    expect(r.notices).toBeUndefined()
+  })
+
+  it('notice 不回显内容也不报长度（铁律②：草稿里的 secret / recoveryCodes 可能就是凭据本体）', () => {
+    const r = validatePayload(wrap({ accountDraft: { ...good, secret: LONG, recoveryCodes: ['AbC-0001'] } }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const text = (r.notices ?? []).join('；')
+    expect(text).not.toBe('')
+    expect(text).not.toContain(LONG)
+    expect(text).not.toContain('GEZDGNBV')
+    expect(text).not.toContain('AbC-0001')
+    expect(text).not.toContain('GitHub')
+    expect(text).not.toMatch(/[0-9]/) // 连长度数字都不报：固定一句人话
+  })
+
+  it('降级只限便利字段：坏条目 + 坏草稿仍整库拒绝，打不开的库不产出 notice', () => {
+    const r = validatePayload(wrap({ entries: [entry({ digits: 9 })], accountDraft: 'x' }))
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.errors.some((e) => e.includes('第 1 条位数非法'))).toBe(true)
+    expect(Object.hasOwn(r, 'notices')).toBe(false)
+  })
+
+  it('丢弃是一次性的：降级后的负载写回再读回不再报（不会反复打扰用户）', () => {
+    const first = validatePayload(wrap({ accountDraft: { issuer: 1 } }))
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    expect(first.notices).toHaveLength(1)
+    const again = validatePayload(JSON.parse(JSON.stringify(first.payload)))
+    expect(again.ok).toBe(true)
+    if (!again.ok) return
+    expect(Object.hasOwn(again.payload, 'accountDraft')).toBe(false)
+    expect(again.notices).toBeUndefined()
   })
 })
 

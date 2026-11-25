@@ -16,6 +16,7 @@ import { listen } from '@tauri-apps/api/event'
 import { type AegisVaultPort } from './core/aegis.js'
 import { parseClock, serializeClock, EMPTY_CLOCK, type ClockState, type SnipProbe } from './core/clock.js'
 import { createEmptyPayload, validatePayload, type VaultPayload } from './core/schema.js'
+import { pushLoadNotices } from './load-notices.js'
 import {
   createMemoryBackend,
   createMemorySidecar,
@@ -168,6 +169,12 @@ function toPayload(raw: string): VaultPayload {
   if (!checked.ok) {
     throw Object.assign(new Error(checked.errors.join('；')), { unlockKind: 'corrupt' as const })
   }
+  // 便利字段坏了会被就地丢弃（src/core/schema.ts 的两级口径）—— 这里把那句 notice 接住，
+  // 由 src/app.ts 在「刚从盘上拿到负载」的地方 toast 给用户。只有这条**读路径**采集：
+  // initialPayload 与 write 收到的候选都是应用自己构造的。若将来给文本字段加任何限制，
+  // 必须同时把 src/app.ts 里 `model.payload = withStamp` 改成采用 checked.payload，
+  // 否则就会出现「界面里还在、盘上已被丢」的新不一致。
+  pushLoadNotices(checked.notices ?? [])
   return checked.payload
 }
 

@@ -348,8 +348,30 @@ button.opt:active{transform:none}
 
 /* ================= 锁定屏 / 首启 gate ================= */
 .gate{position:fixed;inset:0;z-index:60;background:var(--bg);display:grid;place-items:center;padding:24px;overflow-y:auto}
-.draft-lock-cover{border:0;background:var(--bg);color:var(--text);text-align:center}
+.draft-lock-cover{width:min(100%,420px);border:0;background:var(--bg);color:var(--text);text-align:center;padding:24px 20px}
 .draft-lock-cover::backdrop{background:var(--bg)}
+/* 存稿模态的两个出口（重试 / 丢弃并立即上锁）。`.actions .btn.primary{flex:1;padding:10px}`
+   在下面的通用段里、且与本规则同权重（后被前被后压）—— 所以这里把 .primary 一并列进选择器，
+   让两枚按钮真的等宽等距；次按钮给 min-width 免得窄窗里一宽一窄。390px 下内容宽 350px，
+   两枚 ≥150px + 8px 间距放得下一行，更窄则 flex-wrap 换行。min-height:44px 对齐本应用对
+   锁定态控件的命中区口径（tools/ui-shots.ps1 对 390px 页脚动作与更多按钮断言 ≥44px）。
+   注：这张 cover 不在 ui-shots 的几何断言范围内（那段只量 .intro / #entries / 页脚），
+   窄窗观感目前**没有自动验证**，只有这条规则 + 人工看图。 */
+.draft-lock-cover .actions{justify-content:center;flex-wrap:wrap}
+.draft-lock-cover .actions .btn,
+.draft-lock-cover .actions .btn.primary{flex:1 1 auto;min-width:150px;min-height:44px;padding:10px 14px}
+/* 设备库强制备份闸门（#device-init-gate）：与上面同族 —— body-append <dialog> + showModal，
+   背景被浏览器自动 inert，所以不走 app.ts 的 setModalInert/焦点栈。内容是长段落 + 两枚口令框，
+   比那张宽一点并左对齐；三个出口在窄窗下靠 flex-wrap 换行。
+   注：这张同样不在 tools/ui-shots.ps1 的几何断言范围内 ⇒ 窄窗观感**未自动验证**。 */
+.device-gate-cover{width:min(100%,460px);border:0;background:var(--bg);color:var(--text);padding:24px 20px}
+.device-gate-cover::backdrop{background:var(--bg)}
+.device-gate-cover h2{margin:0 0 12px;font-size:17px;text-align:center}
+.device-gate-cover p{margin:0 0 12px;font-size:13.5px;line-height:1.7;color:var(--text-2)}
+.device-gate-cover p strong{color:var(--text)}
+.device-gate-cover .actions{flex-wrap:wrap}
+.device-gate-cover .actions .btn,
+.device-gate-cover .actions .btn.primary{flex:1 1 auto;min-width:150px;padding:10px 14px}
 .lockcard{
   width:min(100%,420px);background:transparent;border:0;
   border-radius:0;box-shadow:none;padding:38px 20px;

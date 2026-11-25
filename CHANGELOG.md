@@ -4,7 +4,44 @@
 
 ## [未发布]
 
+### 2026-11-26 工作区修复与首启闸门（**未打包，版本号未动**）
+
+本轮改动只在工作区，**下面那两份 0.6.2 EXE 不包含它们**；四份版本清单仍全是 `0.6.2`，`VAULT_VERSION`、LOTP1 布局、scrypt / AES-GCM 参数与普通写入的 `write_atomic` 语义一字未动。这一节单独立在 0.6.2 之上而不是并进那一段，是因为那一段带着已算好的 SHA-256 与验收结果 —— 把未打包的改动混进去会让产物清单说谎。
+
+#### 新增：这台机器的第一个免口令库不再能静默建成
+
+- **强制备份闸门**：桌面壳 + 还没有库 + 默认免口令时，任何一次显式交候选（〔加入保管库〕/〔保存设置〕/导入并入）都不再直接落盘，而是先弹一张硬确认模态（Esc 与点遮罩都不算回答，三个出口：先不建库 / 改用主口令 / 设口令并导出第一份备份）。顺序本身就是保证：① 用主口令建**口令库** → ② 读它的完整字节 → ③ 只有确认落盘（`'saved'`，下载兜底的 `'requested'` 不算）才算拿到逃生凭证 → ④ 才切换成免口令。任何一步取消、失败、被中途上锁，库都停在口令模式，盘上不存在"未备份的免口令库"这个时刻，因此不需要回滚、也没有新增 IPC。判据与文案分叉抽成纯函数 `src/device-init-gate.ts`，编排在 `src/app.ts:1188-1272`。
+- **草稿自动保存收紧**：`canSaveDraft` 去掉 `|| model.protection === 'device'`（`src/app.ts:2121`）—— "敲第一个字"不会再顺着草稿写入器把这台机器的第一个免口令库静默建起来。没建库时表单下方直说"点〔加入保管库〕会先要求导出一份带口令的备份，之后草稿才会自动保存"。
+- **逃生副本 `vault.escape.lotp`**：每次「关闭应用锁」成功时，把关闭前那一刻的口令版主库**原字节**（不重加密、不换 salt/iv）覆盖发布到这个固定名（`src-tauri/crates/lotp-store/src/store.rs:586-589`）。它与 `vault.lotp.bak` 是两个不互相兼任的角色：`.bak` 每次写入都轮换、活不过第一次成功写入，当不了逃生件；逃生件只在关闭路径刷新，`write_atomic` 永不触碰。发布失败是**硬报错**，与 `.bak` 同一失败域 —— 宁可让这次关闭整体失败并保持口令保护，也绝不静默产出一个"用户以为有逃生件、其实没有"的设备库。主库回到口令保护时随 sidecar 一并清除。
+
+#### 修复
+
+- **录入草稿坏值不再炸整库**：`accountDraft` 类型不符过去直接 `errors.push('录入草稿格式异常')`，把整库判成 corrupt，用户因此打不开自己的账号。现在按同文件里 `recoveryHintAckedAt` 脏值补 null 的同款口径降级 —— 整条丢弃 + 记一条固定 notice（`src/core/schema.ts:327-338`），文案不含字段名、值与长度（草稿里的 `secret` / `recoveryCodes` 可能就是凭据本体）。显式 `null` 视同"没有草稿"、静默丢弃（本应用清除草稿走删键）。**不设长度阈值**：全仓对所有文本字段都没有上限，密钥框允许直接粘 `otpauth://` 链接，任何长度闸门都会把真数据当坏值丢。**条目级红线不动**：坏条目仍整库拒绝，打不开的库不产出 notice。降级提示经 `src/load-notices.ts` 这个唯一接缝，由 `src/platform.ts:177` 在读盘路径采集、`src/app.ts` 在解锁成功 / 首启 / 快照恢复三处只走非阻塞 toast。顺带修掉 `validatePayload` 头注里"UI 层据此提供跳过坏条目继续打开的选项"这句从不存在的话。
+- **"保存中"不再冒充"保存失败"，存稿模态不再锁死上锁**：旧的 `persist` 把"没有会话负载（真失败）"与"已有一次写在跑 / 在改密 / 在恢复（忙）"一起返回 false，草稿写入器于是只会报"保存失败"并留一个手动重试按钮，而 `#draft-lock-pending` 那张模态能把空闲锁、失焦锁、托盘与 `Ctrl+L` 三条路一起变成 no-op —— 想锁都锁不上。现在分三态 `'saved' | 'busy' | 'failed'`（分类判定外提成纯函数 `src/persist-busy.ts`，两条早退的顺序与提示口径逐字保留），忙由写入器以 300ms 短延迟自动重试、打满 3 次才降级；状态行多一条"这台机器正忙（有保存在跑），草稿会自动重试…"（`src/draft-writer.ts`）。另加两条承重修复：防抖 timer 与忙等待 timer **分家**（共用一条时，忙等途中一次按键会 clearTimeout 吞掉睡眠 ⇒ 那条 Promise 永不 settle ⇒ 之后每次 flush 复用同一具死 Promise，而退出流程正是 `await flushAccountDraft()`，应用退不出去），以及模态上补常驻逃生口〔丢弃草稿并立即上锁〕（只做本地放弃，锁语义不放松）。
+- **上锁不再把一个仍然有效的验证码留在隐藏 DOM 里**：`showView('locked')` 只把 `#stage` 置 hidden、不重绘，`refreshCodes()` 在非 app 视图又直接早退，于是 `#entries` 里上一帧的 `[data-code]` 文字仍在 —— 锁屏挡住了肉眼，没挡住 devtools 与渲染进程内存读取。`doLock` 现在在落锁屏前就地擦成遮码串（`src/lock-scrub.ts`，该常量此前在 `src/app.ts` 内联五处）。
+- **解不开的 `vault.device` 不再把首启钉死**：从别的机器/账户拷来库目录（DPAPI 只认原账户）或首次建库中途被打断时，磁盘上没有任何已提交的库，但旧的 `status()` 仍冒错 → `init` / `init_device` 同样被挡 → 屏幕上只剩"请使用便携备份恢复"，而此时压根没有库可恢复。现在这条降级成状态字段 `orphan_device_key`（`store.rs:259-278`），`state` 仍是 `absent`，`create_vault` 把解不开的 sidecar **改名隔离**成 `vault.device.orphan-<pid>-<seq>-<nonce>.lotp` 保留字节供人工取回（不是删除，`store.rs:630`）；隔离动作本身失败则整次建库报错、目录原状。可解 sidecar 的既有行为逐字节不变。
+
+#### 尚未接上（诚实清单，别当已完成）
+
+- `Status.escape_available` 与 `Status.orphan_device_key` **只在 Rust 侧如实报告**：`src/core/vault.ts` 的 `VaultStatus` 与 `src/platform.ts:104` 的 `RustStatus` 都还没有这两个字段，`tests/vault.test.ts` 末尾用负向断言钉着这个缺口。后果是界面此刻既不知道"这台机器还有没有第二条路"，孤儿 sidecar 被改名隔离、首启悄悄重建成空库这件事**对用户仍是静默的**。
+- 「关闭应用锁会留一份 `vault.escape.lotp`，DPAPI 失效时手工改名成 `vault.lotp` 并用关闭那一刻的主口令打开」这句自救说明目前只在 Rust 注释里（`store.rs:29-32`）；设置里关闭成功的文案还是"应用锁已关闭，下次将自动打开"（`src/app.ts:2767`），README 也没有它。那段注释自己写着"必须同时出现在给用户的文档里才算交付" —— 按这个标准这条**未交付完**。
+- `escape_available = true` 只代表逃生件**结构自洽**（头部解析通过、声明为口令保护），不等于解得开：GCM 标签要到 open 才校验，且它依赖关闭应用锁那一刻的主口令。UI 与文档都不许把它说成"可以恢复"。
+- 逃生件固定在"关闭那一刻"，之后的增删不在里面；纯设备保护出生、从未开过应用锁的库从来没有口令存在过，数学上不存在逃生件 —— 唯一出路仍是便携快照导出。
+- 真窗口脚本（smoke / io-check / tray-check / ui-shots / release-check）与 `pnpm tauri build` 本轮**未重跑**（本轮工作环境不执行 `tools/` 下的 `.ps1`）；两张新模态（`.draft-lock-cover` 的两枚按钮、`.device-gate-cover`）都不在 `tools/ui-shots.ps1` 的几何断言范围内 ⇒ 窄窗观感未自动验证。
+- **已知冲突（按实读代码得出的预判，未实测，别当已验证）**：脚本会在"还没有库"的状态点〔加入保管库〕—— `tools/smoke.ps1:373`、`tools/io-check.ps1:525`、`tools/tray-check.ps1:487`、`tools/ui-shots.ps1:296`、`tools/release-check.ps1:178`，而这条路本轮起必先弹强制备份闸门（body-append 的 `<dialog class="device-gate-cover">`，**不带 `.dialog` 类**，脚本现有的 `.dialog` 选择器取不到它，多半表现为"等不到预期变化"而不是干净报错）。`tools/smoke.ps1:355-359` 的 2.1–2.3 段还依赖"空库时敲第一个字就能自动存草稿"（`__failNextVaultInitForTest` + 状态行「已保存在本机」），而 `canSaveDraft` 现在要求库里已有 `vaultExists`（`src/app.ts:2121`）。重跑前得先同步断言并补上驱动闸门的步骤 —— `grep -c -E "draft-lock-pending|draft-lock-cover|device-gate-cover|device-init-gate" tools/*.ps1` 对全部 11 个脚本都是 0 命中（本轮实跑）。
+- `src-tauri/crates/lotp-store/src/store.rs` 普通写入路径、`.bak` 双发布语义、信封格式与 `VAULT_VERSION` 未动；本轮 Rust 侧新增的只有逃生件发布、孤儿状态字段与隔离改名。
+
+#### 验证（本轮实跑）
+
+- `pwsh -NoProfile -Command '$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; pnpm verify'` 退出码 0：环境自检通过，泄密扫描 202 个文件无可疑种子 / 无加密库文件 / 无绝对用户目录，`tsc --noEmit` 与 `vite build` 通过，前端 **29 个测试文件 / 487 条**通过，Rust 全工作区 **85 条通过、1 条 ignored**（联网校时；其中 `store_contract.rs` 39 条，含本轮新增的逃生件与孤儿 sidecar 用例）。
+- `node scripts/selftest.mjs` 退出码 0：共 28 组公开向量，不一致 0 组（Rust 侧本轮动了保管层但没动算法，第二套实现照旧对拍）。
+- 版本一致性（本轮实跑，node 直读四份清单）：`package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 全部 `0.6.2`，`consistent: true` —— 本轮没升版本，也没重跑 `pnpm tauri build`，所以没有新产物可记 SHA-256。
+- `git check-ignore -v vault.escape.lotp vault.device.orphan-1-2-aa.lotp vault.device.orphan-1-2-aa`：前两个命中 `.gitignore:8 *.lotp`，**第三个（不带 `.lotp` 后缀）不被忽略** —— 隔离副本命名里那个后缀是承重的，契约测试的 `orphan_copies()` 把前缀与后缀一起钉死。
+- 全程未读写真实库目录、未运行 `tools/` 下任何脚本、未提交；测试种子只用 RFC 6238 附录 B / 4226 附录 D 公开常量与既有合成串。
+
 ### 0.6.2 Windows x64 本地候选版
+
+> 本节的两份 EXE 是 2026-11-25 那次构建的产物，**不含上方 2026-11-26 工作区改动**；下面记录的校验值、条数与验收范围都只对那两份产物成立。
 
 Windows 的默认构建与交付统一为安装版 EXE（NSIS）和免安装 EXE。两者共用同一套功能和本地保管库。
 
