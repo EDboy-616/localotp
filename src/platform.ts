@@ -74,7 +74,17 @@ export interface Platform {
   vaultPath(): Promise<string | null>
   /** 「主口令只用于派生密钥（…）」这句文案的括号内容。必须由后端给，前端不许猜参数。 */
   kdfLabel(): Promise<string>
+  /** 完整 .lotp 密文快照（桌面真库）；浏览器没有落盘文件，返回 null。 */
+  vaultSnapshot(): Promise<Uint8Array | null>
+  /** 验证一份快照并用它自己的主口令解出校验过的 payload；不碰当前库。 */
+  restoreSnapshot(bytes: Uint8Array, master: string): Promise<VaultPayload>
+  /** 本机「上次备份」提示。只是提醒，不随库迁移，不参与加密与校验。 */
+  backupStamp(): string | null
+  markBackup(): void
 }
+
+/** 备份提醒只住本机；清掉浏览器数据会丢，所以它永远只用于提示，不冒充权威状态。 */
+const BACKUP_LS_KEY = 'localotp.backup.v1'
 
 interface RustStatus {
   exists: boolean
@@ -360,6 +370,23 @@ export function detectPlatform(): Platform {
       async kdfLabel() {
         return ipc(() => invoke<string>('vault_kdf'))
       },
+      async vaultSnapshot() {
+        const arr = await ipc(() => invoke<number[]>('vault_snapshot'))
+        return Uint8Array.from(arr)
+      },
+      async restoreSnapshot(bytes: Uint8Array, master: string) {
+        // Uint8Array 直接过 IPC 会被序列化成对象而不是数组，必须显式展开成 number[]。
+        const raw = await ipc(() =>
+          invoke<string>('vault_restore_snapshot', { bytes: Array.from(bytes), master }),
+        )
+        return toPayload(raw)
+      },
+      backupStamp() {
+        return localStorage.getItem(BACKUP_LS_KEY)
+      },
+      markBackup() {
+        localStorage.setItem(BACKUP_LS_KEY, new Date().toISOString())
+      },
     }
   }
   return {
@@ -373,6 +400,18 @@ export function detectPlatform(): Platform {
     },
     async kdfLabel() {
       return '浏览器模式只存内存，不落盘也不派生密钥'
+    },
+    async vaultSnapshot() {
+      return null
+    },
+    async restoreSnapshot(): Promise<VaultPayload> {
+      throw new Error('浏览器模式没有加密库文件；请在桌面版用「从快照恢复」。')
+    },
+    backupStamp() {
+      return null
+    },
+    markBackup() {
+      /* 浏览器模式没有落盘备份，不记假时间戳 */
     },
   }
 }

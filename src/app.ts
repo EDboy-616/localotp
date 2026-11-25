@@ -62,12 +62,14 @@ import { autostartPendingAfter, decideAutostartPush } from './autostart.js'
 import { createModalLockGate } from './system-modal.js'
 import { pickFilesNative } from './filepick.js'
 import {
+  saveBinaryFile as saveBinaryFileCore,
   saveOutcomeText,
   saveTextFile as saveTextFileCore,
   type SaveFileHandle,
   type SaveOutcome,
   type SavePayload,
   type SavePickerOptions,
+  type SavePorts,
   type SaveWritable,
 } from './save.js'
 
@@ -133,6 +135,7 @@ type Sheet =
   | { kind: 'exportAegis' }
   | { kind: 'exportMigration' }
   | { kind: 'exportPlain' }
+  | { kind: 'restoreSnapshot'; bytes: Uint8Array; name: string }
 
 interface PendingDraft {
   payload: VaultPayload
@@ -292,7 +295,7 @@ function buildShell(): void {
           ),
         ),
       ),
-      el('button', { class: 'clock-alert', id: 'clock-alert', hidden: true, onclick: () => openSettingsClock() }, icon('i-clock'), el('span', { id: 'clock-alert-text' }, '时基异常')),
+      el('button', { class: 'clock-alert', id: 'clock-alert', hidden: true, title: '校时会向 NTP 服务器发一次时间查询；出码永远不依赖网络', onclick: () => openSettingsClock() }, icon('i-clock'), el('span', { id: 'clock-alert-text' }, '时间还没校准，点此校时')),
       el('div', { class: 'entries', id: 'entries', 'aria-label': '条目列表' }),
     ),
     // —— 备份中心（只从设置进入）——
@@ -467,7 +470,13 @@ function updateClockAlert(): void {
   const st = describeClock(model.clock, Date.now())
   const abnormal = st.level !== 'ok' || st.stale || model.calib === 'failed'
   alert.hidden = model.tab !== 'entries' || !abnormal
-  text.textContent = model.calib === 'running' ? '正在对表…' : model.calib === 'failed' && model.calibError ? '对表失败，点此处理' : st.stale ? '时基陈旧，点此处理' : '时基异常，点此处理'
+  text.textContent = model.calib === 'running'
+    ? '正在校时…'
+    : model.calib === 'failed' && model.calibError
+      ? '校时失败，点此重试（不影响出码）'
+      : st.stale
+        ? '时间还没校准，点此校时（不影响出码）'
+        : '时间未校准，点此校时（不影响出码）'
 }
 
 function openSettingsClock(): void {
@@ -758,6 +767,11 @@ function sheetDetail(id: string): HTMLElement {
   reveal.setAttribute('aria-pressed', String(revealed))
   return dialogShell(entry.issuer || entry.accountName || '条目详情', entry.accountName,
     el('div', { class: 'detail-body' },
+      el('div', { class: 'detail-code-row' },
+        el('span', { class: 'detail-code mono', 'data-detail-code': id }, model.mask ? '••• •••' : groupCode(model.codes.get(id)?.code ?? '------')),
+        el('span', { class: 'detail-remain' }, '剩 ', el('b', { class: 'mono', 'data-detail-left': id }, String(remain)), ' 秒'),
+        el('button', { class: 'btn small', type: 'button', onclick: () => void copyEntry(entry) }, icon('i-copy'), '复制'),
+      ),
       el('div', { class: 'd-top' },
         el('div', { class: 'chips' },
           el('span', { class: 'chip' }, entry.algo),
@@ -945,6 +959,14 @@ async function refreshCodes(force = false): Promise<void> {
       rail.classList.toggle('urgent', urgent)
       rail.style.setProperty('--rail-fill', urgent ? 'var(--bad)' : '')
     }
+    // 详情里的码与秒数：与列表同一刷新源，不让用户为了看码关掉详情。
+    const detailCode = document.querySelector<HTMLElement>(`.dialog[data-detail-id="${CSS.escape(e.id)}"] [data-detail-code]`)
+    if (detailCode) {
+      const t = model.mask ? '••• •••' : groupCode(cached.code)
+      if (detailCode.textContent !== t) detailCode.textContent = t
+    }
+    const detailLeft = document.querySelector<HTMLElement>(`.dialog[data-detail-id="${CSS.escape(e.id)}"] [data-detail-left]`)
+    if (detailLeft && detailLeft.textContent !== String(remain)) detailLeft.textContent = String(remain)
     // 详情是独立模态；通过根节点上的 data-detail-id 定位当前详情，不依赖列表祖先。
     const meta = document.querySelector<HTMLElement>(`.dialog[data-detail-id="${CSS.escape(e.id)}"] .d-meta`)
     if (meta && meta.offsetParent !== null) {
@@ -1180,6 +1202,7 @@ function toggleMask(): void {
 function applyMaskButton(): void {
   const btn = $('btn-mask')
   if (!btn) return
+  btn.hidden = (model.payload?.entries.length ?? 0) === 0
   btn.title = model.mask ? '显示验证码' : '遮住验证码'
   btn.setAttribute('aria-label', model.mask ? '显示验证码' : '遮住验证码')
   btn.setAttribute('aria-pressed', String(model.mask))
@@ -1327,9 +1350,11 @@ function openSheet(sheet: Sheet, trigger?: HTMLElement | null): void {
                   ? sheetExportAegis()
                   : sheet.kind === 'exportMigration'
                     ? sheetExportMigration()
-                    : sheet.kind === 'exportPlain'
-                      ? sheetExportPlain()
-                      : sheetDelete(sheet.id)
+                      : sheet.kind === 'exportPlain'
+                        ? sheetExportPlain()
+                        : sheet.kind === 'restoreSnapshot'
+                          ? sheetRestoreSnapshot(sheet.bytes, sheet.name)
+                          : sheetDelete(sheet.id)
   if (sheet.kind === 'detail' && body instanceof HTMLElement) body.dataset.detailId = sheet.id
   const scrim = el(
     'div',
@@ -1539,7 +1564,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
     period: numberField('周期（秒）', entry?.period ?? 30, 1, 3600),
     epoch: numberField('起点 T0（Unix 秒）', entry?.epoch ?? 0, -2_147_483_648, 2_147_483_647),
     recovery: area('恢复码（可空，一行一个）', entry?.recoveryCodes ?? '', {
-      rows: '4',
+      rows: '2',
       placeholder: '一行一个，按原样保存',
       autocomplete: 'off',
       spellcheck: 'false',
@@ -1755,7 +1780,14 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
       el('button', { class: 'btn primary', type: 'submit' }, entry ? '保存修改' : '加入保管库'),
     ),
   )
-  return dialogShell(entry ? '编辑条目' : '添加验证码', platform.kind === 'tauri' ? '保存时一并加密。' : '浏览器内存演示：不加密、不落盘，刷新或关闭即丢失。', form)
+  const sub = entry
+    ? '保存会写回加密库。'
+    : platform.kind === 'tauri'
+      ? model.vaultExists
+        ? '保存会写回加密库。'
+        : '第一次保存会要求设置主口令（无法找回）；默认切到别的窗口会自动上锁，可在设置里调整。'
+      : '浏览器内存演示：不加密、不落盘，刷新或关闭即丢失。'
+  return dialogShell(entry ? '编辑条目' : '添加验证码', sub, form)
 
   function useUri(parsed: ReturnType<typeof parseCredentialInput> & { ok: true }): boolean {
     return /^otpauth:\/\//i.test(f.secret.input.value.trim()) && parsed.ok
@@ -1976,7 +2008,8 @@ function sheetSettings(): HTMLElement {
   // 加密保管区：只有桌面真库显示 KDF/路径；浏览器永远按内存演示说明。
   const vaultSection = model.vaultExists && platform.kind === 'tauri'
     ? [
-        el('div', { class: 'chips-row' }, el('span', { class: 'chip' }, kdfText)),
+        el('details', { class: 'more-options' }, el('summary', {}, '加密参数（诊断）'),
+          el('div', { class: 'more-options-body' }, el('div', { class: 'chips-row' }, el('span', { class: 'chip' }, kdfText)))),
         pathLine,
       ]
     : [
@@ -2172,7 +2205,7 @@ function sheetFirstMaster(): HTMLElement {
       })()
     },
   }, master.node, confirm.node, msg)
-  return dialogShell('设置主口令', '至少 8 位；忘记后无法找回。', form,
+  return dialogShell('设置主口令', '至少 8 位。主口令只在本机用于解开保管库，本机不保存、也无法找回；忘记后只能靠完整 .lotp 快照恢复。建议用一长串好记的话。', form,
     el('div', { class: 'actions' }, cancel, submit),
   )
 }
@@ -2278,13 +2311,44 @@ function nativeSavePicker(): FsPickerLike | null {
 }
 
 /** 兜底下载通道：Blob + a[download]。指定不了目录，也感知不到取消 —— 所以只算「已触发」。 */
-function downloadViaAnchor(name: string, mime: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: mime }))
+function downloadViaAnchor(name: string, mime: string, data: string | Uint8Array): void {
+  // Uint8Array 先复制成独立 ArrayBuffer 再交给 Blob，避免 byteOffset 把密文错位。
+  const body: BlobPart = typeof data === 'string' ? data : (Uint8Array.from(data).buffer as ArrayBuffer)
+  const url = URL.createObjectURL(new Blob([body], { type: mime }))
   const a = el('a', { href: url, download: name })
   document.body.appendChild(a)
   a.click()
   a.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+/** 文本与二进制共用同一份 picker 适配：三态判定在 src/save.ts，这里只接真实 DOM。 */
+function savePorts(): SavePorts {
+  const picker = nativeSavePicker()
+  return {
+    picker: picker
+      ? async (options: SavePickerOptions): Promise<SaveFileHandle> => {
+          const handle = await picker(options)
+          return {
+            createWritable: async (): Promise<SaveWritable> => {
+              const stream = await handle.createWritable()
+              return {
+                write: async (payload: SavePayload): Promise<void> => {
+                  const body: BlobPart = payload.bytes
+                    ? (Uint8Array.from(payload.bytes).buffer as ArrayBuffer)
+                    : (payload.text ?? '')
+                  await stream.write(new Blob([body], { type: payload.mime }))
+                },
+                close: async (): Promise<void> => {
+                  await stream.close()
+                },
+              }
+            },
+          }
+        }
+      : null,
+    download: downloadViaAnchor,
+  }
 }
 
 /**
@@ -2294,35 +2358,126 @@ function downloadViaAnchor(name: string, mime: string, text: string): void {
  * 调用方必须按 `saveOutcomeText` 的文案说人话，不许把「已触发下载」讲成「已保存」。
  */
 async function saveTextFile(name: string, mime: string, text: string): Promise<SaveOutcome> {
-  const picker = nativeSavePicker()
-  return await withModalGate(() =>
-    saveTextFileCore(name, mime, text, {
-      picker: picker
-        ? async (options: SavePickerOptions): Promise<SaveFileHandle> => {
-            const handle = await picker(options)
-            return {
-              createWritable: async (): Promise<SaveWritable> => {
-                const stream = await handle.createWritable()
-                return {
-                  write: async (payload: SavePayload): Promise<void> => {
-                    await stream.write(new Blob([payload.text], { type: payload.mime }))
-                  },
-                  close: async (): Promise<void> => {
-                    await stream.close()
-                  },
-                }
-              },
-            }
-          }
-        : null,
-      download: downloadViaAnchor,
-    }),
-  )
+  return await withModalGate(() => saveTextFileCore(name, mime, text, savePorts()))
+}
+
+/** 完整 .lotp 密文快照落盘：与文本同一套三态，只有 'saved' 才算真的备份成功。 */
+async function saveBinaryFileUI(name: string, mime: string, bytes: Uint8Array): Promise<SaveOutcome> {
+  return await withModalGate(() => saveBinaryFileCore(name, mime, bytes, savePorts()))
 }
 
 // —— 导入并排 ——（查重键 / planImport / migrationCandidates 的实现在 src/core/import.ts；
 // 本文件只留 UI 调用层：把候选清单并排渲染、勾选、并库。）
 // —— 备份中心页面 ——
+
+// —— 完整 .lotp 快照：一键导出 / 从快照恢复 / 备份状态 ——
+
+/** 备份状态只住本机（经 platform 层），清掉浏览器数据会丢；文案不冒充权威状态。 */
+function backupStatusText(): string {
+  const never = '从未备份 —— 建议现在导出一份完整加密快照。'
+  const raw = platform.backupStamp()
+  if (!raw) return never
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return never
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `上次备份：${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}（仅本机提示，不随库迁移）`
+}
+
+async function exportSnapshot(): Promise<void> {
+  try {
+    const bytes = await platform.vaultSnapshot()
+    if (!bytes || bytes.length === 0) {
+      toast('当前没有可导出的加密库', 'warn')
+      return
+    }
+    const name = `localotp-backup-${todayStamp()}.lotp`
+    const outcome = await saveBinaryFileUI(name, 'application/octet-stream', bytes)
+    const copy = saveOutcomeText(outcome, name)
+    if (copy) toast(copy, outcome === 'saved' ? 'ok' : 'warn')
+    // 只有 picker 真正 close() 成功才记时间戳；下载兜底确认不了落盘，绝不谎报「已备份」。
+    if (outcome === 'saved') {
+      platform.markBackup()
+      const line = $('backup-status')
+      if (line) line.textContent = backupStatusText()
+    }
+  } catch (err) {
+    toast(`导出失败：${err instanceof Error ? err.message : String(err)}`, 'err')
+  }
+}
+
+async function openRestoreSnapshot(): Promise<void> {
+  const picked = await pickFilesNative(modalGate, '.lotp,application/octet-stream', false)
+  model.lastActivity = Date.now()
+  if (!picked.ok) {
+    if (picked.error) toast(`选不了快照：${picked.error}`, 'err')
+    return
+  }
+  const file = picked.files[0] as File
+  let bytes: Uint8Array
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer())
+  } catch {
+    toast(`读不出「${file.name}」的内容`, 'err')
+    return
+  }
+  openSheet({ kind: 'restoreSnapshot', bytes, name: file.name })
+}
+
+function sheetRestoreSnapshot(bytes: Uint8Array, name: string): HTMLElement {
+  const master = passwordField('快照的主口令', '解开这份 .lotp 时用的口令', { autocomplete: 'current-password' })
+  const msg = msgSlot()
+  const submit = el('button', { class: 'btn primary', type: 'submit', form: 'restore-snapshot-form' }, '替换并恢复') as HTMLButtonElement
+  const form = el('form', {
+    id: 'restore-snapshot-form',
+    onsubmit: (ev: Event) => {
+      ev.preventDefault()
+      if (submit.disabled) return
+      if (master.input.value.length === 0) {
+        msg.className = 'msg err'
+        msg.textContent = '请输入这份快照的主口令。'
+        return
+      }
+      submit.disabled = true
+      submit.textContent = '正在校验快照…'
+      msg.className = 'msg'
+      msg.textContent = ''
+      void (async () => {
+        try {
+          const payload = await platform.restoreSnapshot(bytes, master.input.value)
+          const status = await platform.vault.status()
+          if (!status.exists && status.state === 'absent') {
+            // 空库：用快照自己的口令建库，恢复后口令就是快照那一份。
+            await platform.vault.init(master.input.value, payload)
+          } else {
+            // 已有库：只写回条目内容，当前库口令不变；写回路径会自动留 .bak。
+            await platform.vault.write(payload)
+          }
+          master.input.value = ''
+          model.payload = payload
+          model.vaultExists = true
+          teardownDialogImmediately()
+          renderAll()
+          toast('已从快照恢复；当前库自动留有一份 .bak', 'ok')
+        } catch (err) {
+          master.input.value = ''
+          submit.disabled = false
+          submit.textContent = '替换并恢复'
+          msg.className = 'msg err'
+          msg.textContent = `恢复失败：${err instanceof Error ? err.message : String(err)}；当前库没有被改动。`
+        }
+      })()
+    },
+  }, master.node, msg)
+  return dialogShell('从快照恢复', `文件：${name}。这会替换当前库里的全部条目（旧库自动留一份 .bak）。`,
+    el('div', { class: 'warn-note' }, icon('i-alert'),
+      el('span', {}, '空库时会用这份快照的主口令重新建库；已有库则保留当前主口令，只替换条目内容。恢复码只存在于完整 .lotp 快照里，Aegis / 迁移 / otpauth 导出文件不能当恢复来源。')),
+    form,
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => requestCloseDialog() }, '取消'),
+      submit,
+    ),
+  )
+}
 
 function renderBackup(): void {
   const host = $('view-backup')
@@ -2341,15 +2496,13 @@ function renderBackup(): void {
         'p',
         { class: 'lede' },
         persistentVault
-          ? '复制 vault.lotp 就是备份；覆盖前会自动留一份 vault.lotp.bak。下面的通道负责跨 App 的进出。'
+          ? '完整 .lotp 快照是唯一含恢复码的无损备份，建议导出到另一块盘。下面的通道负责跨 App 进出，导出会排除恢复码。'
           : platform.kind === 'tauri' ? '空库。实际导入并确认时，将先设置主口令并加密保存。' : '浏览器内存演示：没有 .lotp 快照，不加密、不落盘，刷新或关闭页面即丢失。',
       ),
     ),
   )
   if (persistentVault) {
     host.appendChild(el('div', { class: 'section-caps caps' }, '库文件'))
-    // 「看库文件位置」从 4 秒 toast 改成常驻路径行 + 复制按钮：『首选备份 = 拷走
-    // vault.lotp』这条动作链在界面内闭合，不用用户掐着秒去读 toast。
     const pathText = el('span', { class: 'path-text mono', id: 'backup-path' }, '正在查询库文件位置…')
     const copyBtn = el('button', { class: 'btn small', id: 'btn-copy-path', title: '复制库文件完整路径' }, icon('i-copy'), '复制路径')
     copyBtn.addEventListener('click', () => {
@@ -2364,6 +2517,17 @@ function renderBackup(): void {
         else toast(`复制失败：${r.error ?? '未知原因'}`, 'err')
       })
     })
+    const statusLine = el('div', { class: 'backup-status', id: 'backup-status' }, backupStatusText())
+    const exportBtn = el('button', { class: 'btn small', id: 'btn-export-snapshot', title: '把整份加密库另存为 .lotp 文件' }, icon('i-export'), '导出加密快照…')
+    exportBtn.addEventListener('click', () => void exportSnapshot())
+    const restoreBtn = el('button', { class: 'btn small', id: 'btn-restore-snapshot', title: '从一份完整 .lotp 快照恢复条目' }, icon('i-import'), '从快照恢复…')
+    restoreBtn.addEventListener('click', () => void openRestoreSnapshot())
+    const markBtn = el('button', { class: 'link-btn', id: 'btn-mark-backup', title: '走下载兜底时，确认文件已保存后再手动标记' }, '标记为已备份')
+    markBtn.addEventListener('click', () => {
+      platform.markBackup()
+      statusLine.textContent = backupStatusText()
+      toast('已标记为已备份', 'ok')
+    })
     host.appendChild(
       el(
         'div',
@@ -2373,8 +2537,10 @@ function renderBackup(): void {
           'div',
           { class: 'opt-body' },
           el('div', { class: 'opt-t' }, '库文件快照（.lotp）'),
-          el('div', { class: 'opt-d' }, '在文件管理器里把 vault.lotp 复制到 U 盘或另一块盘 —— 整份是密文。'),
-          el('div', { class: 'path-row' }, pathText, copyBtn),
+          el('div', { class: 'opt-d' }, '一键另存整份密文到 U 盘或另一块盘 —— 唯一包含恢复码的无损备份。'),
+          el('div', { class: 'backup-actions' }, exportBtn, restoreBtn),
+          statusLine,
+          el('div', { class: 'path-row' }, pathText, copyBtn, markBtn),
         ),
       ),
     )
@@ -3231,7 +3397,7 @@ function sheetExportPlain(): HTMLElement {
 
 function renderLocked(): void {
   const lead = $('lock-lead')
-  if (lead) lead.textContent = `口令只用来在本机派生密钥（${kdfText}），不写进任何文件。`
+  if (lead) lead.textContent = '主口令只在本机用于解开保管库，不会上传，也不会保存到任何文件。'
   const err = $('lk-err')
   // 错误槽位常驻占位（CSS min-height）：报错不把「解锁」按钮顶下去；空文本不进 innerText
   if (err) err.textContent = model.unlockError ?? ''

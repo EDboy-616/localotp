@@ -109,6 +109,56 @@ fn vault_path(store: State<'_, Store>) -> String {
     store.vault_path().display().to_string()
 }
 
+/// 完整备份的唯一无损通道：把 vault.lotp 密文原样读出来交给用户另存。
+/// 不解密、不解析、不写日志；Aegis / 迁移 / otpauth 出口都表达不了恢复码，只有这份能。
+#[tauri::command(async)]
+fn vault_snapshot(store: State<'_, Store>) -> Result<Vec<u8>, IpcError> {
+    std::fs::read(store.vault_path()).map_err(|e| IpcError {
+        kind: "io",
+        message: format!("读取库文件失败：{e}"),
+    })
+}
+
+/// 从一份 .lotp 快照解出 payload JSON：先落到唯一临时目录、用快照自己的主口令解开，
+/// 再删掉临时目录。**不碰当前库** —— 建库还是写回由前端决定，Rust 仍然不懂条目语义。
+/// 目录名带进程号 + 原子序号 + 纳秒时间戳，并以 create_new 独占创建，避免并发撞车。
+static RESTORE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[tauri::command(async)]
+fn vault_restore_snapshot(bytes: Vec<u8>, master: String) -> Result<String, IpcError> {
+    use std::io::Write;
+    fn io_err(e: std::io::Error) -> IpcError {
+        IpcError {
+            kind: "io",
+            message: format!("快照校验临时文件失败：{e}"),
+        }
+    }
+    let seq = RESTORE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "localotp-restore-{}-{seq}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).map_err(io_err)?;
+    let path = dir.join(lotp_store::VAULT_FILE);
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(io_err)?;
+        f.write_all(&bytes).map_err(io_err)?;
+        f.sync_all().map_err(io_err)?;
+    }
+    // unlock 用的是文件头里的 KDF 参数，与 Store::new 的默认档无关；这里只借它做校验。
+    let snapshot = Store::new(&dir);
+    let result = snapshot.unlock(&master).map_err(IpcError::from);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
 // ———————— Aegis 备份容器的加解密（lotp-aegis）————————
 //
 // 这两个命令只收「整份容器文本 + 口令」、吐「内层 db JSON 字符串」：条目语义仍在前端
@@ -444,6 +494,8 @@ pub fn run() {
             clock_probe,
             vault_path,
             vault_kdf,
+            vault_snapshot,
+            vault_restore_snapshot,
             aegis_decrypt,
             aegis_encrypt,
             shell_apply_settings,

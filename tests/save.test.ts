@@ -10,7 +10,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
-import { isUserCancel, saveOutcomeText, saveTextFile, type SaveOutcome, type SavePorts } from '../src/save.js'
+import { isUserCancel, saveBinaryFile, saveOutcomeText, saveTextFile, type SaveOutcome, type SavePorts } from '../src/save.js'
 
 /** 一个自造的假载荷：内容不是任何种子，只是用来验分支走向。 */
 const TEXT = '{"header":{"slots":[]},"db":"placeholder"}'
@@ -148,5 +148,38 @@ describe('saveOutcomeText —— 文案不许越过判定', () => {
     const outcomes: SaveOutcome[] = ['saved', 'cancelled', 'requested']
     const claiming = outcomes.filter((o) => (saveOutcomeText(o, NAME) ?? '').includes('已保存'))
     expect(claiming).toEqual(['saved'])
+  })
+})
+
+describe('saveBinaryFile —— 完整 .lotp 密文快照', () => {
+  // 自造字节：前五个是 LOTP1 魔数，其余随意。不是任何真实库、也不含任何凭据。
+  const BYTES = new Uint8Array([76, 79, 84, 80, 49, 0, 1, 2, 255])
+  const MIME = 'application/octet-stream'
+  const NAME = 'localotp-backup-2026-11-25.lotp'
+
+  it('picker 成功 → saved，写的是 bytes 而不是文本，且不碰下载兜底', async () => {
+    const write = vi.fn()
+    const close = vi.fn()
+    const r = recorder({
+      picker: async () => ({ createWritable: async () => ({ write, close }) }),
+    })
+    await expect(saveBinaryFile(NAME, MIME, BYTES, r.ports)).resolves.toBe('saved')
+    expect(write).toHaveBeenCalledWith({ bytes: BYTES, mime: MIME })
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(r.downloads).toEqual([])
+  })
+
+  it('没有 picker（下载兜底）→ requested，且兜底收到的是同一份字节', async () => {
+    const seen: unknown[] = []
+    const ports: SavePorts = { download: (_n, _m, data) => { seen.push(data) } }
+    await expect(saveBinaryFile(NAME, MIME, BYTES, ports)).resolves.toBe('requested')
+    expect(seen[0]).toBe(BYTES)
+  })
+
+  it('用户取消 → cancelled：既不写文件也不触发下载，绝不谎报已备份', async () => {
+    const r = recorder({ picker: async () => { throw abortError() } })
+    await expect(saveBinaryFile(NAME, MIME, BYTES, r.ports)).resolves.toBe('cancelled')
+    expect(r.downloads).toEqual([])
+    expect(saveOutcomeText('cancelled', NAME)).toBeNull()
   })
 })

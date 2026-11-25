@@ -17,7 +17,12 @@
 export type SaveOutcome = 'saved' | 'cancelled' | 'requested'
 
 /** 交给可写流的内容载体。真实实现由平台层包成 Blob，本模块不碰任何 DOM 构造器。 */
-export type SavePayload = { readonly text: string; readonly mime: string }
+export type SavePayload = {
+  /** 文本导出走 text；二进制导出（完整 .lotp 密文快照）走 bytes。二者必居其一。 */
+  readonly text?: string
+  readonly bytes?: Uint8Array
+  readonly mime: string
+}
 
 export type SaveWritable = {
   write(payload: SavePayload): Promise<void>
@@ -37,7 +42,7 @@ export type SavePorts = {
   /** 原生保存框（window.showSaveFilePicker）。缺失 / 非函数 = 该环境没有这条通道。 */
   picker?: ((options: SavePickerOptions) => Promise<SaveFileHandle>) | null
   /** 兜底下载通道（Blob + a[download]）：由平台层实现，本模块只负责调用它 */
-  download: (name: string, mime: string, text: string) => void
+  download: (name: string, mime: string, data: string | Uint8Array) => void
 }
 
 /**
@@ -57,7 +62,7 @@ export function isUserCancel(err: unknown): boolean {
  *          `'requested'` = 走的是下载兜底（没有 picker，或 picker 抛了非取消异常），
  *          这条通道确认不了落盘，调用方**不许**说「已保存」。
  */
-export async function saveTextFile(name: string, mime: string, text: string, ports: SavePorts): Promise<SaveOutcome> {
+async function saveAny(name: string, mime: string, payload: SavePayload, ports: SavePorts): Promise<SaveOutcome> {
   const picker = typeof ports.picker === 'function' ? ports.picker : null
   if (picker) {
     const ext = name.slice(name.lastIndexOf('.') + 1)
@@ -74,7 +79,7 @@ export async function saveTextFile(name: string, mime: string, text: string, por
     if (handle) {
       try {
         const stream = await handle.createWritable()
-        await stream.write({ text, mime })
+        await stream.write(payload)
         await stream.close()
         return 'saved'
       } catch (err) {
@@ -84,8 +89,18 @@ export async function saveTextFile(name: string, mime: string, text: string, por
       }
     }
   }
-  ports.download(name, mime, text)
+  ports.download(name, mime, payload.bytes ?? payload.text ?? '')
   return 'requested'
+}
+
+/** 文本导出（Aegis JSON / 迁移链接 / 明文 JSON）。 */
+export async function saveTextFile(name: string, mime: string, text: string, ports: SavePorts): Promise<SaveOutcome> {
+  return saveAny(name, mime, { text, mime }, ports)
+}
+
+/** 二进制导出（完整 .lotp 密文快照）：三态与文本完全一致，不许另行谎报「已保存」。 */
+export async function saveBinaryFile(name: string, mime: string, bytes: Uint8Array, ports: SavePorts): Promise<SaveOutcome> {
+  return saveAny(name, mime, { bytes, mime }, ports)
 }
 
 /**
