@@ -5,7 +5,8 @@
 <html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <link rel="icon" type="image/png" href="/src-tauri/icons/32x32.png" />
     <!-- CSP：不出网（校时走 Rust 侧 UDP/SNTP，不是网页请求）；无内联脚本之外的第三方源。
          'wasm-unsafe-eval' 是二维码识别（zxing-wasm）编译 wasm 所必需（MDN 口径），
          dev 与 release 都要 —— release 的 CSP 由 tauri.conf.json 以响应头再下发一次；
@@ -20,7 +21,6 @@
     <!-- 图标库：单线 SVG，一律 currentColor -->
     <svg width="0" height="0" style="position:absolute" aria-hidden="true">
       <defs>
-        <symbol id="i-brand" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v5h4M10 12h5M10 16h5"/></symbol>
         <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h10"/></symbol>
         <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="5" rx="1.5"/><path d="M5.5 9v8.5A1.5 1.5 0 0 0 7 19h10a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M10 13h4"/></symbol>
         <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>

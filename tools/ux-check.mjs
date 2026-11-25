@@ -226,7 +226,7 @@ async function restore() {
   await choose(selector, bytes)
   const warning = await evaluate("document.querySelector('.dialog').innerText")
   check('确认说明与目标库匹配', existing ? /2\s*[条枚个]/.test(warning) && warning.includes('.bak') && warning.includes('当前主口令')
-    : warning.includes('Windows 账户') && !warning.includes('.bak'))
+    : warning.includes('加密保存在本机') && !warning.includes('.bak'))
   await dismiss()
   check('取消未改变目标库', unchanged())
   for (const [label, file, pass] of [['错口令', bytes, 'deliberately-wrong'], ['损坏快照', bytes.subarray(0, 12), snapshotPass]]) {

@@ -492,9 +492,9 @@ try {
   Start-Sleep -Seconds 2
   [void](TypeNth '.gate input[type=password]' 0 '显然不对的口令')
   Write-Output ("   点击：" + (ClickText '解锁'))
-  Start-Sleep -Seconds 10
+  $wrongRejected = Wait-Dom "document.getElementById('view-locked')?.hidden===false && document.getElementById('lk-btn')?.disabled===false && /不对|错误|失败/.test(document.getElementById('lk-err')?.textContent ?? '')" 90
   $t = Text
-  Check '5.5 错口令被拒绝并给出提示' ($t -match '不对|错误|失败') ''
+  Check '5.5 错口令被拒绝并给出提示' $wrongRejected ''
   Check '5.6 错口令后仍然进不去' ($t -notmatch 'RFC6238 演示') ''
   Shot '05-badkey'
   [void](TypeNth '.gate input[type=password]' 0 $Master)

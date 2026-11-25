@@ -9,6 +9,7 @@
  * 自动锁的三条触发路径（少一条就是假安全）：空闲超时、窗口失焦、页面被切到后台。
  */
 
+import brandMark from '../src-tauri/icons/128x128.png'
 import { copyOneTimeCode, type CopyResult } from './core/clipboard.js'
 import {
   EMPTY_CLOCK,
@@ -273,8 +274,8 @@ function buildShell(): void {
     el(
       'div',
       { class: 'brand' },
-      icon('i-brand', 'brand-mark'),
-      el('div', { class: 'brand-name' }, 'LocalOTP'),
+      el('img', { class: 'brand-mark', src: brandMark, alt: 'LocalOTP', width: 32, height: 32 }),
+      el('div', { class: 'brand-name', 'aria-hidden': 'true' }, 'LocalOTP'),
     ),
     el('label', { class: 'top-search' }, el('input', {
       id: 'search', type: 'search', placeholder: '搜索', 'aria-label': '搜索名称或账号',
@@ -329,8 +330,8 @@ function buildShell(): void {
       el(
         'div',
         { class: 'gate-brand' },
-        icon('i-brand', 'brand-mark'),
-        el('div', {}, el('div', { class: 'brand-name' }, 'LocalOTP'), el('div', { class: 'brand-sub', id: 'lock-status' }, '本地保管库 · 已上锁')),
+        el('img', { class: 'brand-mark', src: brandMark, alt: 'LocalOTP', width: 32, height: 32 }),
+        el('div', {}, el('div', { class: 'brand-name', 'aria-hidden': 'true' }, 'LocalOTP'), el('div', { class: 'brand-sub', id: 'lock-status' }, '保管库已上锁')),
       ),
       el('h2', { id: 'lock-title' }, '输入主口令解锁'),
       el('p', { class: 'lead', id: 'lock-lead' }, ''),
@@ -598,9 +599,9 @@ let firstUseGuideVisible = false
 
 function guideSteps(): HTMLElement {
   return el('ol', { class: 'onboarding-steps' },
-    el('li', {}, el('strong', {}, '获取设置密钥'), el('span', {}, '在网站的安全设置中开启双重验证，选择验证器应用，复制设置密钥。')),
-    el('li', {}, el('strong', {}, '添加账号'), el('span', {}, '在这里填写账号名称，粘贴设置密钥并保存。')),
-    el('li', {}, el('strong', {}, '复制验证码'), el('span', {}, '登录网站时，点按这个账号的验证码，复制后粘贴到网站。')),
+    el('li', {}, el('strong', {}, '获取密钥'), el('span', {}, '在网站开启双重验证，复制设置密钥。')),
+    el('li', {}, el('strong', {}, '添加账号'), el('span', {}, '填写名称，粘贴密钥。')),
+    el('li', {}, el('strong', {}, '登录时取码'), el('span', {}, '点验证码复制，粘贴到网站。')),
   )
 }
 
@@ -1800,7 +1801,7 @@ function sheetAdd(entry: TotpEntry | null, openRecovery = false): HTMLElement {
     issuer: field('名称（如 GitHub）', entry?.issuer ?? draft?.issuer ?? '', { placeholder: 'GitHub' }),
     account: field('账号（可空）', entry?.accountName ?? draft?.accountName ?? '', { placeholder: 'you@example.com' }),
     secret: area(entry ? '新密钥（留空保留原值）' : '密钥或 otpauth:// 链接', draft?.secret ?? '', {
-      placeholder: 'otpauth://totp/GitHub:you@example.com?secret=...&issuer=GitHub\n或只填 GEZDGNBVGY3TQOJQ...',
+      placeholder: '粘贴设置密钥或 otpauth:// 链接',
       rows: entry ? '2' : '3',
     }),
     algo: selectField('算法', HOTP_ALGOS.map((a) => [a, a] as [string, string]), entry?.algo ?? 'SHA1'),
@@ -1996,7 +1997,7 @@ function sheetAdd(entry: TotpEntry | null, openRecovery = false): HTMLElement {
               const ok = await commitCandidate({ ...model.payload, entries: model.payload.entries.map((x) => (x.id === entry.id ? updated : x)) }, updatePreview)
               if (ok) {
                 closeDialog()
-                toast(model.vaultExists ? '已保存（写回加密库）' : '已保存（仅内存演示，不会落盘）')
+                toast(model.vaultExists ? '修改已保存' : '修改已暂存，刷新后清除')
               }
             } else {
               // otpauth 链接里的 issuer/账号补在名称框留空处
@@ -2022,7 +2023,7 @@ function sheetAdd(entry: TotpEntry | null, openRecovery = false): HTMLElement {
               const ok = await commitCandidate({ ...withoutAccountDraft(model.payload), entries: [...model.payload.entries, made] }, updatePreview)
               if (ok) {
                 closeDialog()
-                toast(model.vaultExists ? '已加入保管库（写回加密库）' : '已加入（仅内存演示，不会落盘）')
+                toast(model.vaultExists ? '账号已添加' : '账号已暂存，刷新后清除')
               }
             }
           } finally { savingAccount = false; form.inert = false }
@@ -2060,8 +2061,8 @@ function sheetAdd(entry: TotpEntry | null, openRecovery = false): HTMLElement {
     accountDraftWriter.update(filled ? value : null)
   })
   const sub = entry
-    ? '保存会写回加密库。'
-    : canSaveDraft ? '草稿自动保存在本机，确认后加入验证码列表。'
+    ? ''
+    : canSaveDraft ? '草稿自动保存，确认后加入列表。'
       : platform.kind === 'tauri' ? '第一次保存需设置主口令，以后用它解锁。'
       : '浏览器内存演示：不加密、不落盘，刷新或关闭即丢失。'
   return dialogShell(entry ? '编辑条目' : '添加账号', sub, form)
@@ -2144,7 +2145,7 @@ function sheetSettings(): HTMLElement {
     ],
     s.theme,
   )
-  const blur = checkboxRow('窗口失焦立即上锁', '切到别的窗口就锁', s.lockOnBlur)
+  const blur = checkboxRow('窗口失焦立即上锁', '', s.lockOnBlur)
   const passwordProtected = model.vaultExists && model.protection === 'password'
   autoLock.node.hidden = blur.node.hidden = !passwordProtected
   const lockSetting = platform.kind === 'tauri'
@@ -2153,20 +2154,20 @@ function sheetSettings(): HTMLElement {
           el('div', { class: 'opt-t' }, passwordProtected ? '应用锁已开启' : '应用锁未开启'),
           el('div', { class: 'opt-d' }, passwordProtected
             ? '使用主口令解锁保管库。'
-            : model.protection === 'device' ? '登录当前 Windows 账户即可使用。' : '首次保存时需设置主口令。')),
+            : model.protection === 'device' ? '使用本机保护，打开即可取码。' : '首次保存时需设置主口令。')),
         passwordProtected && !model.deviceAvailable ? null
           : el('button', { class: 'btn small', type: 'button', id: passwordProtected ? 'btn-disable-app-lock' : 'btn-enable-app-lock',
               onclick: () => openSheet({ kind: 'appLock', enable: !passwordProtected }) }, passwordProtected ? '关闭应用锁' : '开启应用锁'))
     : null
-  const sntp = checkboxRow('启用 SNTP 校时', '唯一外联：发时间查询包，读不到保管库', s.sntpEnabled)
+  const sntp = checkboxRow('启用 SNTP 校时', '仅向时间服务器查询时间。', s.sntpEnabled)
   const servers = field('NTP 服务器（逗号分隔，按顺序试）', s.sntpServers.join(', '), { placeholder: 'pool.ntp.org, ntp.aliyun.com, cn.pool.ntp.org' })
 
   // 壳层一族的控件只能追加在 servers 之后：自动化脚本按「首个 input[type=text]」定位
   // servers（tools/smoke.ps1 SetSettings），顺序错位会让冒烟断言打到热键框上。
-  const tray = checkboxRow('系统托盘图标', '常驻通知区；菜单提供唤出主窗口、立即上锁与退出', s.trayEnabled)
-  const closeTray = checkboxRow('关闭按钮隐藏到托盘', '点 X 不再退出，窗口藏进托盘（失焦/空闲锁定照旧生效）', s.closeToTray)
-  const autostart = checkboxRow('开机自启', '写入当前用户的开机启动项（Windows 注册表 Run 键），随时可取消', s.autostartEnabled)
-  const hotkey = checkboxRow('全局热键唤起主窗口', '系统级注册，窗口隐藏时也能按出主窗口', s.hotkeyEnabled)
+  const tray = checkboxRow('系统托盘图标', '', s.trayEnabled)
+  const closeTray = checkboxRow('关闭按钮隐藏到托盘', '可从托盘菜单退出。', s.closeToTray)
+  const autostart = checkboxRow('开机自启', '', s.autostartEnabled)
+  const hotkey = checkboxRow('全局热键唤起主窗口', '', s.hotkeyEnabled)
   const hotkeyAcc = field('热键组合（如 Ctrl+Alt+O）', s.hotkeyAccelerator, { placeholder: DEFAULT_HOTKEY_ACCELERATOR })
   tray.node.addEventListener('change', () => {
     // 没有托盘就没有「藏进托盘」：UI 侧先行强制，落库时 normalizeSettings 再拦一道
@@ -2303,7 +2304,7 @@ function sheetSettings(): HTMLElement {
             { class: 'opt-body' },
             el('div', { class: 'opt-t' }, platform.kind === 'tauri' ? '尚未建立保管库' : '浏览器内存演示'),
             el('div', { class: 'opt-d' }, platform.kind !== 'tauri' ? '刷新或关闭页面后，条目即清空。'
-              : model.protection === 'device' ? '录入账号时由本机 Windows 账户加密保存。' : '首次保存时设置主口令，并加密落盘。'),
+              : model.protection === 'device' ? '录入的账号会加密保存在本机。' : '首次保存需设置主口令。'),
           ),
         ),
       ]
@@ -2319,7 +2320,6 @@ function sheetSettings(): HTMLElement {
           autostart.node,
           hotkey.node,
           hotkeyAcc.node,
-          el('p', { class: 'field-hint' }, '热键在保存时注册；串写错或被占用会当场报错，不会假装成功。'),
         ]
       : []
 
@@ -2338,7 +2338,6 @@ function sheetSettings(): HTMLElement {
     sntp.node,
     servers.node,
     el('div', { class: 'timebase', id: 'settings-clock-controls' }),
-    el('p', { class: 'field-hint' }, '对表失败不影响出码。'),
     ...shellSection,
     msg,
     el('div', { class: 'section-caps caps' }, platform.kind === 'tauri' ? '加密保管' : '内存演示'),
@@ -2365,7 +2364,7 @@ function checkboxRow(label: string, desc: string, checked: boolean): { node: HTM
     'label',
     { class: 'check-row' },
     input,
-    el('span', {}, label, el('br'), el('span', { class: 'desc' }, desc)),
+    el('span', {}, label, desc ? el('br') : null, desc ? el('span', { class: 'desc' }, desc) : null),
   )
   return { node, checked: () => input.checked }
 }
@@ -2428,7 +2427,7 @@ function sheetAppLock(enable: boolean): HTMLElement {
     })()
   } }, master.node, confirm?.node, msg)
   return dialogShell(title, enable ? '以后打开或解锁保管库需要主口令。主口令无法找回。'
-    : '关闭后，登录当前 Windows 账户即可打开保管库。已有备份仍使用各自的口令。',
+    : '关闭后可直接取码。已有备份仍使用原备份口令。',
     form, el('div', { class: 'actions' }, cancel, submit))
 }
 
@@ -2945,7 +2944,7 @@ function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>
     el('div', { class: 'warn-note' }, icon('i-alert'),
       el('span', {}, existing
         ? `快照中的验证码条目及恢复码将替换本机现有的 ${model.payload?.entries.length ?? 0} 条记录。本机设置与${protection === 'device' ? '当前应用锁状态' : '当前主口令'}会保留，替换前的库将保存在 vault.lotp.bak。`
-        : protection === 'device' ? '将在本机恢复验证码条目及恢复码。新库使用本机默认设置，由当前 Windows 账户加密保护。'
+        : protection === 'device' ? '账号与恢复码将加密保存在本机，新库使用默认设置。'
           : '将在本机恢复验证码条目及恢复码。新库使用快照口令作为主口令，并使用本机默认设置。')),
     form,
     el('div', { class: 'actions' },
@@ -2972,8 +2971,8 @@ function renderBackup(): void {
         'p',
         { class: 'lede' },
         persistentVault
-          ? '完整 .lotp 快照是唯一含恢复码的无损备份，建议导出到另一块盘。下面的通道负责跨 App 进出，导出会排除恢复码。'
-          : platform.kind === 'tauri' ? '已有 LocalOTP 的 .lotp 快照，可以直接恢复。其他验证器的备份可从下方导入。' : '浏览器内存演示：没有 .lotp 快照，不加密、不落盘，刷新或关闭页面即丢失。',
+          ? '要保留账号和恢复码，请导出完整 .lotp 快照。'
+          : platform.kind === 'tauri' ? '恢复 LocalOTP 快照，或从其他验证器导入账号。' : '浏览器仅供演示，刷新后清除。',
       ),
     ),
   )
@@ -3013,8 +3012,8 @@ function renderBackup(): void {
           { class: 'opt-body' },
           el('div', { class: 'opt-t' }, '库文件快照（.lotp）'),
           el('div', { class: 'opt-d' }, model.protection === 'device'
-            ? '跨设备恢复请导出快照并设置备份口令。直接复制本机库文件，仅当前 Windows 账户可打开。'
-            : '导出后可用创建快照时的主口令，在其他设备恢复账号和恢复码。'),
+            ? '换设备前，请导出快照并设置备份口令。'
+            : '恢复时使用导出这份快照时的主口令。'),
           el('div', { class: 'backup-actions' }, exportBtn, restoreBtn),
           statusLine,
           el('div', { class: 'path-row' }, pathText, copyBtn, markBtn),
@@ -3040,12 +3039,12 @@ function renderBackup(): void {
       ),
     )
   }
-  host.appendChild(el('div', { class: 'section-caps caps' }, '主要通道'))
+  host.appendChild(el('div', { class: 'section-caps caps' }, '其他验证器'))
   host.appendChild(
     exportOpt(
       'i-export', 'Aegis 加密 JSON',
-      '整库导出成 Aegis 官方格式并加密（口令自设），可被 Aegis 直接导入。',
-      () => openSheet({ kind: 'exportAegis' }), platform.aegis.available ? null : '仅桌面版', 'btn-export-aegis',
+      '导出带口令的文件，供 Aegis 导入。',
+      () => openSheet({ kind: 'exportAegis' }), platform.aegis.available ? null : '当前环境不可用', 'btn-export-aegis',
     ),
   )
   host.appendChild(
@@ -3053,14 +3052,14 @@ function renderBackup(): void {
       el('span', { class: 'opt-icon' }, icon('i-import')),
       el('div', { class: 'opt-body' },
         el('div', { class: 'opt-t' }, '从备份 / 其它验证器导入'),
-        el('div', { class: 'opt-d' }, 'Aegis 备份文件（明文 / 加密）、Google 迁移链接与二维码图片；先出逐条清单再并入，只收 TOTP 条目。')),
+        el('div', { class: 'opt-d' }, '支持 Aegis 文件、Google 迁移链接和二维码图片。')),
       el('button', { class: 'btn small opt-go', id: 'btn-import', onclick: () => openSheet({ kind: 'import' }) }, '导入…'),
     ),
   )
   host.appendChild(el('details', { class: 'more-options' }, el('summary', {}, '更多导出格式'),
     el('div', { class: 'more-options-body' },
-      exportOpt('i-qr', 'Google 迁移链接', '生成 otpauth-migration:// 链接与 .txt，可显示二维码供 GA 手机端扫码导入（先勾知悉项再渲染；二维码内容就是未加密种子）。', () => openSheet({ kind: 'exportMigration' }), null, 'btn-export-migration'),
-      exportOpt('i-file', 'Aegis 明文 JSON', '唯一的明文出口：文件里就是未加密的种子本体，仅在你明确需要时使用。', () => openSheet({ kind: 'exportPlain' }), null, 'btn-export-plain'),
+      exportOpt('i-qr', 'Google 迁移链接', '可导出文本或二维码，均含未加密密钥。', () => openSheet({ kind: 'exportMigration' }), null, 'btn-export-migration'),
+      exportOpt('i-file', 'Aegis 明文 JSON', '文件含未加密密钥。', () => openSheet({ kind: 'exportPlain' }), null, 'btn-export-plain'),
     ),
   ))
   const recoveryCount = model.payload?.entries.filter((e) => recoveryCodeCount(e) > 0).length ?? 0
@@ -3072,8 +3071,7 @@ function renderBackup(): void {
       el(
         'span',
         {},
-        '加密备份丢了文件不泄密；导出链接与明文文件是种子本体，按口令同等级对待。导出排除的条目逐条点名，绝不静默丢。',
-        recoveryCount > 0 ? ` ${recoveryCount} 个条目记录的恢复码不会导出到 Aegis、迁移链接、二维码或 otpauth 链接；完整加密 .lotp 快照保留。` : '',
+        recoveryCount > 0 ? `这 ${recoveryCount} 个账号的恢复码仅随完整 .lotp 快照导出。` : '迁移链接和明文文件可直接生成验证码，请妥善保管。',
       ),
     ),
   )
@@ -3100,7 +3098,7 @@ function sheetImport(): HTMLElement {
   const stage = el('div', {})
   const dialog = dialogShell(
     '导入条目',
-    '确认之前，可以预览并选择要导入的账号。',
+    '先选择来源，再勾选账号。',
     stage,
   )
   showImportChooser(stage)
@@ -3431,7 +3429,7 @@ function showImportPreview(stage: HTMLElement, parsed: { candidates: ImportCandi
   }
   if (!model.vaultExists) {
     notesBox.appendChild(el('p', { class: 'd-hint2' }, platform.kind === 'tauri'
-      ? model.protection === 'device' ? '确认后，所选条目将由本机 Windows 账户加密保存。' : '确认后设置主口令，即可加密保存所选条目。'
+      ? model.protection === 'device' ? '所选账号将加密保存在本机。' : '确认后设置主口令，即可加密保存。'
       : '浏览器内存演示：并入不会持久化，关闭页面即丢失。'))
   }
   notesBox.appendChild(el('p', { class: 'd-hint2' }, '图标、群组/分组信息一律不迁移。'))
@@ -3518,7 +3516,7 @@ function showAegisPassForm(stage: HTMLElement): void {
       el(
         'p',
         { class: 'msg err', role: 'alert', style: 'white-space:normal' },
-        '浏览器模式没有 Aegis 加解密通道（scrypt 与双层 AES-256-GCM 在桌面壳的 Rust 侧）。加密导出请用桌面版；「Aegis 明文 JSON」出口不受影响。',
+        '当前环境无法导出 Aegis 加密文件。请在 LocalOTP 应用中导出。',
       ),
     )
     return
@@ -3866,11 +3864,11 @@ function renderLocked(): void {
   const heading = $('lock-title')
   if (heading) heading.textContent = device ? '打开本机保管库' : '输入主口令解锁'
   const status = $('lock-status')
-  if (status) status.textContent = device ? '本地保管库 · Windows 账户保护' : '本地保管库 · 已上锁'
+  if (status) status.textContent = device ? '本机保护' : '保管库已上锁'
   const pwField = $('lk-pw')?.closest<HTMLElement>('.field-block')
   if (pwField) pwField.hidden = device
   const lead = $('lock-lead')
-  if (lead) lead.textContent = device ? '请使用建立保管库时的 Windows 账户重试。'
+  if (lead) lead.textContent = device ? '请在建立保管库的原设备重试。'
     : changedMasterWhileLocked ? '主口令已更换，请使用新主口令解锁。' : '主口令只在本机用于解开保管库，不会上传，也不会保存到任何文件。'
   const err = $('lk-err')
   // 错误槽位常驻占位（CSS min-height）：报错不把「解锁」按钮顶下去；空文本不进 innerText
@@ -3903,6 +3901,23 @@ function lockWhenBackgrounded(): void {
 }
 
 function startLoops(): void {
+  // iOS 键盘会缩小 visualViewport，布局视口可能保持原高。让表单操作栏跟随可见区域。
+  const viewport = window.visualViewport
+  if (viewport) {
+    const syncViewport = () => {
+      const style = document.documentElement.style
+      if (viewport.scale !== 1) {
+        style.removeProperty('--visible-height')
+        style.removeProperty('--visible-top')
+        return
+      }
+      style.setProperty('--visible-height', `${viewport.height}px`)
+      style.setProperty('--visible-top', `${viewport.offsetTop}px`)
+    }
+    viewport.addEventListener('resize', syncViewport)
+    viewport.addEventListener('scroll', syncViewport)
+    syncViewport()
+  }
   // 出码与时间轨：200ms 一次，够平滑也不空转
   window.setInterval(() => void tick(), 200)
   // 自动上锁检查（未设防会话没有可锁的东西，跳过）

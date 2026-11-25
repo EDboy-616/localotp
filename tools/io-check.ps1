@@ -408,7 +408,7 @@ Write-Output ''
 Write-Output '[3] 导出：加密 vault 两步式，真的写出文件'
 Open-Backup
 Check 'Aegis 加密导出仍挂在主通道卡片上' ([bool](Eval "!!document.querySelector('.opt button.opt-go#btn-export-aegis')")) ''
-Check '恢复码受影响数量只报 1 个条目，不回显码值' (((Text) -match '1 个条目记录的恢复码不会导出') -and ((Text) -notmatch 'AbC-0001') -and ((Text) -notmatch 'XyZ-0002')) ''
+Check '备份中心说明 1 个账号的恢复码仅随完整快照导出，不回显码值' (((Text) -match '1 个账号的恢复码仅随完整 \.lotp 快照导出') -and ((Text) -notmatch 'AbC-0001') -and ((Text) -notmatch 'XyZ-0002')) ''
 $openEnc = [int](Eval "(()=>{const b=document.getElementById('btn-export-aegis'); if(!b) return 0; b.click(); return 1})()")
 Check '加密导出对话框打开' (($openEnc -eq 1) -and (WaitFor "!!document.querySelector('.dialog')" 15 '加密导出对话框')) ''
 $pwCount = [int](Eval "document.querySelectorAll('.dialog input[type=password]').length")

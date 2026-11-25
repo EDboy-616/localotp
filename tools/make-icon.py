@@ -5,14 +5,8 @@
     py tools/make-icon.py [输出路径]  # 只重画图标源图到指定路径
     py tools/make-icon.py --no-review  # 不往 .zcode/artifacts/ 写评审副本
 
-一个母题、一处几何、一套色值。母题 = **纸白圆角方块 + 深青倒计时环 + 环内两条代码条**：
-环从 12 点起顺时针走 300°，剩下 60° 是浅色轨道 —— 缺口就是已经流逝的时间，环头一个圆点当
-指针；两条代码条（长条实心、短条压暗）对应 `index.html:20-25` 里 `#i-brand` 的两条横线。
-色值取自 `src/styles.css:11-26` 的令牌，所以任务栏 / 资源管理器 / 安装向导 / 应用内不会出现
-两套品牌。
-
-画完 app-icon.png 之后跑 `pnpm tauri icon app-icon.png` 铺 src-tauri/icons/ 全尺寸（含
-`icon.ico`，NSIS 的安装/卸载程序图标就指向它）；那条命令由人跑，本脚本不碰 icons 目录。
+品牌标识由缺口表盘和钥匙形指针组成。应用页头、任务栏与安装程序共用同一幅母图。
+运行 `pnpm tauri icon app-icon.png` 生成 Windows、macOS、iOS 和 Android 所需尺寸。
 
 位图尺寸不是审美选择，是 schema 硬要求：
   - NSIS  headerImage 150×57、sidebarImage 164×314（config.schema.json → NsisConfig）
@@ -38,11 +32,11 @@ SS = 6  # 形状超采样倍数：Pillow 的弧线本身不带 AA，画大再 LA
 # ---- 色值：与 src/styles.css 的令牌一一对应 -------------------------------
 PAPER_TOP = (255, 255, 255)      # --surface
 PAPER_BOTTOM = (242, 239, 232)   # --surface-2（再压深一档，纯 surface 立不出卡片感）
-PAPER_EDGE = (216, 208, 192)     # 介于 --line 与 --line-strong：白底任务栏上撑住轮廓
-TRACK = (231, 226, 216)          # --line：环上「已流逝」那一段
-TEAL = (15, 118, 110)            # --accent：唯一强调色
-TEAL_TOP = (16, 128, 119)        # 深青面板顶部（纯 accent 在大块深色底上发闷）
-TEAL_BOTTOM = (8, 71, 65)        # 深青面板底部
+TEAL = (23, 107, 91)
+TEAL_TOP = (26, 109, 91)
+TEAL_BOTTOM = (14, 66, 58)
+IVORY = (250, 252, 240)
+MINT = (168, 233, 179)
 INK = (43, 40, 34)               # --text
 
 
@@ -65,50 +59,34 @@ def rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
     return m
 
 
-def mark(
-    canvas: Image.Image,
-    cx: float,
-    cy: float,
-    d: float,
-    fg: tuple[int, int, int],
-    track: tuple[int, int, int],
-    dim_fg: float = 0.45,
-) -> None:
-    """把母题（倒计时环 + 两条代码条）画进 canvas 的 (cx, cy)，环外径 = d。
+def mark(canvas: Image.Image, cx: float, cy: float, diameter: float, ring, hand) -> None:
+    """绘制同一枚表盘钥匙。用 24 单位网格排布，16px 图标仍保留约两像素的环宽。"""
+    layer = Image.new("RGBA", canvas.size)
+    draw = ImageDraw.Draw(layer)
+    scale = diameter / 24
 
-    fg     环与长条的颜色
-    track  环上已流逝那一段的颜色
-    dim_fg 短条的不透明度：对应 `#i-brand` 里第二条横线的 opacity=.4
-    """
-    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    dd = ImageDraw.Draw(layer)
+    def point(x, y):
+        return (cx + (x - 12) * scale, cy + (y - 12) * scale)
 
-    stroke = d * 0.14  # 1024 稿上：环宽 0.098 / 环外径 0.70 —— 故意压到 16px 还有 ~1.5px
-    r_out = d / 2
-    r_mid = r_out - stroke / 2
-    box = [cx - r_out, cy - r_out, cx + r_out, cy + r_out]
+    def disc(x, y, radius, color):
+        draw.ellipse([point(x - radius, y - radius), point(x + radius, y + radius)], fill=color)
 
-    # 底环：一整圈 track，让 60° 缺口读起来是「走掉的时间」而不是「没画完」
-    dd.ellipse(box, outline=(*track, 255), width=round(stroke))
-    # 进度弧：12 点起顺时针 300°
-    dd.arc(box, start=-90, end=210, fill=(*fg, 255), width=round(stroke))
-    # 环头圆点：进度指针。小尺寸时它决定这个图形是「一个环」还是「一个圈」
-    cap = stroke * 0.5
-    a = math.radians(210)
-    hx, hy = cx + r_mid * math.cos(a), cy + r_mid * math.sin(a)
-    dd.ellipse([hx - cap, hy - cap, hx + cap, hy + cap], fill=(*fg, 255))
+    stroke = 3.1
+    radius = 10.15
+    draw.arc([point(12 - radius - stroke / 2, 12 - radius - stroke / 2),
+              point(12 + radius + stroke / 2, 12 + radius + stroke / 2)],
+             start=15, end=269, fill=ring, width=max(1, round(stroke * scale)))
+    for angle in (15, 269):
+        radians = math.radians(angle)
+        disc(12 + radius * math.cos(radians), 12 + radius * math.sin(radians), stroke / 2, ring)
 
-    # 两条代码条：长条实心，短条压暗
-    bar_h = d * 0.115
-    for w_ratio, y_off, alpha in ((0.46, -0.10, 255), (0.29, 0.10, round(255 * dim_fg))):
-        bw = d * w_ratio
-        y = cy + d * y_off
-        dd.rounded_rectangle(
-            [cx - bw / 2, y - bar_h / 2, cx + bw / 2, y + bar_h / 2],
-            radius=bar_h / 2,
-            fill=(*fg, alpha),
-        )
-
+    # 指针末端的一枚齿与中央的匙孔让它在单色环境下仍能读作钥匙。
+    draw.polygon([point(x, y) for x, y in [
+        (10.7, 12.4), (19.8, 3.3), (22.9, 3.3), (22.9, 6.4),
+        (21.1, 8.2), (19.3, 6.4), (17.9, 7.8), (19.5, 9.4),
+        (17.7, 11.2), (16.1, 9.6), (12.6, 13.6)]], fill=hand)
+    disc(10.8, 13.1, 3.45, hand)
+    disc(10.8, 13.1, 1.25, (0, 0, 0, 0))
     canvas.alpha_composite(layer)
 
 
@@ -146,20 +124,9 @@ def hairline(color, toward, t):
 # ---- 1. 应用图标源图 ------------------------------------------------------
 def make_app_icon(base: int = 1024) -> Image.Image:
     s = base * SS
-    img = vgrad((s, s), PAPER_TOP, PAPER_BOTTOM)
-    img.putalpha(rounded_mask((s, s), round(s * 0.215)))
-
-    # 发丝边：白底任务栏上纯白卡片会糊成一片，靠这条撑住圆角方块轮廓
-    edge = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    ImageDraw.Draw(edge).rounded_rectangle(
-        [SS, SS, s - 1 - SS, s - 1 - SS],
-        radius=round(s * 0.215) - SS,
-        outline=(*PAPER_EDGE, 255),
-        width=2 * SS,
-    )
-    img.alpha_composite(edge)
-
-    mark(img, s / 2, s / 2, s * 0.70, TEAL, TRACK)
+    img = vgrad((s, s), TEAL_TOP, TEAL_BOTTOM)
+    img.putalpha(rounded_mask((s, s), round(s * 0.22)))
+    mark(img, s / 2, s / 2, s * 0.71, IVORY, MINT)
     return img.resize((base, base), Image.LANCZOS)
 
 
@@ -169,7 +136,7 @@ def make_nsis_header() -> Image.Image:
     w, h = 150, 57
     s = (w * SS, h * SS)
     img = vgrad(s, PAPER_TOP, (246, 244, 238))
-    mark(img, s[0] * 0.185, s[1] * 0.47, s[1] * 0.72, TEAL, TRACK)
+    mark(img, s[0] * 0.185, s[1] * 0.47, s[1] * 0.72, TEAL, TEAL_BOTTOM)
     ImageDraw.Draw(img).rectangle([0, int(s[1] * 0.955), s[0], s[1]], fill=hairline(TEAL, PAPER_TOP, 0.72))
     out = img.resize((w, h), Image.LANCZOS).convert("RGB")
     text(out, (56, 28), "LocalOTP", font_latin(12, bold=True), (*lerp_color(TEAL, INK, 0.15), 255), anchor="lm")
@@ -185,15 +152,12 @@ def brand_panel(w: int, h: int) -> Image.Image:
     s = (w * SS, h * SS)
     img = vgrad(s, TEAL_TOP, TEAL_BOTTOM)
     paper = (250, 249, 247)
-    # 深色面板上的「已流逝」段必须比前景暗：直接给白色会和进度弧糊成一个整圈
-    track = lerp_color(lerp_color(TEAL_TOP, TEAL_BOTTOM, 0.24), paper, 0.20)
-    mark(img, s[0] / 2, s[1] * 0.235, s[0] * 0.60, paper, track, dim_fg=0.40)
+    mark(img, s[0] / 2, s[1] * 0.235, s[0] * 0.60, IVORY, MINT)
     out = img.resize((w, h), Image.LANCZOS).convert("RGB")
 
     ImageDraw.Draw(out).line([(22, int(h * 0.625)), (w - 22, int(h * 0.625))], fill=hairline(paper, TEAL_BOTTOM, 0.62), width=1)
     text(out, (w // 2, int(h * 0.688)), "LocalOTP", font_latin(15, bold=True), (250, 249, 247, 255), anchor="ma")
-    text(out, (w // 2, int(h * 0.764)), "本地 TOTP 验证码保管器", font_cjk(10), (255, 255, 255, 196), anchor="ma")
-    text(out, (w // 2, int(h * 0.834)), "种子只存本机", font_cjk(9), (255, 255, 255, 145), anchor="ma")
+    text(out, (w // 2, int(h * 0.764)), "本地验证码", font_cjk(10), (255, 255, 255, 196), anchor="ma")
     return out
 
 
@@ -209,7 +173,7 @@ def make_wix_banner() -> Image.Image:
     w, h = 493, 58
     s = (w * SS, h * SS)
     img = vgrad(s, (255, 255, 255), (244, 241, 235))
-    mark(img, s[0] * 0.925, s[1] * 0.47, s[1] * 0.68, TEAL, TRACK)
+    mark(img, s[0] * 0.925, s[1] * 0.47, s[1] * 0.68, TEAL, TEAL_BOTTOM)
     out = img.resize((w, h), Image.LANCZOS).convert("RGB")
     text(out, (429, 29), "LocalOTP", font_latin(15, bold=True), (*lerp_color(TEAL, INK, 0.12), 255), anchor="rm")
     return out

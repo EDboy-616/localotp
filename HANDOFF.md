@@ -4,7 +4,7 @@
 
 ## 一句话状态
 
-**0.6.0 本地开发版。** 新建 Windows 库使用当前账户的 DPAPI 凭据，已有口令库保持原保护方式。首次录入即保存加密草稿，确认后才成为账号。设置可开启或关闭应用锁，设备保护的库导出完整快照时需设置单独的备份口令。首次使用有三步引导。以下 0.5.0 及之前的段落为已发布版本的记录。
+**0.6.1 Windows x64 本地候选版。** 界面、程序和安装向导统一使用表盘钥匙图标，首页、设置和备份页精简了重复说明。新建库使用当前账户的 DPAPI 凭据，草稿加密保存，确认后进入账号列表。已有口令库沿用原口令。构建结果、校验值和本轮验收范围见 [更新日志](CHANGELOG.md)。GitHub 上已发布的版本为 0.5.0。
 
 ### 0.6.0 本地验收
 
@@ -62,7 +62,7 @@ pwsh -NoProfile -File tools\release-check.ps1 # 正式构建体检（跑完自�
 
 2026-11-24 开发环境基线：Node 24.19.0、pnpm 11.22.0、Rust stable 1.100.0（含 rustfmt/clippy）。Windows target 为 `x86_64-pc-windows-msvc`；Android 的 `aarch64/armv7/x86_64-linux-android*` 与 iOS 的 `aarch64-apple-ios` / `aarch64-apple-ios-sim` / `x86_64-apple-ios` 已安装，`lotp-store` 与 `lotp-aegis` 在六个移动 target 上均 `cargo check` 通过。历史 Rust 代码尚未全量 rustfmt，CI 暂不设格式硬门槛，但 Clippy 已纳入 Windows/macOS 闸门。
 
-`tools/` 里逐个的用途见 `README.md`「开发与验证」表（README 重写后已无 §9 编号）。改任何 `.ps1` 之后先做语法体检（不执行）：
+真窗口脚本的覆盖范围见上方「0.6.0 本地验收」。修改 `.ps1` 后，用 PowerShell 7 检查脚本语法。
 
 ```powershell
 $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $p),[ref]$null,[ref]$errs); $errs

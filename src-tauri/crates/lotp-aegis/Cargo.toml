@@ -1,6 +1,7 @@
 [package]
 name = "lotp-aegis"
 version = "0.1.0"
+license = "MIT"
 description = "Aegis 官方备份格式（v1）的容器加解密：scrypt → 双层 AES-256-GCM，只收文本与口令、不懂条目语义"
 edition = "2021"
 rust-version = "1.85"
