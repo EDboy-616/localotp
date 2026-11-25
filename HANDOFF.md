@@ -6,6 +6,8 @@
 
 **0.6.2 Windows x64 本地候选版。** 当前分发安装版 EXE（NSIS，当前用户安装）和免安装 EXE，两者使用相同的应用标识和数据目录。新建库使用当前账户的 DPAPI 凭据，草稿加密保存，确认后进入账号列表。已有口令库沿用原口令。构建结果、校验值和本轮验收范围见 [更新日志](CHANGELOG.md)。GitHub 上已发布的版本为 0.5.0。
 
+接手本轮工作请先读 [2026-11-25 Windows 0.6.2 开发与交付记录](docs/handoffs/2026-11-25-windows-0.6.2.md)。其中列出了四次产品提交、草稿与恢复的实现入口、两份 EXE 的实测范围，以及后续推送所用的分支。
+
 ### 0.6.0 本地验收
 
 - `pnpm verify` 通过，前端 410 项、Rust 74 项通过，联网校时用例按既有配置跳过 1 项。`node scripts/selftest.mjs` 的 28 组公开向量均匹配。
@@ -128,7 +130,7 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 
 1. **动前先定基线**：`git status --short` 必须干净、`git log --oneline -1` 记下来。工作区里"改了没提交"的东西对另一个 agent 不可见，而且会被格式化/构建脚本无冲突覆盖。
 2. **小步快提**：一个可编译可测的改动就是一次提交，提交前 `pnpm verify`。别攒半天。
-3. **同一时刻只许一个实例在跑界面**：debug 与 release 抢同一个 WebView2 用户数据目录（见上面踩坑表）。跑 `tools/*.ps1` 之前先 `Get-Process localotp | Stop-Process -Force`。
+3. **真窗口验收串行运行**。debug 与 release 可能争用同一个 WebView2 用户数据目录。使用隔离测试账户或脚本支持的临时库，测试实例走正常退出流程，等写盘结束。若日常使用的 LocalOTP 正在运行，另约测试时间。需显示窗口时优先使用副屏。
 
 要真并行，用 worktree 而不是共享目录：
 
@@ -148,7 +150,7 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 
 **改 `.github/workflows/` 下的文件时，push 可能被 GitHub 拒收**（`refusing to allow an OAuth App to create or update workflow ... without workflow scope`）—— 这是**凭据 scope 不够，不是代码问题**。本机同时存在两个 GitHub 令牌：gh 的（`gist, read:org, repo`，缺 `workflow`）与 Windows 凭据管理器里的（`gist, repo, workflow`）；git 的凭据助手默认指向 gh，于是永远挑中窄的那个，而 GCM 里宽的那个**只有请求带上仓库路径时**才被选中 ⇒ 必须显式开 `useHttpPath`。能推的写法（不改全局配置）：`git -c credential.helper= -c credential.https://github.com.helper=manager -c credential.https://github.com.useHttpPath=true push origin main`。查 scope 的办法：拿令牌打 `GET https://api.github.com/user` 读响应头 `x-oauth-scopes`。该说明曾见 README §6，已随 README 重写移除；完整口径以本节为准。
 
-**本机 `core.hooksPath` 未设置** ⇒ `.githooks/pre-commit`（只扫暂存文件的泄密闸门）**实际不生效**，安装靠 `pnpm install` 的 prepare 脚本 `git config core.hooksPath .githooks`。装不上或换了工作目录时，提交前**手动**跑 `node scripts/check-no-secret.mjs`（全仓）再提交 —— 铁律①的闸门不能靠"钩子应该会跑"来兜底。
+本轮工作树的 `git config --get core.hooksPath` 返回 `.githooks`，提交钩子会扫描暂存文件。新检出由 `pnpm install` 的 prepare 脚本配置此路径。全仓扫描可运行 `node scripts/check-no-secret.mjs`。
 
 ### 0.4.0 之后的纯重构轮（2026-11-24，已并入 main）
 
