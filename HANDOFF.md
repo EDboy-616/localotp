@@ -4,7 +4,7 @@
 
 ## 一句话状态
 
-**v0.5.0（未发布，工作区未提交、未推送）已纳入方向 C「大码双栏」与首次保存/恢复码/建库并发收口：无库首启直接进空列表，桌面端首次实际保存先设主口令并用候选 payload 调 `vault.init`；取消回草稿、失败不转内存；恢复码以可选字符串随主库加密且跨应用导出排除；首次建库使用进程级路径锁、唯一 `create_new` 临时文件与 `hard_link` 不覆盖发布。主界面删除计数/离线小字与页脚备份，备份移到设置，高级参数收进详情。算法、KDF、AES-GCM、LOTP1 布局与 `VAULT_VERSION=1` 未改；普通更新的 `write_atomic` 语义未改。2026-11-25 文档收口复跑 `pnpm verify`（22 文件/396 条、Rust 67 条通过且 1 条 ignored、泄密扫描 162 文件）、`selftest` 28/28 与版本一致性检查均通过；实现轮的 smoke/io-check/tray-check/ui-shots、`pnpm tauri build` 与 release-check 有既有通过记录，本轮未重跑。原生 OS 人工盲区与 0.4.0 旧版二进制降级读写边界仍须在发布前确认。**
+**v0.5.0（已提交并推送至 `main` / `origin/main`，未打 tag、未发布安装包）已纳入方向 C「大码双栏」与首次保存/恢复码/建库并发收口：无库首启直接进空列表，桌面端首次实际保存先设主口令并用候选 payload 调 `vault.init`；取消回草稿、失败不转内存；恢复码以可选字符串随主库加密且跨应用导出排除；首次建库使用进程级路径锁、唯一 `create_new` 临时文件与 `hard_link` 不覆盖发布。主界面删除计数/离线小字与页脚备份，备份移到设置，高级参数收进详情。算法、KDF、AES-GCM、LOTP1 布局与 `VAULT_VERSION=1` 未改；普通更新的 `write_atomic` 语义未改。2026-11-25 文档收口复跑 `pnpm verify`（22 文件/396 条、Rust 67 条通过且 1 条 ignored、泄密扫描 162 文件）、`selftest` 28/28 与版本一致性检查均通过；实现轮的 smoke/io-check/tray-check/ui-shots、`pnpm tauri build` 与 release-check 有既有通过记录，本轮未重跑。原生 OS 人工盲区与 0.4.0 旧版二进制降级读写边界仍须在发布前确认。**
 
 **v0.4.0（2026-11-24，历史发版记录）已具备发版条件：v1.1 第 2/3/4 项「二维码图片识别 / 托盘+自启+全局热键 / 恢复码缺口提醒」已完成并纳入本版；本批新增 UI 现代化与可访问性、导出落盘三态、自启失败重试、托盘缺失故障保护、系统模态框期间抑制失焦锁、泄密闸门扩展，以及统一图标与 NSIS/WiX 中文品牌安装包。当前工作区 `pnpm verify`、tray-check、smoke、io-check、release-check 与正式 `pnpm tauri build` 全部通过；0.4.0 NSIS、中文 MSI 与免安装 exe 已产出。剩余仅是真机人工验收项，见下方「0.4.0 终检结论与人工盲区」；细节与边界见 CHANGELOG [0.4.0]。**
 
@@ -26,7 +26,7 @@
   - 版本一致性脚本输出 `package/tauri/cargo/lock` 均为 `0.5.0`，`consistent: true`。
 - **本轮未执行**：`tools/smoke.ps1`、`tools/io-check.ps1`、`tools/tray-check.ps1`、`tools/ui-shots.ps1`、`tools/release-check.ps1`、`pnpm tauri build`。实现轮已有这些检查的通过记录（含 0.5.0 NSIS 1.98 MiB / 中文 MSI 2.61 MiB），但文档收口不把它们冒充成本轮重跑。
 - **未覆盖项**：除下文原生 OS 人工盲区外，新增一项需发布前确认——用 0.4.0 旧版二进制实际降级读写 0.5.0 新库，验证 `recoveryCodes` 丢失边界；本轮未执行。恢复码不进入 Aegis/Google 迁移/otpauth 导出，因此跨 App 迁移不是完整恢复码备份。
-- **待发布**：在最终提交上重跑四套真窗口脚本、`ui-shots`、`pnpm tauri build` 与 `release-check`，回填 0.5.0 产物体积/SHA-256/签名状态；完成原生 OS 与旧版降级人工验收；发布说明写明首次保存行为变化和恢复码边界；随后按用户指令提交、推送、打 tag 或发布。本轮未执行任何提交/推送/发布动作。
+- **待发布**：在最终提交上重跑四套真窗口脚本、`ui-shots`、`pnpm tauri build` 与 `release-check`，回填 0.5.0 产物体积/SHA-256/签名状态；完成原生 OS 与旧版降级人工验收；发布说明写明首次保存行为变化和恢复码边界；随后按用户指令提交、推送、打 tag 或发布。文档收口轮未执行发布动作；0.5.0 实现轮与 README 重写其后已随 `346112b`、`36e2774`、`66994e5` 提交并推送到 `main`/`origin/main`，仍未打 tag、未发布安装包。
 
 ## 铁律（违反其中任何一条，这个项目的存在理由就没了）
 
@@ -52,7 +52,7 @@ pwsh -NoProfile -File tools\release-check.ps1 # 正式构建体检（跑完自�
 
 2026-11-24 开发环境基线：Node 24.19.0、pnpm 11.22.0、Rust stable 1.100.0（含 rustfmt/clippy）。Windows target 为 `x86_64-pc-windows-msvc`；Android 的 `aarch64/armv7/x86_64-linux-android*` 与 iOS 的 `aarch64-apple-ios` / `aarch64-apple-ios-sim` / `x86_64-apple-ios` 已安装，`lotp-store` 与 `lotp-aegis` 在六个移动 target 上均 `cargo check` 通过。历史 Rust 代码尚未全量 rustfmt，CI 暂不设格式硬门槛，但 Clippy 已纳入 Windows/macOS 闸门。
 
-`tools/` 里逐个的用途见 `README.md` §9。改任何 `.ps1` 之后先做语法体检（不执行）：
+`tools/` 里逐个的用途见 `README.md`「开发与验证」表（README 重写后已无 §9 编号）。改任何 `.ps1` 之后先做语法体检（不执行）：
 
 ```powershell
 $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $p),[ref]$null,[ref]$errs); $errs
@@ -136,7 +136,7 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 
 **`gh` CLI 其实已登录，但 `gh auth status` 会报 "You are not logged into any GitHub hosts"** —— 这是 **PATH 造成的假象**：gh 是 scoop 装的（`%USERPROFILE%\scoop\apps\gh\current\bin\gh.exe`），scoop shims 在用户 PATH 里，但某些子进程（agent 沙箱子进程）继承不到 ⇒ 看起来像没装。用**绝对路径**调 gh 即可（`gh run list --repo EDboy-616/localotp` 能查 CI 绿灯、能开 PR）。凭据在 git 里也可用：`git ls-remote --heads origin` 通即证连通。
 
-**改 `.github/workflows/` 下的文件时，push 可能被 GitHub 拒收**（`refusing to allow an OAuth App to create or update workflow ... without workflow scope`）—— 这是**凭据 scope 不够，不是代码问题**。本机同时存在两个 GitHub 令牌：gh 的（`gist, read:org, repo`，缺 `workflow`）与 Windows 凭据管理器里的（`gist, repo, workflow`）；git 的凭据助手默认指向 gh，于是永远挑中窄的那个，而 GCM 里宽的那个**只有请求带上仓库路径时**才被选中 ⇒ 必须显式开 `useHttpPath`。能推的写法（不改全局配置）：`git -c credential.helper= -c credential.https://github.com.helper=manager -c credential.https://github.com.useHttpPath=true push origin main`。查 scope 的办法：拿令牌打 `GET https://api.github.com/user` 读响应头 `x-oauth-scopes`。README §6 有同一节的完整说明。
+**改 `.github/workflows/` 下的文件时，push 可能被 GitHub 拒收**（`refusing to allow an OAuth App to create or update workflow ... without workflow scope`）—— 这是**凭据 scope 不够，不是代码问题**。本机同时存在两个 GitHub 令牌：gh 的（`gist, read:org, repo`，缺 `workflow`）与 Windows 凭据管理器里的（`gist, repo, workflow`）；git 的凭据助手默认指向 gh，于是永远挑中窄的那个，而 GCM 里宽的那个**只有请求带上仓库路径时**才被选中 ⇒ 必须显式开 `useHttpPath`。能推的写法（不改全局配置）：`git -c credential.helper= -c credential.https://github.com.helper=manager -c credential.https://github.com.useHttpPath=true push origin main`。查 scope 的办法：拿令牌打 `GET https://api.github.com/user` 读响应头 `x-oauth-scopes`。该说明曾见 README §6，已随 README 重写移除；完整口径以本节为准。
 
 **本机 `core.hooksPath` 未设置** ⇒ `.githooks/pre-commit`（只扫暂存文件的泄密闸门）**实际不生效**，安装靠 `pnpm install` 的 prepare 脚本 `git config core.hooksPath .githooks`。装不上或换了工作目录时，提交前**手动**跑 `node scripts/check-no-secret.mjs`（全仓）再提交 —— 铁律①的闸门不能靠"钩子应该会跑"来兜底。
 

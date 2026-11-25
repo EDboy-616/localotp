@@ -2,7 +2,7 @@
 
 **先读这一页，再读 [`HANDOFF.md`](./HANDOFF.md)**（状态、命令、踩坑表、验收对照）。`README.md` 是给用户看的能力与边界，`DESIGN.md` 是开工前的设计稿（已有两处被实现取代，别照它写代码）。
 
-一句话现状：**v0.4.0（2026-11-24）已具备发版条件：Windows 桌面端 TOTP 出码器 + 本机加密保管库（界面为「晨光纸白」）；首启是未设防会话，主口令在设置面板里由用户自行启用；v1.1 第 2/3/4 项「二维码图片识别 / 托盘+自启+全局热键 / 恢复码缺口提醒」已完成并纳入本版。本批新增 UI 现代化与可访问性、导出落盘三态、自启失败重试、托盘缺失故障保护、系统模态框期间抑制失焦锁，以及统一图标与 NSIS/WiX 中文品牌安装包。0.4.0 之后又做了一轮**纯重构**（原生文件选择器收敛到 `src/filepick.ts`、`totp.ts` 步内秒数去重、Base32 查表改无原型对象、刷新路径少算一遍剩余秒数、复制提示语收成一处），不改行为/算法/数据格式/版本号，已并入 `main` 并推送私有远端。当前工作区 `pnpm verify`、tray-check、smoke、io-check、release-check 与正式构建全部通过（0.4.0 收口时实跑）；之后那轮纯重构只重跑了前端侧闸门（泄密扫描 / `tsc` / 前端测试 / `vite build` / `selftest.mjs`），Rust 侧零改动由 CI 覆盖，真窗口脚本与正式构建未重跑。剩余仅原生 OS 人工验收项。能力与边界见 `README.md` §2/§6/§11，盲区见 `HANDOFF.md`「0.4.0 终检结论与人工盲区」。**
+一句话现状：**v0.5.0（2026-11-25）代码已提交并推送到 `main` / `origin/main`（`66994e5`），工作区干净；未打 tag、未产出正式发布安装包。** Windows 桌面端 TOTP 出码器 + 本机加密保管库，界面为方向 C「大码双栏」；无库首启直接进空列表，**首次实际保存（添加/编辑/导入确认）才设主口令并建库**；恢复码随主库加密，跨应用导出排除。0.4.0 已纳入的 v1.1 第 2/3/4 项（二维码图片识别 / 托盘+自启+全局热键 / 恢复码缺口提醒）继续有效。算法、KDF、AES-GCM、`LOTP1` 布局与 `VAULT_VERSION=1` 未改。文档收口轮 `pnpm verify`、`selftest.mjs` 与版本一致性检查全绿；**smoke / io-check / tray-check / ui-shots / release-check 与 `pnpm tauri build` 本轮未重跑**（实现轮有通过记录）。发布前剩余：重跑上述闸门并回填产物证据、原生 OS 人工验收、用 0.4.0 旧版二进制验证新库降级读写会丢 `recoveryCodes`。能力与边界见 `README.md`「功能 / 数据与安全 / 常见问题」，盲区见 `HANDOFF.md`「0.4.0 终检结论与人工盲区」与「0.5.0 当前收口」。**
 
 ## 为什么这个仓库规矩多
 
@@ -30,14 +30,14 @@
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"   # cargo 一般不在 PATH
 pnpm install          # prepare 会把 core.hooksPath 指到 .githooks
-pnpm verify           # 泄密扫描 + tsc + 前端测试 + Rust 测试，一条命令（条数随版本走，不写死在文档里，以输出为准）
+pnpm verify           # 环境自检 + 泄密扫描 + tsc + vite build + 前端测试 + Rust 全工作区测试，一条命令（条数随版本走，不写死在文档里，以输出为准）
 ```
 
 **跑 `pnpm verify` 绿了再提交。** 只想跑单项：`pnpm test` / `pnpm test:rust`（注意必须带 `--workspace`，这个脚本已经带）/ `pnpm check:secrets`。
 
 ## 结构上的不变量（破坏其中任何一条，先讨论再动手）
 
-- `src/core/*.ts` **不许 import 任何平台 API**（无 `window` / `document` / `@tauri-apps/*` / `localStorage`）。时钟与随机数从参数注入。平台调用只准待在 `src/platform.ts`，UI 只准待在 `src/app.ts`。这是"二期手机端能复用内核"的前提。
+- `src/core/*.ts` **不 import 任何平台模块**（无 `@tauri-apps/*`，无对 `window` / `document` 的 ES import）。平台能力经 `globalThis` **可选探测并带降级**（`clipboard.ts` 的 navigator/document 兜底、`schema.ts` 的 `randomUUID` 兜底），时钟函数以参数注入、允许 `Date.now()` 作缺省。**已知硬依赖**：`core/hotp.ts:91` 的 `globalThis.crypto.subtle` 缺失即抛错且无注入口，出码主路径因此绑死 WebCrypto —— 手机端复用前必须先补注入或确认目标运行时有 polyfill。平台适配只准待在 `src/platform.ts`，UI 只准待在 `src/app.ts`。这是"二期手机端能复用内核"的前提。
 - **Rust 侧完全不懂条目语义**：IPC 收发的 payload 就是一个 JSON 字符串，schema 的权威定义只有 `src/core/schema.ts` 一处。别在 Rust 里加字段校验，会出现两边打架的口径。
 - **保管层契约测试有两份**并且语义一一对应：`tests/vault.test.ts`（内存后端）与 `src-tauri/crates/lotp-store/tests/store_contract.rs`（真文件）。换后端实现必须两份都绿。
 - `scripts/selftest.mjs` 是**独立第二套实现**（node:crypto + 自带 Base32），不是被测代码的镜像。改算法只动一边，对拍立刻红 —— 这是刻意的，别把它改成 import 生产代码。
@@ -49,7 +49,7 @@ pnpm verify           # 泄密扫描 + tsc + 前端测试 + Rust 测试，一条
 - **远端为私有仓库 `EDboy-616/localotp`**（2026-11-24 用户批准推送），默认分支 `main`；旧分支 `zcode/demo1` 保留。协同仍优先同一个工作目录 / `git worktree` / `git bundle`，三条硬规矩与具体搬法见 `HANDOFF.md` 的「多 agent 协同」节。
 - 直推 `main` 可以（单人项目）；要并行就开短命分支 + worktree，一个功能一个。
 - 提交信息写清**为什么**，不写"update code"。修掉自己写的 bug 时，把它归到 CHANGELOG 的「修复」段 —— 这个仓库的 CHANGELOG 是诚实清单，不是营销稿。
-- 版本号在 `package.json` + `src-tauri/tauri.conf.json` + `Cargo.toml` **三处**，发版时一起改（v1.0 前会加同步校验）。
+- 版本号在 `package.json` + `src-tauri/tauri.conf.json` + `Cargo.toml` + `Cargo.lock` **四处**，发版时一起改；自动同步校验尚未实现，当前靠人工比对（见 `CHANGELOG.md` [0.5.0] 验证节）。
 - 不要跑 `cargo build --release` 当产物 —— 只认 `pnpm tauri build`（原因见 HANDOFF 的踩坑表）。
 
 ## v1.1 的既定顺序（要插队先说明理由）

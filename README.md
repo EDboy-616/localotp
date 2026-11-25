@@ -11,7 +11,7 @@
 <br/>
 
 [![Version](https://img.shields.io/badge/version-v0.5.0%20unreleased-D4A72C?style=for-the-badge&logo=semantic-release&logoColor=white)](CHANGELOG.md)
-[![CI](https://img.shields.io/badge/CI-passing-2E7D32?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/EDboy-616/localotp/actions/workflows/verify.yml)
+[![CI](https://img.shields.io/badge/CI-passing-2E7D32?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/EDboy-616/localotp/actions/workflows/ci.yml)
 [![Windows](https://img.shields.io/badge/Windows-current%20platform-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#-平台状态)
 [![License](https://img.shields.io/badge/license-MIT-7C3AED?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](#-license)
 
