@@ -4,15 +4,14 @@ Windows 上的离线两步验证码器。在网站开启双重验证后，把设
 
 ## 安装 Windows 版
 
-当前本地候选版本为 **0.6.1**，适用于 Windows 10 / 11 x64。GitHub 上已发布的版本为 **0.5.0**。下载已发布版本时，打开发布页的 **Assets**，选择对应文件。[Windows 已发布版本](https://github.com/EDboy-616/localotp/releases/tag/v0.5.0)
+本地 **0.6.2** 提供安装版和免安装版，适用于 Windows 10 / 11 x64，两者功能相同。GitHub 上已发布的版本为 **0.5.0**，下载文件位于发布页的 **Assets**。[Windows 已发布版本](https://github.com/EDboy-616/localotp/releases/tag/v0.5.0)
 
 | 文件 | 用途 |
 | --- | --- |
-| `LocalOTP_<版本>_x64-setup.exe` | 日常安装，双击后跟随向导即可 |
-| `LocalOTP_<版本>_x64_zh-CN.msi` | 使用 Windows Installer 部署 |
-| `LocalOTP_<版本>_x64-portable.exe` | 直接运行，数据仍保存在当前 Windows 用户的应用数据目录 |
+| `LocalOTP_<版本>_x64-setup.exe` | 安装版。双击后按向导安装，以后从开始菜单打开 |
+| `LocalOTP_<版本>_x64-portable.exe` | 免安装版。放到自己选的文件夹，双击即可运行 |
 
-运行需要 Microsoft Edge WebView2 Runtime。Windows 安装包尚未做代码签名。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 <文件名>` 核对对应版本的文件。[构建记录与 SHA-256](CHANGELOG.md)
+两种 EXE 都使用当前 Windows 用户的本地保管库，运行需要 Microsoft Edge WebView2 Runtime。两份文件均未做代码签名。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 <文件名>` 核对对应版本的文件。[构建记录与 SHA-256](CHANGELOG.md)
 
 ## 第一次使用
 
@@ -20,7 +19,7 @@ Windows 上的离线两步验证码器。在网站开启双重验证后，把设
 2. 在 LocalOTP 点「添加账号」，填写名称、粘贴密钥，再点「加入保管库」。
 3. 网站要求验证码时，点对应账号的验证码复制，粘贴到登录页面。
 
-本地 0.6.1 会保存未填完的加密草稿，下次打开可继续填写。默认由当前登录的 Windows 账户保护保管库，也可以在「设置」开启独立应用锁。已有口令库沿用原口令。已发布的 0.5.0 会在首次保存时要求设置主口令。
+本地版会保存未填完的加密草稿，下次打开可继续填写。默认由当前登录的 Windows 账户保护保管库，也可以在「设置」开启独立应用锁。已有口令库沿用原口令。已发布的 0.5.0 会在首次保存时要求设置主口令。
 
 ![Windows 首页，包含添加账号和从备份恢复两个入口](docs/assets/app.png)
 
@@ -53,6 +52,6 @@ node scripts/selftest.mjs
 pnpm tauri build
 ```
 
-默认输出目录为 `src-tauri/target/release/`。免安装程序的原始文件名为 `localotp.exe`，分发时加上版本和架构。安装包位于该目录下的 `bundle/nsis/` 和 `bundle/msi/`。
+默认输出目录为 `src-tauri/target/release/`。免安装程序的原始文件名为 `localotp.exe`，分发时加上版本和架构。安装版 EXE 位于该目录下的 `bundle/nsis/`。
 
 由 EDboy-616 维护，采用 MIT 许可证。[许可证](LICENSE) · [更新日志](CHANGELOG.md) · [开发与验收](HANDOFF.md) · [贡献须知](AGENTS.md)

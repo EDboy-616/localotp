@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "localotp"
-version = "0.6.1"
+version = "0.6.2"
 license = "MIT"
 description = "LocalOTP —— 本机离线的 RFC 6238 TOTP 出码器（出厂空库）"
 edition = "2021"
