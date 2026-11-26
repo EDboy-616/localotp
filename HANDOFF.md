@@ -4,18 +4,25 @@
 
 ## 一句话状态
 
-**0.6.2 Windows x64 本地候选版；工作区另有一批未提交、未打包的修复与首启闸门（2026-11-26，版本号未动），见下一节。** 当前分发安装版 EXE（NSIS，当前用户安装）和免安装 EXE，两者使用相同的应用标识和数据目录。已打包的 0.6.2 里，新建库直接用当前账户的 DPAPI 凭据，草稿加密保存，确认后进入账号列表；工作区版本改成**第一次建免口令库必须先拿到一份带口令的 `.lotp` 快照**，用户拒绝就停在主口令模式。已有口令库沿用原口令。构建结果、校验值与各自那轮的验收范围见 [更新日志](CHANGELOG.md)。GitHub 上已发布的版本为 0.5.0。
+**当前 Windows x64 本地候选版为 0.6.3，GitHub Release 为 0.5.0。** 安装版 EXE（NSIS，当前用户安装）和免安装 EXE 共用应用标识和数据目录。0.6.3 改善首次备份、设备库失效提示和日常取码。各版本验收和产物校验值记录在 [更新日志](CHANGELOG.md)。
 
 接手本轮工作请先读 [2026-11-25 Windows 0.6.2 开发与交付记录](docs/handoffs/2026-11-25-windows-0.6.2.md)。其中列出了四次产品提交、草稿与恢复的实现入口、两份 EXE 的实测范围，以及后续推送所用的分支。
 
-### 2026-11-26 工作区状态（未提交、未打包、版本号仍 0.6.2）
+### 0.6.3 候选版收口
 
-工作区里有一批**未提交**的改动（`git status --short` 见 11 改 8 新，基线提交 `9e7cf5e`）。逐条口径、path:line 与实跑证据都在 [CHANGELOG 的「2026-11-26 工作区修复与首启闸门」](CHANGELOG.md)；这里只留接手者最容易踩的六条：
+- 首建口令库与生成快照后，由下一次点击打开保存框。切换到设备保护必须确认落盘。取消、下载兜底或发出切换请求前上锁，会保留口令库。切换 IPC 与上锁并发时以磁盘结果为准，此时备份已确认保存。用户已有可解的便携快照时，继续走空库恢复入口。
+- 保管层状态透传到前端。锁屏按检测结果提示口令副本，空库提示旧设备密钥隔离。README 记录完整保留原库后手工恢复的步骤。
+- 保存成功时使用原生文件句柄返回的文件名，复制验证码时反馈服务和账号名以及临期刷新提示。正式构建和真窗口验收数据记录在 [更新日志](CHANGELOG.md)。
+- 正式构建体检中，`-ExePath` 可指定便携版或 NSIS 提取程序。真实保存框用 `-NativeFirstBackup -SandboxRoot <AppData 之外的测试根目录>`，以隔离库和公开测试数据验证原生另存。默认模式用脚本拥有的临时快照文件验证落盘顺序。两种方式都不会借用用户库。
+
+### 2026-11-26 首批改动记录（版本号仍为 0.6.2，未单独打包）
+
+基线为 `9e7cf5e`，随后提交 `01bac88` 和 `58c2ae1`。逐条口径与当时的测试证据见 [更新日志](CHANGELOG.md)。下面保留首批交接时的范围和未完成项，当前进展见 0.6.3 小节。
 
 1. **这台机器的第一个免口令库不再由任何一条普通写入静默建成。** 判据在 `src/device-init-gate.ts`（纯函数），编排在 `src/app.ts` 的 `runDeviceVaultInit`：先建口令库 → 读快照字节 → 落盘 `'saved'` 才算拿到逃生凭证 → 才 `disableAppLock` 切免口令。`persistDetailed` 在这种情况下只交回 `'needs-backup'`，**不动 model、不写盘、不弹框**（弹框是调用方的事：`openSheet` 里的 `clear(host)` 会吃掉调用方半张面板）。别把它当 `'busy'` 交给草稿写入器重试 —— 那会撞闸门撞出一条永不结束的假忙（`src/persist-busy.ts:56`）。
 2. **「忙」与「失败」从此是两件事，别合回去。** 旧的 `persist` 把"另有一条写在跑 / 在改密 / 在恢复"一起返回 false，草稿侧报成"保存失败"，而 `#draft-lock-pending` 模态能把三条上锁路一起变成 no-op、退出流程正 await 那条 flush —— 应用退不出去。`src/draft-writer.ts` 的两条 timer（输入防抖 vs 忙等待）**必须分家**，共用一条会 clearTimeout 吞掉睡眠、留下永不 settle 的 Promise。回归用例在 `tests/draft-writer.test.ts` 的「timer 分家」。
 3. **schema 从此有「两级口径」，别把它收成一级。** 条目坏 → 整库拒绝（宁可让用户手工回滚 `.bak`，也不静默丢种子）；便利字段坏 → 就地丢弃 + 一条固定 notice（`src/core/schema.ts:207-215` 的注释写了为什么 UI 没有"跳过坏条目继续打开"这种能力）。notice 文案不含字段名 / 值 / 长度，草稿里可能就是凭据本体。core 与 UI 之间唯一的接缝是 `src/load-notices.ts`（append + 取走即清），只在读盘路径采集。
-4. **两个新状态字段还没接上，这是本轮最大的待办。** `Status.escape_available`（`store.rs:142`）与 `Status.orphan_device_key`（`store.rs:157`）在 Rust 侧已经如实报告并有契约测试，但 `src/core/vault.ts` 的 `VaultStatus` 与 `src/platform.ts:104` 的 `RustStatus` 都还没读它们：界面既不知道"这台机器还有没有第二条路"，孤儿 sidecar 被改名隔离、首启重建成空库对用户也仍是**静默**的。同样没交付完的还有文案 —— 「关闭应用锁会留一份 `vault.escape.lotp`，DPAPI 失效时改名成 `vault.lotp` 再用关闭那一刻的主口令打开」目前只写在 Rust 注释（`store.rs:29-32`），设置的成功 toast（`src/app.ts:2767`）与 README 都没有。谁补这两个字段，谁必须同时改两份契约测试：`tests/vault.test.ts` 末尾那条负向断言（"TS 侧还没有这两个字段"）要一起翻正。
+4. **首批只实现保管层状态。** Rust 当时已报告 `Status.escape_available` 与 `Status.orphan_device_key`，前端适配仍未读取。`58c2ae1` 记录了副本来源，设置提示与用户手工恢复步骤留给了 0.6.3。在接入状态时同步更新 `tests/vault.test.ts` 和 `store_contract.rs`，内存后端无对应磁盘文件，因此没有可用的副本或孤儿密钥。
 5. **本轮实跑**：`pnpm verify` 退出码 0（泄密扫描 202 文件、前端 29 文件 / 487 条、Rust 全工作区 85 通过 + 1 ignored，其中 `store_contract.rs` 39 条）、`node scripts/selftest.mjs` 28/28、`git check-ignore -v` 与 `check-no-secret.mjs:188` 的 S3 正则逐名实测（新名字带 `.lotp` 结尾两道都命中，去掉后缀两道都看不见）。
 6. **真窗口脚本与本轮首启改动已知冲突（这是预判，本轮没跑过它们，也没跑 `pnpm tauri build`）**：五套脚本会在"还没有库"的状态点〔加入保管库〕（`smoke.ps1:373`、`io-check.ps1:525`、`tray-check.ps1:487`、`ui-shots.ps1:296`、`release-check.ps1:178`），这条路现在必先弹强制备份闸门；那张模态是 body-append 的 `<dialog class="device-gate-cover">`，**不带 `.dialog` 类**，脚本现有选择器取不到它。`smoke.ps1:355-359` 的 2.1–2.3 段还依赖"空库时敲第一个字就自动存草稿"，而 `canSaveDraft` 现在要求库里已有 `vaultExists`。`grep -c -E "draft-lock-pending|draft-lock-cover|device-gate-cover|device-init-gate" tools/*.ps1` 对 11 个脚本全是 0 命中 —— 也就是说现有真窗口脚本对新行为零覆盖，重跑前要先同步断言。
 
@@ -243,14 +250,11 @@ git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bu
 
 ## 下一步（v1.1 的顺序，别打乱）
 
-1. **导入导出 + 备份通道 —— 已完成并随 0.3.0 发版**：Aegis 明文/加密 JSON 与 `otpauth-migration://` 的导入导出全通，格式表达不了的参数逐条点名 + 显式知悉勾选，绝不静默丢；GA 迁移链接二维码渲染落地（`src/qr.ts` + 导出对话框「显示/遮住二维码」，知悉项闸门不变）；导入纯逻辑已进 `src/core/import.ts`（查重键 / planImport / 迁移候选剥离规则，GA 导出→回灌同键语义有测试钉住）；能力与边界见 CHANGELOG [0.3.0]。剩尾巴：① `tools/smoke.ps1` 主冒烟仍未含导入导出路径（真窗口覆盖走 `tools/io-check.ps1`）；② `showSaveFilePicker` 在真机 WebView2 的原生可用性未验 —— `io-check.ps1` 的 typeof 检查发生在 shim 替换之后，验不出原生（原生对话框的「指定目录 / 感知取消」同样未验，自动化用内存 shim 顶替；Blob + `a[download]` 兜底在位）；③ plugin-dialog 后备通道未实现（前两条通路就位后未触发过）；④ 与真实 Aegis 导出文件互测、手机 Aegis 人肉对码未做（需用户参与）。逐条最新状态以「0.3.0 未解决清单」一节为准。
+1. **导入导出 + 备份通道已随 0.3.0 发版。** 支持 Aegis JSON、Google 迁移链接与迁移二维码。查重和导入规则见 `src/core/import.ts`，真窗口覆盖见 `tools/io-check.ps1`。真实 Aegis 文件互测与手机对码仍待验证。原生另存的现场证据见当前候选版 CHANGELOG。
 2. 二维码识别（`zxing-wasm`，本地跑，不上传）—— **已完成（纳入 0.4.0）**：导入选择器第三卡「二维码图片（.png / .jpg）」，本地 wasm 解码（自托管 + SHA-256 校验，CSP 加 `'wasm-unsafe-eval'`，dev/release 两处），识别结果走同一张预览清单（查重 / 逐条拒绝 / 知悉全复用，链接原文不回显）。分层：路由在 `src/core/qrimport.ts`（纯函数）、wasm 装配与多图解码在 `src/qrdecode.ts`（UI 层，与 `src/qr.ts` 同位）、app.ts 只加选图 helper 与第三卡；Rust 零改动。真窗口覆盖：io-check [5] 段 + release-check 4b 段，当前 HEAD 已通过。真机盲区：倾斜/反光/低对比度实拍图识别率未量化，WebP 不支持（内置解码器格式边界，选择器只放行 PNG/JPG）。
 3. **托盘 + 自启 + 全局热窗 —— 已完成（纳入 0.4.0）**：设置面板「托盘与自启」区（只桌面壳渲染）；托盘/热键/自启全部 Rust 侧执行，capabilities 只加 `core:event:default`；关窗到托盘默认关（X=退出语义逐字节不变）、托盘默认开（唯一可见变化）、自启与热键默认关。决策住 vault payload（schema.ts `VaultSettings` 加 5 字段 + `normalizeSettings` 归一化，老库照读），Rust `ShellPrefs` 只存最近推送状态、不加语义校验。锁定态启动先按出厂默认跑、解锁后补推（如实降级）。single-instance 双开改「聚焦既有实例」。真窗口覆盖 `tools/tray-check.ps1`，当前 HEAD 已通过；剩余真机盲区见上方「托盘/自启/热键 真机盲区」一节。
 4. **恢复码缺口的显式提醒 —— 已完成（纳入 0.4.0）**：GitHub 这类站点只有种子没有恢复码 = 单点。判定内核 `src/core/recoveryhint.ts`（`RECOVERY_HINT_ISSUERS` 启发式 issuer 子串清单初版 + `needsRecoveryHint`，空 issuer 永不命中；是启发式不是站点数据库，误报代价 = 一行提示，改一行常量即修）；schema 加 `TotpEntry.recoveryHintAckedAt` 可选字段（向后兼容，`VAULT_VERSION` 保持 1；已知降级 = 旧版读新库再写回丢 ack，提示可能复现，仅 UX 无损）；两路非阻塞提醒——导入预览（命中行尾注 + 注记汇总，`planImport` 预写 ack = 预览即送达，并入后不再轰炸）、录入/编辑表单（issuer 字段正下方提示行 + 「知道了，不再提醒」linklike，未点保存保持 null，复现被结构性限定在用户主动打开的表单里）；范围：抽屉/列表/导出对话框一律不提醒（导出格式本来表达不了该字段，无新增排除项）。真窗口覆盖：smoke 第 8 段 + io-check [2] 负向控制，当前 HEAD 已通过。真机盲区：提示行视觉布局（见未解决清单第 12 条）。能力与边界见 CHANGELOG [0.4.0]。
-5. **2026-11-26 工作区的三条收口项（建议插在手机端前面：前两条属风险表第 1/3 层，手机端是第 4 层的新增面）**：
-   ① 把 `Status.escape_available`（`store.rs:142`）与 `Status.orphan_device_key`（`store.rs:157`）接进 `VaultStatus` 与 `src/platform.ts:104` 的 `RustStatus`，界面据实说「这台机器还有 / 没有第二条路」和「检测到无法打开的旧设备密钥，已保留为 `vault.device.orphan-*.lotp`，现在新建空库」—— 接上之前，孤儿 sidecar 被改名、首启重建成空库这件事对用户是**静默**的。补字段时必须同时翻转 `tests/vault.test.ts` 末尾那条负向断言（两份契约测试不许悄悄变成单侧）。
-   ② 把逃生件的手工自救步骤写进**给用户的**文档（`store.rs:29-32` 自己写着"必须同时出现在给用户的文档里才算交付"）：设置里「关闭应用锁」的成功 toast（`src/app.ts:2767`）与 README 各补一句「盘上留了 `vault.escape.lotp`；DPAPI 失效时改名成 `vault.lotp`，用关闭那一刻的主口令打开」，并如实交代它固定在关闭时点。
-   ③ 重跑 smoke / io-check / tray-check / ui-shots / release-check 与 `pnpm tauri build`，并给两张新模态（存稿模态的重试 + 丢弃并立即上锁、设备库强制备份闸门）补真窗口断言 —— 本轮只有 vitest 层的判定单测，窄窗观感零自动验证。
-6. 手机端：复用 `src/core/`（这正是它不 import 平台 API 的回报），只做"出码器"，不做密码管理器。**未动工。**
+5. **Windows 候选版交给用户本地试用后，再处理首录高级参数。** 让手填算法、位数和周期在第一次保存前可见，实时预览、加密草稿和最终条目使用同一套参数。原生安装、卸载、覆盖升级、SmartScreen 及真人读屏的现场验收记录见 [CHANGELOG](CHANGELOG.md)。
+6. 手机端计划复用 `src/core/` 做离线验证码器。独立工作树 `codex/mobile-port-wip` 保留原型，尚待主线集成。先验证目标 WebView 的 WebCrypto 支持，或为 `src/core/hotp.ts` 接入可替换实现。Windows 在线更新仍在讨论，状态见 [2026-11-25 交付记录](docs/handoffs/2026-11-25-windows-0.6.2.md)。
 
 `DESIGN.md` 是开工前的设计稿（v0.1，里面"一期做 PWA"的判断已被用户 2026-11-22 的"先做桌面端"取代）—— 留作决策考古，不作现状说明。

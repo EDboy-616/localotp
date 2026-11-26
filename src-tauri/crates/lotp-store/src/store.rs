@@ -26,10 +26,8 @@ pub const CLOCK_FILE: &str = "clock.json";
 /// （见 `write_atomic`），活不过第一次成功写入；逃生件只在「关闭应用锁」这一条路径上刷新，
 /// `write_atomic` 永不触碰它。
 ///
-/// DPAPI 失效（重装系统 / profile 损坏 / 域密码重置且未备份）时的自救是**手工**的：把
-/// `vault.escape.lotp` 改名成 `vault.lotp` 放进库目录，再用关闭应用锁那一刻的应用主口令打开。
-/// App 自己不读这个文件（全仓只有 `disable_app_lock` 写它、`status` 只读它的头部结构），
-/// 所以这句话**必须同时出现在给用户的文档里**才算交付 —— Rust 注释不是界面，用户看不到。
+/// DPAPI 失效时，用户可先保留整个原数据目录，再把 `vault.escape.lotp` 复制到新目录并命名为
+/// `vault.lotp`，用关闭应用锁时的主口令打开。应用不会自动用这份副本替换主库；`status` 只核验结构。
 ///
 /// 诚实边界：它固定在关闭时点，之后的增删不在里面；纯设备保护出生、从未开过应用锁的库
 /// 从来没有口令存在过，数学上不存在逃生件（唯一出路仍是便携快照导出）。
@@ -147,10 +145,7 @@ pub struct Status {
     /// 残骸：`state` 仍是 `"absent"`、`exists` 仍是 false，`init` / `init_device` 也不再被它挡住
     /// （改名隔离后照常建库）—— 修的是「status 冒错 → init 被挡 → 首启死锁」这个死结本身。
     ///
-    /// 到这儿为止 Rust 侧只做了**如实报告**。这个字段能不能变成用户看得见的一句话，取决于上层：
-    /// `vault_status` 原样透传，但 TS 侧的 `RustStatus`（`src/platform.ts`）还没把它读出来，
-    /// 界面也就还没给「检测到无法打开的旧设备密钥，已保留为 vault.device.orphan-*.lotp，
-    /// 现在新建空库」这句提示。**在接上之前，重置对用户是静默发生的** —— 那是待办，不是已完成。
+    /// 查询状态只报告检测结果。隔离发生在后续首次建库时，且可能因写入错误失败。
     ///
     /// 判据只在主库确认不存在（`NotFound`）时成立；主库存在的分支从不探测 sidecar，
     /// 因为那时 sidecar 是已提交库的一部分，一律 fail-closed（见 `create_vault` 的隔离条件）。
@@ -243,8 +238,7 @@ impl Store {
                     },
                     format_version: Some(sealed.version),
                     // 逃生件只对「主库已交给 DPAPI」有意义：主库还是口令保护时它只是那份库的冗余
-                    // 副本，报 false 免得这个字段暗示「还有个后备」。注意这是**数据口径**，
-                    // 上层界面今天还读不到它（见 `Status::orphan_device_key` 上那段说明）。
+                    // 副本，报 false 免得这个字段暗示「还有个后备」。
                     escape_available: sealed.header.device && self.escape_copy_intact(),
                     // 主库已经提交 = 孤儿分支不可达：这里从不探测 sidecar，恒 false（fail-closed，
                     // sidecar 是已提交库的一部分，它的对错只由 unlock_device / write 那条链裁决）。

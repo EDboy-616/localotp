@@ -949,7 +949,13 @@ mod device_contract {
         assert!(!st.exists);
         assert_eq!(st.state, "absent");
         assert!(st.orphan_device_key, "解不开的 sidecar + 无主库必须报孤儿");
+        assert!(!st.escape_available, "缺少主库时不报告本机恢复副本");
+        assert!(orphan_copies(&staged).is_empty(), "查询状态不能隔离文件");
         retry.init_device(P0).unwrap();
+        let st = retry.status().unwrap();
+        assert!(st.exists);
+        assert!(!st.orphan_device_key, "已隔离并新建后不再报告旧密钥");
+        assert!(!st.escape_available, "直接建立设备库不会产生本机恢复副本");
         // 孤儿是「改名移走」而不是就地覆盖：vault.device 现在是新库自己的、可解的密文。
         assert_ne!(fs::read(&path).unwrap(), b"invalid", "旧孤儿必须让位给新 sidecar");
         let orphans = orphan_copies(&staged);

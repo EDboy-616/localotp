@@ -57,33 +57,23 @@ export function deviceGateOutcome(i: DeviceGateInput): DeviceGateOutcome {
 }
 
 /**
- * outcome → 该往 model 上写哪两个字段。`'nothing-written'` 返回 null ⇒ 两个都不动
- * （绝不能在建库失败后把 vaultExists 谎报成真，那会让 `creatingDeviceVault` 谓词永久变假）。
- *
- * 注意调用方还要在 ① 成功那一刻就把 `vaultExists=true / protection='password'` 写上 ——
- * 那是防「闸门重弹」的真机制，不靠这个收尾补丁。
- */
-export function deviceGateModelPatch(o: DeviceGateOutcome): { vaultExists: boolean; protection: 'device' | 'password' } | null {
-  if (o === 'nothing-written') return null
-  return { vaultExists: true, protection: o === 'device-ready' ? 'device' : 'password' }
-}
-
-/**
  * 对用户说实话的那一句 —— **按「快照是否真的落盘」分叉**，不许笼统说「不确定」，
  * 也不许在已经落盘时说「未能确认备份」这种假警报。口令与种子一律不回显（只提文件名与对错）。
  */
 export function deviceGateMessage(i: DeviceGateInput & { fileName?: string; reason?: string }): string {
   const outcome = deviceGateOutcome(i)
+  const backup = i.fileName ? `第一份备份「${i.fileName}」` : '第一份备份'
   if (outcome === 'device-ready') {
-    return `本机库已建立；第一份备份 ${i.fileName ?? '.lotp'} 已导出。换设备时用它 + 刚才的口令恢复。`
+    return `保管库已保存到本机，${backup}已保存。下次可免口令打开，换机时用备份和刚才的口令恢复。`
   }
   if (outcome === 'nothing-written') {
-    return i.reason ? `保管库没建起来，什么都没改。（${i.reason}）` : '保管库没建起来，什么都没改。'
+    return i.reason ? `未能建立保管库，输入仍在当前表单。（${i.reason}）` : '未能建立保管库，输入仍在当前表单。'
   }
   // password-mode 的三个来源必须分开说，它们的下一步动作不一样
-  if (i.saveOutcome === 'skipped') return '这台机器改用主口令保护：每次打开都要输，钥匙一直在你自己手里。'
-  if (i.saveOutcome === 'saved') return '快照已落盘，但免口令保护未能开启；解锁后可在设置里再关一次应用锁。'
-  return '没拿到落盘的备份，所以这台机器继续用主口令保护，每次打开都要输。'
+  if (i.saveOutcome === 'skipped') return '保管库已保存到本机，下次打开时使用主口令。'
+  if (i.saveOutcome === 'saved') return `${backup}已保存。保管库仍由主口令保护，下次打开时请输入主口令。`
+  if (i.saveOutcome === 'requested') return '已触发备份下载。保管库仍由主口令保护，下次打开时请输入主口令。'
+  return '备份未完成，保管库已由主口令保护。下次打开时请输入主口令。'
 }
 
 /**

@@ -43,6 +43,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'window-fixtures.ps1')
 $script:ws = $null
 $script:id = 0
 $script:launched = $null
@@ -84,7 +85,6 @@ function Try-Connect {
 function Launch-DevExe {
   $exe = Join-Path $root 'src-tauri\target\debug\localotp.exe'
   if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
-  Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
   $env:LOCALOTP_VAULT_DIR = $VaultDir
   $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $VaultDir 'webview-test'
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
@@ -241,11 +241,14 @@ function Shot([string]$Name) {
 Write-Output ''
 Write-Output '═══ LocalOTP UI 截图套件 ═══'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-Connect
+$fixtureVault = New-WindowFixtureVault $VaultDir
+$VaultDir = $fixtureVault.Path
 
 try {
   # 必须在 try 内：dev server/exe 没起来时这里会 throw，finally 才能收掉自己拉起的实例
+  Connect
   Wait-DevPage
+  Assert-WindowFixtureVault $VaultDir
   [void](Cdp 'Page.enable' @{})
   [void](Eval "window.localStorage.clear(); 'ok'")
   # 截图夹具使用正常时基，避免「未校时」异常提示占据主列表上方。
@@ -290,10 +293,20 @@ try {
   [void](TypeNth '.dialog textarea' 1 "Demo-AbC-0001`nDemo-XyZ-0002")
   if (-not (Wait-Dom "!!document.querySelector('.dialog .pv:not([hidden])')" 15)) { throw '出码预览没出现' }
 
-  # 3. 新建 Windows 库由设备保护，首次保存不弹主口令。
+  # 3. 首次保存需先写出口令快照，再切到设备保护。
   [void](ClickText '知道了，不再提醒')
   [void](TypeNth '.dialog input[type=text]' 0 'RFC6238 演示')
   [void](ClickText '加入保管库')
+  Set-Viewport 390 640
+  $gateFits = "(()=>{const d=document.querySelector('#device-init-gate[open]'),b=document.querySelector('#device-gate-backup');if(!d||!b)return false;b.scrollIntoView({block:'nearest'});const r=d.getBoundingClientRect(), t=b.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&t.top>=0&&t.bottom<=innerHeight})()"
+  if (-not (Wait-WindowFixture $gateFits 10)) { throw '390px 首次备份闸门的主要按钮不可达' }
+  Shot 'device-gate-390x640.png'
+  Initialize-WindowFixtureGate 'ui-shots-first-backup-7001'
+  $backupFits = "(()=>{const d=document.querySelector('#device-init-gate[open]'),b=document.querySelector('#first-backup-save');if(!d||!b)return false;b.scrollIntoView({block:'nearest'});const t=b.getBoundingClientRect();return t.left>=0&&t.right<=innerWidth&&t.top>=0&&t.bottom<=innerHeight})()"
+  if (-not (Wait-WindowFixture $backupFits 10)) { throw '390px 首份快照的保存按钮不可达' }
+  Shot 'device-gate-save-390x640.png'
+  Save-WindowFixtureBackup (Join-Path $VaultDir 'first-backup-fixture.lotp')
+  Set-Viewport $Width $Height
   if (-not (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length === 1" 60)) { throw '首次加密保存没完成' }
   if (-not [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device' && s.exists)")) { throw '首次库未持久化为设备保护模式' }
   # 模拟从旧版本升级：已有库而尚无引导标记。刷新后自动进列表，也不能强行弹出引导。
@@ -421,7 +434,20 @@ try {
   if (-not (Wait-Dom "!document.getElementById('app-lock-form') && window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password')" 60)) { throw '应用锁未开启' }
   [void](Eval "document.querySelector('.dialog-head button')?.click(); 1")
   if (-not (Wait-Dom "!document.querySelector('.dialog')" 5)) { throw '应用锁设置未收起' }
-  [void](Eval "document.getElementById('btn-lock').click(); 1")
+  [void](Eval "document.getElementById('btn-add').click(); 1")
+  if (-not (Wait-Dom "!!document.querySelector('.dialog input[type=text]')" 10)) { throw '锁定草稿的添加窗未出现' }
+  $vaultFile = Join-Path $VaultDir 'vault.lotp'
+  $lockedFile = [IO.File]::Open($vaultFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+  try {
+    [void](TypeNth '.dialog input[type=text]' 0 '锁屏存稿截图')
+    [void](Eval "window.dispatchEvent(new KeyboardEvent('keydown',{key:'l',ctrlKey:true,bubbles:true})); true")
+    Set-Viewport 390 640
+    $draftFits = "(()=>{const d=document.querySelector('#draft-lock-pending[open]'), b=Array.from(d?.querySelectorAll('button:not([hidden])')??[]);return b.length===2&&b.every(button=>{button.scrollIntoView({block:'nearest'});const r=button.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;});})()"
+    if (-not (Wait-WindowFixture $draftFits 15)) { throw '390px 存稿重试和丢弃上锁按钮不可达' }
+    Shot 'draft-lock-390x640.png'
+    Invoke-WindowFixtureButton '#draft-lock-pending button:not(.primary)'
+  } finally { $lockedFile.Dispose() }
+  Set-Viewport $Width $Height
   if (-not (Wait-Dom "document.getElementById('view-locked')?.hidden === false" 10)) { throw '没进锁定屏' }
   if ([bool](Eval "!!document.querySelector('#onboarding-intro,.onboarding-review')")) { throw '锁定后仍残留新手引导' }
   if (-not [bool](Eval "(()=>{const d=document.querySelector('#view-locked details'); return !!d && !d.open})()")) { throw '锁定屏诊断行默认未折叠' }
@@ -494,5 +520,5 @@ try {
     & taskkill /T /F /PID $script:devProc.Id 2>&1 | Out-Null
     Write-Output '（已收掉自己拉起的 dev server）'
   }
-  Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-WindowFixtureVault $fixtureVault
 }

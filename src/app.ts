@@ -40,6 +40,7 @@ import {
   type VaultSettings,
 } from './core/schema.js'
 import { groupCode, periodProgress, secondsRemaining, timeStep, totpAtStep } from './core/totp.js'
+import type { VaultStatus } from './core/vault.js'
 import { decodeTotpSecret } from './core/base32.js'
 import {
   buildAegisDbJson,
@@ -71,7 +72,6 @@ import { MASKED_CODE_TEXT, scrubCodeCells } from './lock-scrub.js'
 import { takeLoadNotices } from './load-notices.js'
 import {
   deviceGateMessage,
-  deviceGateModelPatch,
   deviceGateOutcome,
   needsDeviceVaultGate,
   validatePassphrase,
@@ -83,7 +83,7 @@ import {
   saveOutcomeText,
   saveTextFile as saveTextFileCore,
   type SaveFileHandle,
-  type SaveOutcome,
+  type SaveResult,
   type SavePayload,
   type SavePickerOptions,
   type SavePorts,
@@ -188,6 +188,8 @@ interface Model {
   vaultExists: boolean
   protection: 'device' | 'password'
   deviceAvailable: boolean
+  escapeAvailable: boolean | null
+  orphanDeviceKey: boolean
   clock: ClockState
   payload: VaultPayload | null
   query: string
@@ -208,6 +210,8 @@ const model: Model = {
   vaultExists: false,
   protection: 'password',
   deviceAvailable: false,
+  escapeAvailable: null,
+  orphanDeviceKey: false,
   clock: EMPTY_CLOCK,
   payload: null,
   query: '',
@@ -358,9 +362,9 @@ function buildShell(): void {
             btn.textContent = '正在打开…'
             void (async () => {
               try {
+                model.escapeAvailable = null
                 const status = await platform.vault.status()
-                model.protection = status.protection ?? 'password'
-                model.deviceAvailable = status.deviceAvailable === true
+                applyVaultProtectionStatus(status)
                 model.payload = model.protection === 'device'
                   ? await platform.vault.unlockDevice()
                   : await platform.vault.unlock(pw.value)
@@ -380,7 +384,9 @@ function buildShell(): void {
                 // 读库时的便利字段降级必须让用户看见 —— 解锁是这条 notice 的第一个出口
                 reportLoadNotices()
               } catch (err) {
-                model.unlockError = describeUnlockError(err)
+                model.unlockError = model.protection === 'device'
+                  ? '当前 Windows 账户无法打开这份保管库。'
+                  : describeUnlockError(err)
                 renderLocked()
               }
             })()
@@ -393,6 +399,7 @@ function buildShell(): void {
       el(
         'div',
         { class: 'gate-foot' },
+        el('div', { id: 'lock-recovery', hidden: true }),
         // 库文件绝对路径收进可折叠诊断行：锁屏是给别人也看得见的屏，默认不铺路径
         //（截图/演示不露用户名，vault.lotp 也不会在这里断行）；要排查时一键展开。
         el(
@@ -433,6 +440,13 @@ function describeUnlockError(err: unknown): string {
     default:
       return message
   }
+}
+
+function applyVaultProtectionStatus(status: VaultStatus): void {
+  model.protection = status.protection ?? 'password'
+  model.deviceAvailable = status.deviceAvailable === true
+  model.escapeAvailable = status.escapeAvailable
+  model.orphanDeviceKey = status.orphanDeviceKey
 }
 
 // ---------------------------------------------------------------- 视图与标签
@@ -640,6 +654,10 @@ function renderEntries(): void {
             ? el('section', { id: 'onboarding-intro', 'aria-labelledby': 'onboarding-title' },
                 el('h2', { id: 'onboarding-title' }, '添加账号，获取登录验证码'), guideSteps())
             : el('b', {}, '添加账号，获取登录验证码'),
+          !model.vaultExists && model.orphanDeviceKey
+            ? el('div', { class: 'warn-note', id: 'orphan-device-note', role: 'status' }, icon('i-alert'),
+                el('span', {}, '未找到本机保管库，但发现当前 Windows 账户无法打开的旧设备密钥。继续新建或从备份恢复时，旧密钥会另存为 vault.device.orphan-*.lotp。恢复账号请选用加密保管库快照。'))
+            : null,
           el('div', { class: 'empty-actions' },
             el('button', { class: 'btn primary', id: 'btn-add-empty', onclick: () => openSheet({ kind: 'add' }) }, icon('i-plus'), '添加账号'),
             platform.kind === 'tauri' ? restoreButton('btn-restore-empty', '从备份恢复') : null,
@@ -675,12 +693,16 @@ function syncEmptyChrome(emptyVault: boolean): void {
   if (search) search.hidden = emptyVault
 }
 
+function entryAccountLabel(e: TotpEntry): string {
+  return [normalizeIssuer(e.issuer), e.accountName].filter(Boolean).join(' · ') || '未命名'
+}
+
 function entryCard(e: TotpEntry): HTMLElement {
   const cached = model.codes.get(e.id)
   const codeText = model.mask ? MASKED_CODE_TEXT : cached ? groupCode(cached.code) : '······'
   const remain = cached ? cached.remain : e.period
   const issuerShown = normalizeIssuer(e.issuer)
-  const accountLabel = [issuerShown, e.accountName].filter(Boolean).join(' · ') || '未命名'
+  const accountLabel = entryAccountLabel(e)
   const menuId = `entry-menu-${e.id}`
   const trigger = el('button', {
     class: 'more-btn iconbtn', title: '更多操作', 'aria-label': `${accountLabel} 更多操作`,
@@ -1032,20 +1054,17 @@ function clipboardClearMs(): number {
 }
 
 /**
- * 「已复制 X；N 秒后自动清除剪贴板 / （剪贴板不会自动清除）」—— 出码、otpauth 链接、
- * 迁移链接三处复制共用同一套措辞，免得改一处漏两处；失败口径也统一在这里。
+ * 出码与导出链接共用复制反馈，验证码临期时先报有效时间，再报剪贴板清理。
  */
-function copiedToast(subject: string, res: CopyResult): void {
+function copiedToast(subject: string, res: CopyResult, timing = ''): void {
   if (!res.ok) {
     toast(`复制失败：${res.error ?? '未知原因'}`, 'err')
     return
   }
-  toast(
-    res.cleared
-      ? `已复制 ${subject}；${(clipboardClearMs() / 1000).toFixed(0)} 秒后自动清除剪贴板`
-      : `已复制 ${subject}（剪贴板不会自动清除）`,
-    'ok',
-  )
+  const clipboard = res.cleared
+    ? `${(clipboardClearMs() / 1000).toFixed(0)} 秒后自动清除剪贴板。`
+    : '剪贴板不会自动清除。'
+  toast(`已复制 ${subject}。${timing}${clipboard}`, 'ok')
 }
 
 async function copyEntry(e: TotpEntry): Promise<void> {
@@ -1058,14 +1077,18 @@ async function copyEntry(e: TotpEntry): Promise<void> {
     cached = model.codes.get(e.id)
   }
   if (!sessionIsCurrent(epoch)) return
-  const code = cached?.code
-  if (!code || code === '无效密钥' || code === '—') {
+  if (!cached || !cached.code || cached.code === '无效密钥' || cached.code === '—') {
     toast('这条现在算不出码，先看密钥与时钟状态', 'warn')
     return
   }
-  const res = await copyOneTimeCode(code, { clearAfterMs: clipboardClearMs() })
+  const res = await copyOneTimeCode(cached.code, { clearAfterMs: clipboardClearMs() })
   if (!sessionIsCurrent(epoch)) return
-  copiedToast(normalizeIssuer(e.issuer) || e.accountName || '条目', res)
+  const afterCopy = trustedNowMs(model.clock, Date.now())
+  const remain = secondsRemaining(afterCopy, e.period, e.epoch)
+  const timing = String(timeStep(afterCopy, e.period, e.epoch)) !== cached.step
+    ? '刚复制的验证码已过期，请重新复制。'
+    : remain <= 5 ? `验证码约 ${remain} 秒后刷新。` : ''
+  copiedToast(entryAccountLabel(e), res, timing)
   if (!res.ok) return
   const codeNode = document.querySelector<HTMLElement>(`[data-code="${CSS.escape(e.id)}"]`)
   if (codeNode) {
@@ -1103,18 +1126,14 @@ async function copyOtpauth(e: TotpEntry): Promise<void> {
  * 免口令要先过强制备份闸门（本文件下方的 requestDeviceVaultInit），
  * 口令模式要先设主口令（pendingDraft + firstMaster，取消则保留草稿且不建库）。
  */
-async function commitCandidate(next: VaultPayload, resumePreview?: () => void): Promise<boolean> {
+async function commitCandidate(next: VaultPayload, resumePreview?: () => void): Promise<'saved' | 'initialized' | false> {
   if (!model.vaultExists && platform.kind === 'tauri') {
     if (model.protection === 'device') {
       const r = await persistDetailed(next, { createDevice: true })
-      if (r !== 'needs-backup') return r === 'saved'
-      // 这台机器的第一个库想走免口令 ⇒ 必须先拿到带口令的快照（硬确认，不能静默跳过）。
-      // 用户取消 ⇒ 'nothing-written'：候选一个字节都没写、表单原样留着（HANDOFF 的「取消不建库」口径）。
+      if (r !== 'needs-backup') return r === 'saved' ? 'saved' : false
+      const epoch = sessionEpoch
       const gate = await requestDeviceVaultInit(next)
-      if (gate === 'nothing-written') return false
-      // 闸门已经把候选写进库了；这里再跑一次普通保存，让内存负载、updatedAt 与界面刷新
-      // 继续走同一条真路径，不在闸门里另立一套收尾。
-      return (await persistDetailed(next)) === 'saved'
+      return gate !== 'nothing-written' && sessionIsCurrent(epoch) ? 'initialized' : false
     }
     if (pendingDraft) return false
     const dialog = document.querySelector<HTMLElement>('.dialog')
@@ -1136,7 +1155,7 @@ async function commitCandidate(next: VaultPayload, resumePreview?: () => void): 
     openSheet({ kind: 'firstMaster' })
     return false
   }
-  return persist(next)
+  return await persist(next) ? 'saved' : false
 }
 
 function resumeFirstDraft(): void {
@@ -1165,142 +1184,148 @@ function resumeFirstDraft(): void {
  * 盘上不存在「未备份的免口令库」这个时刻 —— 所以不需要回滚，也不需要任何新 IPC。
  */
 const DEVICE_GATE_ID = 'device-init-gate'
-let deviceGateBusy = false
+let cancelDeviceVaultGate: (() => void) | null = null
 
-/** status 读得到就用实测值；读不到返回 null（上锁/改密期间的失败不能当结论，只能退回迁移表）。 */
-async function readVaultReality(): Promise<{ exists: boolean; protection: 'device' | 'password' } | null> {
-  try {
-    const s = await platform.vault.status()
-    // 旧后端可能不给 protection；与 boot 同一兜底口径（当成需要口令，绝不当成免口令）
-    return { exists: s.exists, protection: s.protection ?? 'password' }
-  } catch {
-    return null
-  }
-}
-
-/**
- * 闸门的执行段（口令只作为参数活在这一次调用里，不进 model、不进日志、不落 DOM）。
- * 中途上锁为什么不会把不变量弄破：`changingProtection` 只在 `doLock` 里对 `'rekey'` 让路，
- * 对 `'device'` 会照常落锁屏并 `platform.vault.lock()`；而 `lock()` 与 `switch_protection()`
- * 抢同一把 `init_lock_for(dir)`，且 switch 要求活跃会话（src-tauri/crates/lotp-store/src/store.rs
- * 的 snapshot/switch_protection），锁先赢则 ④ 必失败 ⇒ 按迁移表停在口令模式。
- */
-async function runDeviceVaultInit(candidate: VaultPayload, pass: string, wantDevice: boolean): Promise<DeviceGateOutcome> {
+// 先提交口令库，再等待一次新的用户点击打开系统保存框。
+async function runDeviceVaultInit(
+  candidate: VaultPayload,
+  pass: string,
+  wantDevice: boolean,
+  chooseBackup: (name: string, bytes: Uint8Array) => Promise<SaveResult | null>,
+  wasCancelled: () => boolean,
+): Promise<DeviceGateOutcome> {
   const epoch = sessionEpoch
   const input: DeviceGateInput = { initOk: false, saveOutcome: 'skipped', switchOk: false, sessionLocked: false }
-  let fileName = ''
-  let measured: { exists: boolean; protection: 'device' | 'password' } | null = null
-  // 闸门期间拒新的普通写入与新的恢复（persistBlockReason 把它们判成 'busy'，草稿会自动重试）。
+  let fileName: string | undefined
+  const current = () => sessionIsCurrent(epoch) && !wasCancelled()
   changingProtection = 'device'
   const settle = (reason?: string): DeviceGateOutcome => {
     const outcome = deviceGateOutcome(input)
-    const patch = deviceGateModelPatch(outcome)
-    if (patch) {
-      model.vaultExists = patch.vaultExists
-      model.protection = patch.protection
+    if (current()) {
+      renderAll()
+      toast(deviceGateMessage({ ...input, fileName, reason }),
+        outcome !== 'nothing-written' && (input.saveOutcome === 'skipped' || outcome === 'device-ready') ? 'ok' : 'warn')
     }
-    // 盘上现实优先于派生值：status 读得到就按实测写回，读不到才用迁移表兜底
-    if (measured) {
-      model.vaultExists = measured.exists
-      model.protection = measured.protection
-    }
-    toast(deviceGateMessage({ ...input, ...(fileName ? { fileName } : {}), ...(reason ? { reason } : {}) }),
-      outcome === 'device-ready' ? 'ok' : 'warn')
     return outcome
   }
   try {
-    // ① 口令库。建不成就是什么都没改：vaultExists 保持原样，下一次还能重试。
+    const checked = validatePayload({ ...candidate, updatedAt: Date.now() })
+    if (!checked.ok) return settle('录入内容未通过检查')
     try {
-      await platform.vault.init(pass, candidate)
+      await platform.vault.init(pass, checked.payload)
     } catch (err) {
+      // 设备密钥可能已隔离，主库随后才遇到写入故障。
+      const status = await platform.vault.status().catch(() => null)
+      if (current() && status && !status.exists) applyVaultProtectionStatus(status)
       return settle(err instanceof Error ? err.message : String(err))
     }
     input.initOk = true
-    // 立刻按「口令库已存在」写回 —— persistDetailed 那条 needs-backup 谓词随之变假，同一次候选不会再
-    // 撞回闸门。防重弹靠的是这个赋值，不靠闸门自己记标志。
     model.vaultExists = true
     model.protection = 'password'
-    if (!wantDevice) {
-      // 用户主动选了主口令：口令本身就是逃生凭证，不需要快照，也不算失败。
-      measured = await readVaultReality()
-      return settle()
-    }
-    // ② 不传 master ⇒ 后端对口令头直接返回文件字节、对设备头明确报错（store.rs 的 snapshot），
-    //    所以拿到的这份确实是可跨机恢复的口令快照，而不是一台机器搬不走的免口令库。
-    let bytes: Uint8Array | null = null
+    model.escapeAvailable = false
+    model.orphanDeviceKey = false
+    if (sessionIsCurrent(epoch)) model.payload = checked.payload
+    if (!wantDevice || !current()) return settle()
+
+    input.saveOutcome = 'error'
+    const bytes = await platform.vaultSnapshot().catch(() => null)
+    if (!current() || !bytes?.length) return settle()
+
+    const suggestedName = `localotp-first-backup-${todayStamp()}.lotp`
+    const saved = await chooseBackup(suggestedName, bytes).catch(() => undefined)
+    input.saveOutcome = saved === null ? 'skipped' : saved?.outcome ?? 'error'
+    if (saved?.outcome !== 'saved') return settle()
+    fileName = saved.fileName
+    platform.markBackup()
+    input.sessionLocked = !current()
+    if (input.sessionLocked) return settle()
+
+    // Rust 与上锁共用锁。请求若抛错，再读实际保护方式确认结果。
     try {
-      bytes = await platform.vaultSnapshot()
+      await platform.vault.disableAppLock(pass)
+      input.switchOk = true
+      model.protection = 'device'
+      model.escapeAvailable = true
     } catch {
-      bytes = null
-    }
-    if (!bytes || bytes.length === 0) {
-      input.saveOutcome = 'error'
-      return settle()
-    }
-    // ③ 落盘。只有 'saved' 算拿到；'requested' 是下载兜底、确认不了落盘，同样不算（src/save.ts:110-118）。
-    fileName = `localotp-first-backup-${todayStamp()}.lotp`
-    input.saveOutcome = await saveBinaryFileUI(fileName, 'application/octet-stream', bytes)
-    if (input.saveOutcome === 'saved') {
-      platform.markBackup()
-      const line = $('backup-status')
-      if (line) line.textContent = backupStatusText()
-    }
-    // ④ 只有快照真落盘了才切免口令
-    if (input.saveOutcome === 'saved') {
-      if (!sessionIsCurrent(epoch) || model.view !== 'app') {
-        input.sessionLocked = true
-        return settle()
-      }
-      measured = await readVaultReality()
-      try {
-        await platform.vault.disableAppLock(pass)
-        input.switchOk = true
-      } catch {
-        input.switchOk = false
-      }
-      const after = await readVaultReality()
-      if (after) {
-        measured = after
-        // IPC 抛错但切换已落地的窄缝：对用户报现实，不报假失败（此时快照已在 ③ 确认落盘）
-        if (after.protection === 'device') input.switchOk = true
+      const status = await platform.vault.status().catch(() => null)
+      if (status?.exists) {
+        applyVaultProtectionStatus(status)
+        input.switchOk = status.protection === 'device'
       }
     }
     return settle()
   } finally {
     changingProtection = null
+    if (model.view === 'locked') renderLocked()
   }
 }
 
 function openDeviceGate(candidate: VaultPayload, done: (outcome: DeviceGateOutcome) => void): void {
   const dialog = el('dialog', {
-    class: 'device-gate-cover', id: DEVICE_GATE_ID, 'aria-label': '这台设备还没有逃生凭证',
-    // 硬确认：Esc 与点遮罩都不许绕过，只有下面三个显式出口能结束它
+    class: 'device-gate-cover', id: DEVICE_GATE_ID, 'aria-label': '选择如何保护保管库',
     oncancel: (ev: Event) => ev.preventDefault(),
   }) as HTMLDialogElement
   document.body.appendChild(dialog)
-  const finish = (outcome: DeviceGateOutcome): void => {
+  let started = false
+  let cancelled = false
+  let stopWaiting: (() => void) | null = null
+  const dismiss = (): void => {
     dialog.close()
     dialog.remove()
+  }
+  const finish = (outcome: DeviceGateOutcome): void => {
+    dismiss()
+    cancelDeviceVaultGate = null
     done(outcome)
+  }
+  cancelDeviceVaultGate = () => {
+    cancelled = true
+    dismiss()
+    stopWaiting?.()
+    if (!started) finish('nothing-written')
   }
   const paint = (nodes: Node[]): void => {
     clear(dialog)
     for (const n of nodes) dialog.appendChild(n)
   }
+  const chooseBackup = (name: string, bytes: Uint8Array): Promise<SaveResult | null> => new Promise((resolve, reject) => {
+    const select = (result: SaveResult | null): void => {
+      stopWaiting = null
+      resolve(result)
+    }
+    stopWaiting = () => select(null)
+    const save = el('button', { id: 'first-backup-save', class: 'btn primary', type: 'button' },
+      '选择位置并保存备份') as HTMLButtonElement
+    const keep = el('button', { id: 'first-backup-keep-password', class: 'btn', type: 'button', onclick: () => select(null) },
+      '保留主口令模式') as HTMLButtonElement
+    save.onclick = () => {
+      save.disabled = keep.disabled = true
+      void saveBinaryFileUI(name, 'application/octet-stream', bytes).then(select, reject)
+    }
+    paint([
+      el('h2', {}, '备份已准备好'),
+      el('p', {}, '首次保存的内容已由主口令保护。请选一个能在换机时找到的位置，保存加密备份。'),
+      el('p', {}, '保存成功后，这台电脑可以免口令打开。以后恢复备份时仍需要刚才设置的口令。'),
+      el('div', { class: 'actions' }, keep, save),
+    ])
+    save.focus()
+  })
   const paintPass = (wantDevice: boolean): void => {
-    const master = passwordField('主口令（同时是这份快照的备份口令）', '至少 8 位')
-    const confirm = passwordField('确认主口令', '再输一遍')
+    const master = passwordField(wantDevice ? '主口令（也用于打开这份备份）' : '主口令', '至少 8 位',
+      { autocomplete: AUTOCOMPLETE_NEW })
+    const confirm = passwordField('确认主口令', '再输一遍', { autocomplete: AUTOCOMPLETE_NEW })
     const msg = msgSlot()
     const back = el('button', { class: 'btn', type: 'button' }, '返回') as HTMLButtonElement
-    const go = el('button', { class: 'btn primary', type: 'button' }, wantDevice ? '导出备份并启用免口令' : '用主口令建库') as HTMLButtonElement
-    let busy = false
+    const go = el('button', { id: 'device-gate-prepare', class: 'btn primary', type: 'submit' },
+      wantDevice ? '准备备份' : '用主口令建库') as HTMLButtonElement
     back.onclick = () => {
       master.input.value = ''
       confirm.input.value = ''
       paintExplain()
     }
-    go.onclick = () => {
-      if (busy) return
+    const submit = (event: Event): void => {
+      event.preventDefault()
+      if (started) return
       const bad = validatePassphrase(master.input.value, confirm.input.value)
       if (bad) {
         msg.className = 'msg err'
@@ -1308,64 +1333,51 @@ function openDeviceGate(candidate: VaultPayload, done: (outcome: DeviceGateOutco
         return
       }
       const pass = master.input.value
-      // 用完立刻抹掉输入框（铁律②：口令不在 DOM 里等截图）
       master.input.value = ''
       confirm.input.value = ''
-      busy = true
+      started = true
       back.disabled = true
       go.disabled = true
-      go.textContent = wantDevice ? '正在导出备份…' : '正在加密…'
-      void runDeviceVaultInit(candidate, pass, wantDevice).then(finish, (err: unknown) => {
-        toast(`建库没能完成：${err instanceof Error ? err.message : String(err)}`, 'err')
+      go.textContent = '正在加密…'
+      void runDeviceVaultInit(candidate, pass, wantDevice, chooseBackup, () => cancelled).then(finish, () => {
+        if (!cancelled) toast('未能完成保管库设置，请重新打开应用核对。', 'err')
         finish('nothing-written')
       })
     }
     paint([
+      el('h2', {}, wantDevice ? '设置备份口令' : '设置主口令'),
       el('p', {}, wantDevice
-        ? '三步都在这台机器上完成：用这个口令建库 → 立刻导出一份 .lotp 快照 → 只有确认落盘，才把这台设备切成免口令。中途取消或失败，就停在「每次都要输主口令」。'
-        : '用主口令建立保管库：每次打开都要输它。主口令无法找回，但它本身就是你的逃生凭证。'),
-      master.node, confirm.node, msg,
-      el('div', { class: 'actions' }, back, go),
+        ? '先用这个口令保护本机保管库，然后选择备份位置。'
+        : '以后打开保管库时需要输入主口令。请记好，忘记后无法找回。'),
+      el('form', { onsubmit: submit }, master.node, confirm.node, msg, el('div', { class: 'actions' }, back, go)),
     ])
     master.input.focus()
   }
   const paintExplain = (): void => {
     paint([
-      el('h2', {}, '这台设备的库还没有逃生凭证'),
-      el('p', {}, el('strong', {}, '免口令的库只能在当前这个 Windows 账户里打开。'), '换机、重装、账户损坏时没有任何找回通道 —— 唯一出路是你自己导出的 .lotp 快照和它的口令。'),
-      el('p', {}, '所以在启用免口令之前，必须先拿到这份快照（口令至少 8 位，忘了没人能帮你找回）。不想导就改用主口令：每次打开都要输，钥匙一直在你自己手里。'),
+      el('h2', {}, '选择如何保护保管库'),
+      el('p', {}, '免口令只能在当前 Windows 账户使用。先保存一份带口令的加密备份，换机或重装后可以用它恢复。'),
+      el('p', {}, '也可以使用主口令，每次打开应用时输入。'),
       el('div', { class: 'actions' },
-        el('button', { class: 'btn', type: 'button', onclick: () => {
-          toast('没建库，也没写盘；你填的还在表单里。', 'warn')
+        el('button', { id: 'device-gate-later', class: 'btn', type: 'button', onclick: () => {
+          toast('保管库尚未建立，输入仍在当前表单。', 'warn')
           finish('nothing-written')
         } }, '先不建库'),
-        el('button', { class: 'btn', type: 'button', onclick: () => paintPass(false) }, '改用主口令'),
-        el('button', { class: 'btn primary', type: 'button', onclick: () => paintPass(true) }, '设口令并导出第一份备份'),
+        el('button', { id: 'device-gate-password', class: 'btn', type: 'button', onclick: () => paintPass(false) }, '使用主口令'),
+        el('button', { id: 'device-gate-backup', class: 'btn primary', type: 'button', onclick: () => paintPass(true) }, '备份后启用免口令'),
       ),
     ])
   }
-  dialog.showModal()
   paintExplain()
+  dialog.showModal()
 }
 
-/**
- * 闸门的唯一入口。调用方 await 它拿结局：`'nothing-written'` 就保持原状（表单不关、候选不写库），
- * 否则库已经在盘上了，调用方照原路径重跑一次普通保存即可 —— 闸门不复用 firstMaster、
- * 不碰 pendingDraft，因此不会有「死表单」，也不会吃掉调用方半张面板。
- */
 function requestDeviceVaultInit(candidate: VaultPayload): Promise<DeviceGateOutcome> {
   if (!needsDeviceVaultGate({ kind: platform.kind, vaultExists: model.vaultExists, protection: model.protection })) {
     return Promise.resolve('nothing-written')
   }
-  // 幂等：闸门只许一张。第二张不弹（第二次点〔加入保管库〕会重新走到这里）
-  if (deviceGateBusy || document.getElementById(DEVICE_GATE_ID)) return Promise.resolve('nothing-written')
-  deviceGateBusy = true
-  return new Promise<DeviceGateOutcome>((resolve) => {
-    openDeviceGate(candidate, (outcome) => {
-      deviceGateBusy = false
-      resolve(outcome)
-    })
-  })
+  if (cancelDeviceVaultGate) return Promise.resolve('nothing-written')
+  return new Promise<DeviceGateOutcome>((resolve) => openDeviceGate(candidate, resolve))
 }
 
 type PersistOpts = { silent?: boolean; rerender?: boolean; createDevice?: boolean }
@@ -1630,6 +1642,7 @@ function doLock(): void {
   if (model.view !== 'app') return
   if (changingProtection === 'password' && model.protection === 'device') lockAfterEnable = true
   if (!model.vaultExists || model.protection === 'device') return
+  cancelDeviceVaultGate?.()
   if (accountDraftWriter.dirty()) {
     if ($('draft-lock-pending')) return
     const status = el('p', { role: 'status' }, '正在保存草稿并上锁…')
@@ -2105,6 +2118,7 @@ function flushAccountDraft(): Promise<boolean> {
 }
 
 async function finishPendingWork(): Promise<boolean> {
+  cancelDeviceVaultGate?.()
   while (writesInFlight || savingAccount || changingProtection || savingSettings || firstMasterBusy ||
     (model.sheet?.kind === 'restoreSnapshot' && model.sheet.busy)) {
     await new Promise((resolve) => setTimeout(resolve, 25))
@@ -2346,7 +2360,7 @@ function sheetAdd(entry: TotpEntry | null, openRecovery = false): HTMLElement {
               const ok = await commitCandidate({ ...withoutAccountDraft(model.payload), entries: [...model.payload.entries, made] }, updatePreview)
               if (ok) {
                 closeDialog()
-                toast(model.vaultExists ? '账号已添加' : '账号已暂存，刷新后清除')
+                if (ok === 'saved') toast(model.vaultExists ? '账号已添加' : '账号已暂存，刷新后清除')
               }
             }
           } finally { savingAccount = false; form.inert = false }
@@ -2557,10 +2571,8 @@ function sheetSettings(): HTMLElement {
           const candidate = { ...model.payload, settings: next }
           let r = await persistDetailed(candidate, { createDevice: true })
           if (r === 'needs-backup') {
-            // 第一次落库在设置面板上同样要过强制备份闸门；闸门建好库之后照原路径重跑，
-            // 让下面这些 OS 副作用（托盘/热键/注册表自启）继续由这个面板负责，不在闸门里另写一套。
             const gate = await requestDeviceVaultInit(candidate)
-            r = gate === 'nothing-written' ? 'failed' : await persistDetailed(candidate)
+            r = gate === 'nothing-written' ? 'failed' : 'saved'
           }
           if (r !== 'saved') return
           const showErr = (text: string): void => {
@@ -2595,6 +2607,10 @@ function sheetSettings(): HTMLElement {
           }
           // （desired !== stored 时 decideAutostartPush 必然回 'write'，不存在"要求改了却被
           //  跳过"的分支；待补记账只在尝试失败时留下 —— 两条路径都有纯单测兜着）
+          if (!save.isConnected) {
+            if (faults.length > 0) toast(`设置已保存，${faults.join('。')}。解锁后可重新保存设置以重试。`, 'err')
+            return
+          }
           if (faults.length > 0) {
             showErr(
               `设置已写入保管库，但${faults.join('；')}。` +
@@ -2757,6 +2773,8 @@ function sheetAppLock(enable: boolean): HTMLElement {
         }
         model.protection = enable ? 'password' : 'device'
         model.vaultExists = true
+        model.escapeAvailable = !enable
+        model.orphanDeviceKey = false
         if (!current()) {
           if (model.view === 'locked') renderLocked()
           return
@@ -2764,7 +2782,7 @@ function sheetAppLock(enable: boolean): HTMLElement {
         if (enable && lockAfterEnable) { doLock(); return }
         teardownDialogImmediately()
         renderAll()
-        toast(enable ? '应用锁已开启' : '应用锁已关闭，下次将自动打开', 'ok')
+        toast(enable ? '应用锁已开启' : '应用锁已关闭。已保留本机恢复副本 vault.escape.lotp，请保留刚才所用的主口令。', 'ok')
       } catch (err) {
         if (current()) { msg.textContent = describeUnlockError(err); master.input.focus() }
       } finally {
@@ -2775,7 +2793,7 @@ function sheetAppLock(enable: boolean): HTMLElement {
     })()
   } }, master.node, confirm?.node, msg)
   return dialogShell(title, enable ? '以后打开或解锁保管库需要主口令。主口令无法找回。'
-    : '关闭后可直接取码。已有备份仍使用原备份口令。',
+    : '关闭后可直接取码。应用会保存关闭时的口令版保管库，以后可用当前主口令打开这份副本。已有备份仍使用各自的口令。',
     form, el('div', { class: 'actions' }, cancel, submit))
 }
 
@@ -3015,7 +3033,7 @@ async function withModalGate<T>(run: () => Promise<T>): Promise<T> {
 
 /** 原生保存框的真实签名（lib.dom 没有这段类型，按用到的一层声明）。 */
 type FsWritableLike = { write: (data: Blob) => Promise<void>; close: () => Promise<void> }
-type FsHandleLike = { createWritable: () => Promise<FsWritableLike> }
+type FsHandleLike = { readonly name?: string; createWritable: () => Promise<FsWritableLike> }
 type FsPickerLike = (options: SavePickerOptions) => Promise<FsHandleLike>
 
 function nativeSavePicker(): FsPickerLike | null {
@@ -3047,6 +3065,7 @@ function savePorts(): SavePorts {
       ? async (options: SavePickerOptions): Promise<SaveFileHandle> => {
           const handle = await picker(options)
           return {
+            name: handle.name,
             createWritable: async (): Promise<SaveWritable> => {
               const stream = await handle.createWritable()
               return {
@@ -3074,12 +3093,12 @@ function savePorts(): SavePorts {
  * 兜底。返回值只在 picker 走完 close() 时才是 'saved'；兜底路径是 'requested'，
  * 调用方必须按 `saveOutcomeText` 的文案说人话，不许把「已触发下载」讲成「已保存」。
  */
-async function saveTextFile(name: string, mime: string, text: string): Promise<SaveOutcome> {
+async function saveTextFile(name: string, mime: string, text: string): Promise<SaveResult> {
   return await withModalGate(() => saveTextFileCore(name, mime, text, savePorts()))
 }
 
 /** 完整 .lotp 密文快照落盘：与文本同一套三态，只有 'saved' 才算真的备份成功。 */
-async function saveBinaryFileUI(name: string, mime: string, bytes: Uint8Array): Promise<SaveOutcome> {
+async function saveBinaryFileUI(name: string, mime: string, bytes: Uint8Array): Promise<SaveResult> {
   return await withModalGate(() => saveBinaryFileCore(name, mime, bytes, savePorts()))
 }
 
@@ -3140,17 +3159,17 @@ async function exportSnapshot(master?: string): Promise<void> {
       return
     }
     const name = `localotp-backup-${todayStamp()}.lotp`
-    const outcome = await saveBinaryFileUI(name, 'application/octet-stream', bytes)
+    const result = await saveBinaryFileUI(name, 'application/octet-stream', bytes)
     if (!sessionIsCurrent(epoch)) return
-    const copy = saveOutcomeText(outcome, name)
-    if (copy) toast(copy, outcome === 'saved' ? 'ok' : 'warn')
+    const copy = saveOutcomeText(result)
+    if (copy) toast(copy, result.outcome === 'saved' ? 'ok' : 'warn')
     // 只有 picker 真正 close() 成功才记时间戳；下载兜底确认不了落盘，绝不谎报「已备份」。
-    if (outcome === 'saved') {
+    if (result.outcome === 'saved') {
       platform.markBackup()
       const line = $('backup-status')
       if (line) line.textContent = backupStatusText()
     }
-    finished = outcome !== 'cancelled'
+    finished = result.outcome !== 'cancelled'
   } catch (err) {
     if (sessionIsCurrent(epoch)) toast(`导出失败：${err instanceof Error ? err.message : String(err)}`, 'err')
   } finally {
@@ -3252,6 +3271,10 @@ function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>
           if (search) search.value = ''
           model.payload = payload
           model.vaultExists = true
+          if (!existing) {
+            model.escapeAvailable = false
+            model.orphanDeviceKey = false
+          }
           model.lastActivity = Date.now()
           const restoredEpoch = sessionEpoch
           let shellFaults: string[] = []
@@ -3797,7 +3820,7 @@ function showImportPreview(stage: HTMLElement, parsed: { candidates: ImportCandi
         const ok = await commitCandidate({ ...model.payload, entries: [...model.payload.entries, ...chosen] })
         if (ok) {
           closeDialog()
-          toast(
+          if (ok === 'saved') toast(
             `已并入 ${chosen.length} 条${skipped > 0 ? `（另有 ${skipped} 条未勾选/被拒收，未并入）` : ''}${model.vaultExists ? '（写回加密库）' : '（仅内存演示，不会落盘）'}`,
             'ok',
           )
@@ -3956,8 +3979,8 @@ function showAegisConfirm(stage: HTMLElement, build: Extract<AegisDbBuild, { ok:
         try {
           const container = await platform.aegis.encryptVault(JSON.stringify(dbJson), passphrase)
           const name = `aegis-backup-${todayStamp()}.json`
-          const outcome = await saveTextFile(name, 'application/json', container)
-          const copy = saveOutcomeText(outcome, name)
+          const result = await saveTextFile(name, 'application/json', container)
+          const copy = saveOutcomeText(result)
           const retry = (): void => {
             btn.disabled = gate()
             btn.textContent = '加密并保存…'
@@ -3968,7 +3991,7 @@ function showAegisConfirm(stage: HTMLElement, build: Extract<AegisDbBuild, { ok:
             retry()
             return
           }
-          if (outcome !== 'saved') {
+          if (result.outcome !== 'saved') {
             msg.className = 'msg warn'
             msg.textContent = copy
             retry()
@@ -4125,11 +4148,11 @@ function sheetExportMigration(): HTMLElement {
     () =>
       void (async () => {
         const name = `otpauth-migration-${todayStamp()}.txt`
-        const outcome = await saveTextFile(name, 'text/plain', `${res.uri}\n`)
-        const copy = saveOutcomeText(outcome, name)
+        const result = await saveTextFile(name, 'text/plain', `${res.uri}\n`)
+        const copy = saveOutcomeText(result)
         // 取消就静默留在对话框里；兜底下载只报「已触发」，措辞跟着判定走，不冒充落盘确认
         if (copy === null) return
-        toast(`${copy} —— 内容是未加密种子，按口令同等级对待`, outcome === 'saved' ? 'ok' : 'warn')
+        toast(`${copy} —— 内容是未加密种子，按口令同等级对待`, result.outcome === 'saved' ? 'ok' : 'warn')
       })(),
   )
   return dialog
@@ -4186,8 +4209,8 @@ function sheetExportPlain(): HTMLElement {
     () =>
       void (async () => {
         const name = `aegis-plain-backup-${todayStamp()}.json`
-        const outcome = await saveTextFile(name, 'application/json', buildAegisPlainFile(build.dbJson))
-        const copy = saveOutcomeText(outcome, name)
+        const result = await saveTextFile(name, 'application/json', buildAegisPlainFile(build.dbJson))
+        const copy = saveOutcomeText(result)
         const retry = (): void => {
           btn.disabled = gate()
           btn.textContent = '保存明文文件…'
@@ -4196,7 +4219,7 @@ function sheetExportPlain(): HTMLElement {
           retry()
           return
         }
-        if (outcome !== 'saved') {
+        if (result.outcome !== 'saved') {
           msg.className = 'msg warn'
           msg.textContent = copy
           retry()
@@ -4220,7 +4243,7 @@ function renderLocked(): void {
   const pwField = $('lk-pw')?.closest<HTMLElement>('.field-block')
   if (pwField) pwField.hidden = device
   const lead = $('lock-lead')
-  if (lead) lead.textContent = device ? '请在建立保管库的原设备重试。'
+  if (lead) lead.textContent = device ? '请使用建立保管库时的 Windows 账户重试。'
     : changedMasterWhileLocked ? '主口令已更换，请使用新主口令解锁。' : '主口令只在本机用于解开保管库，不会上传，也不会保存到任何文件。'
   const err = $('lk-err')
   // 错误槽位常驻占位（CSS min-height）：报错不把「解锁」按钮顶下去；空文本不进 innerText
@@ -4229,6 +4252,33 @@ function renderLocked(): void {
   if (btn) {
     btn.disabled = changingProtection === 'rekey'
     btn.textContent = btn.disabled ? '正在完成改密…' : device ? '重新打开' : '解锁'
+  }
+  const recovery = $('lock-recovery')
+  if (recovery) {
+    const visible = device && model.unlockError !== null
+    recovery.hidden = !visible
+    clear(recovery)
+    if (visible) {
+      const hasCopy = model.escapeAvailable === true
+      const note = hasCopy
+        ? '找到了本机恢复副本 vault.escape.lotp。副本只包含关闭应用锁时的数据，打开需要当时的主口令。'
+        : model.escapeAvailable === false
+          ? '未检测到结构完整的本机恢复副本。可以用另存的加密快照和对应口令恢复。'
+          : '暂时无法检查本机恢复副本。可以用另存的加密快照和对应口令恢复。'
+      recovery.append(
+        el('p', {}, note),
+        el('details', { class: 'diag' }, el('summary', {}, '查看恢复步骤'),
+          el('ol', {},
+            el('li', {}, '在下方查看库文件位置，再完全退出应用。如果应用还在托盘里，从托盘菜单选择「退出」。'),
+            el('li', {}, '将包含库文件的整个目录移到安全位置保留。'),
+            el('li', {}, hasCopy
+              ? '在原路径重新建一个空目录，将保留的 vault.escape.lotp 复制进去并命名为 vault.lotp。重开应用，用关闭应用锁时的主口令解锁。'
+              : '重开应用，在空列表点「从备份恢复」，选择加密快照并输入这份快照的口令。'),
+          ),
+          hasCopy ? el('p', {}, '有更新的加密快照时，移走原目录后直接重开应用，从空列表点「从备份恢复」。') : null,
+        ),
+      )
+    }
   }
   void platform.vaultPath().then((p) => {
     const node = $('lock-path')
@@ -4358,8 +4408,7 @@ async function boot(): Promise<void> {
     await platform.shell.onHidden(lockWhenBackgrounded)
     await platform.shell.onExitRequested(finishPendingWork)
     const [status, label] = await Promise.all([platform.vault.status(), platform.kdfLabel()])
-    model.protection = status.protection ?? 'password'
-    model.deviceAvailable = status.deviceAvailable === true
+    applyVaultProtectionStatus(status)
     kdfText = label
     model.clock = await platform.clock.load()
     model.unlockError = null
@@ -4388,7 +4437,9 @@ async function boot(): Promise<void> {
       showView('locked')
     }
   } catch (err) {
-    model.unlockError = `打不开保管库：${err instanceof Error ? err.message : String(err)}`
+    model.unlockError = model.protection === 'device' && model.vaultExists
+      ? '当前 Windows 账户无法打开这份保管库。'
+      : `打不开保管库：${err instanceof Error ? err.message : String(err)}`
     showView('locked')
   }
   startLoops()

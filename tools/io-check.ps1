@@ -26,6 +26,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'window-fixtures.ps1')
+$fixtureVault = $null
 $script:ws = $null
 $script:id = 0
 $script:failures = 0
@@ -63,7 +65,6 @@ function Try-Connect {
 function Launch-DevExe {
   $exe = Join-Path $root 'src-tauri\target\debug\localotp.exe'
   if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
-  Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
   $env:LOCALOTP_VAULT_DIR = $VaultDir
   $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $VaultDir 'webview-test'
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
@@ -231,6 +232,7 @@ function Check-ExportSummary([string]$label, [int]$included, [int]$withRecovery)
 # 先收掉自己拉起的 exe 与 dev server 再终止 —— 别把停在错误页的破窗留在用户屏幕上。
 # break 让异常继续传播、脚本以非零码退出；不写 continue，免得从抛错处的下一句继续跑。
 function Cleanup-AfterRun {
+  if ($script:ws) { $script:ws.Dispose(); $script:ws = $null }
   if ($script:launched -and -not $Keep) {
     try { Stop-Process -Id $script:launched.Id -Force -ErrorAction SilentlyContinue } catch { }
     Write-Output "已收掉自己拉起的实例"
@@ -239,6 +241,7 @@ function Cleanup-AfterRun {
     if (-not $script:devProc.HasExited) { & taskkill /T /F /PID $script:devProc.Id 2>&1 | Out-Null }
     Write-Output "已收掉自己拉起的 dev server"
   }
+  if (-not $Keep) { Remove-WindowFixtureVault $fixtureVault }
 }
 trap { Write-Output ''; Write-Output '==== 异常中断：已清理现场 ===='; Cleanup-AfterRun; break }
 
@@ -250,6 +253,8 @@ if ($existing) { Write-Output "✗ 已有 localotp 实例（pid $($existing.Id -
 $cdpBusy = $false
 try { $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -TimeoutSec 2; $cdpBusy = $true } catch { }
 if ($cdpBusy) { Write-Output "✗ CDP 端口 $Port 已被占用，未跑；请换 -Port 或隔离现有实例。"; exit 2 }
+$fixtureVault = New-WindowFixtureVault $VaultDir
+$VaultDir = $fixtureVault.Path
 Connect
 
 Write-Output ''
@@ -258,6 +263,7 @@ Write-Output '[0] 干净会话 + 文件/保存对话框 shim'
 [void](Cdp 'Page.reload' @{ ignoreCache = $true })
 Start-Sleep -Seconds 3
 Check '应用就绪' (WaitFor "!!document.getElementById('btn-add')" 25 'btn-add') ''
+Assert-WindowFixtureVault $VaultDir
 # 能力检查必须发生在安装 showSaveFilePicker shim 之前，否则只是自证 shim。
 $nativePicker = [string](Eval "typeof window.showSaveFilePicker")
 Check 'WebView2 原生 showSaveFilePicker 可用' ($nativePicker -eq 'function') "typeof=$nativePicker"
@@ -385,7 +391,10 @@ Check '选文件、解密与预览仍未创建 Windows 库' ((-not (Test-Path -L
 $merge = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
 Write-Output "    $merge"
 Check '并入被触发' ($merge -like 'CLICKED:*') $merge
-Check '首次确认并入直接完成保存并关闭预览' (WaitFor "!document.querySelector('.dialog')" 90 '关闭导入预览') ''
+Initialize-WindowFixtureGate 'io-check-first-backup-7654'
+$initialSnapshot = Join-Path $VaultDir 'first-backup-fixture.lotp'
+Save-WindowFixtureBackup $initialSnapshot
+Check '首次并入先写出口令快照，再完成保存和关闭预览' ((Test-Path -LiteralPath $initialSnapshot -PathType Leaf) -and (WaitFor "!document.querySelector('.dialog')" 90 '关闭导入预览')) ''
 Check '首次导入已落盘且当前 Windows 用户可直接打开' ((Test-Path -LiteralPath (Join-Path $VaultDir 'vault.lotp')) -and ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.state==='unlocked' && s.protection==='device')"))) ''
 $after = CardCount
 Check '库里正好多出一条' ($after -eq ($before + 1)) "before=$before after=$after"

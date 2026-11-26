@@ -10,13 +10,14 @@ import { createMemoryBackend, createMemorySidecar, unlockErrorKind, type VaultBa
 
 const LONG = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 const makeBackend = (): VaultBackend => createMemoryBackend()
+const noDiskRecovery = { escapeAvailable: false, orphanDeviceKey: false }
 
 const kindOf = async (p: Promise<unknown>): Promise<string> =>
   p.then(() => 'no-error', (err: unknown) => unlockErrorKind(err))
 
 describe('首启（用户要求：里面不包含任何东西）', () => {
   it('空目录状态下 status.exists = false', async () => {
-    expect(await makeBackend().status()).toEqual({ exists: false, state: 'absent', formatVersion: null, protection: 'device', deviceAvailable: true })
+    expect(await makeBackend().status()).toEqual({ exists: false, state: 'absent', formatVersion: null, protection: 'device', deviceAvailable: true, ...noDiskRecovery })
   })
 
   it('init 之后是零条目库', async () => {
@@ -31,9 +32,9 @@ describe('首启（用户要求：里面不包含任何东西）', () => {
     const b = makeBackend()
     await b.init('pw1')
     await expect(b.init('pw2')).rejects.toThrow(/already exists/)
-    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1, protection: 'password', deviceAvailable: true })
+    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1, protection: 'password', deviceAvailable: true, ...noDiskRecovery })
     await b.lock()
-    expect(await b.status()).toEqual({ exists: true, state: 'locked', formatVersion: 1, protection: 'password', deviceAvailable: true })
+    expect(await b.status()).toEqual({ exists: true, state: 'locked', formatVersion: 1, protection: 'password', deviceAvailable: true, ...noDiskRecovery })
   })
 
   it('空主口令被拒（不给「无口令库」留后门）', async () => {
@@ -134,7 +135,7 @@ describe('首保存候选负载与恢复码契约', () => {
     await b.init('pw', candidate)
     candidate.entries[0]!.issuer = 'MUTATED'
     candidate.entries[0]!.recoveryCodes = 'MUTATED'
-    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1, protection: 'password', deviceAvailable: true })
+    expect(await b.status()).toEqual({ exists: true, state: 'unlocked', formatVersion: 1, protection: 'password', deviceAvailable: true, ...noDiskRecovery })
     expect(await b.read()).toEqual(expected)
     expect((await b.read()).entries[0]!.recoveryCodes).toBe('AbC-0001\nXyZ-0002')
   })
@@ -224,9 +225,8 @@ describe('Windows 设备保护与可选应用锁的契约', () => {
  *   / `escape_available_only_means_the_copy_is_structurally_intact`（:801）/ `a_stuck_escape_copy_is_reported_unavailable_once_the_vault_uses_a_password`（:750）
  *   / `password_init_quarantines_an_unreadable_orphan…`（:967）/ `a_blocked_quarantine_aborts_init…`（:1002）
  *   / `another_instance_never_sees_a_building_sidecar_as_an_orphan`（:1052）
- *   → **内存后端无对应物**（不落盘、没有副本文件、没有 DPAPI 侧车、没有跨进程锁）。这些是**文件层**的
- *   语义，靠 store_contract.rs 一份钉；本文件不假装覆盖，只用最后一条测试把「TS 侧还没有这两个字段」
- *   的缺口钉住，转给下一轮统一收口（见 notes）。
+ *   → 副本、隔离与跨进程锁只在文件后端发生，由 store_contract.rs 验证。内存后端使用相同状态形状，
+ *   两个文件状态字段始终为 false。
  */
 describe('存储层 P1/P2 的内存侧分界对拍', () => {
   const payloadFixture = (): ReturnType<typeof createEmptyPayload> => {
@@ -310,16 +310,13 @@ describe('存储层 P1/P2 的内存侧分界对拍', () => {
     expect((await viaDevice.status()).exists).toBe(true)
   })
 
-  it('逃生件 / 孤儿 sidecar 两个新字段在 TS 侧还没有对应物（钉住缺口，别让「双契约」悄悄变成单侧）', async () => {
+  it('内存后端报告两项恢复状态，但从不报告本机副本或孤儿密钥', async () => {
     const b = makeBackend()
+    expect(await b.status()).toMatchObject(noDiskRecovery)
     await b.initDevice(createEmptyPayload())
-    const s = await b.status()
-    // Rust 侧已经给了：store.rs:133 escape_available、store.rs:143 orphan_device_key。
-    // TS 侧还没有：src/core/vault.ts 的 VaultStatus 与 src/platform.ts 的 RustStatus 都没这两个字段，
-    // 内存后端也没有任何副本/侧车可以报告 ⇒ 界面此刻对「这台机器到底还有没有第二条路」是瞎的。
-    // 这条负向断言是故意钉的：谁补字段，谁就必须同时改两份契约测试（本文件 :19/:34/:36/:137 的
-    // toEqual 整体比较会跟着红 —— 那是提醒，不是回归）。
-    expect(Object.hasOwn(s, 'escapeAvailable')).toBe(false)
-    expect(Object.hasOwn(s, 'orphanDeviceKey')).toBe(false)
+    await b.enableAppLock('escape-phrase')
+    await b.disableAppLock('escape-phrase')
+    await b.lock()
+    expect(await b.status()).toMatchObject({ state: 'locked', protection: 'device', ...noDiskRecovery })
   })
 })

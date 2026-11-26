@@ -105,6 +105,8 @@ interface RustStatus {
   exists: boolean
   protection?: 'device' | 'password'
   device_available?: boolean
+  escape_available?: boolean
+  orphan_device_key?: boolean
   state: 'absent' | 'locked' | 'unlocked'
   format_version: number | null
 }
@@ -217,7 +219,8 @@ function tauriVault(): VaultBackend {
     async status(): Promise<VaultStatus> {
       const s = await ipc(() => invoke<RustStatus>('vault_status'))
       return { exists: s.exists, state: s.state, formatVersion: s.format_version,
-        protection: s.protection ?? 'password', deviceAvailable: s.device_available === true }
+        protection: s.protection ?? 'password', deviceAvailable: s.device_available === true,
+        escapeAvailable: s.escape_available === true, orphanDeviceKey: s.orphan_device_key === true }
     },
     async init(master: string, payload?: VaultPayload): Promise<void> {
       const body = initialPayload(payload ?? createEmptyPayload())
@@ -438,10 +441,12 @@ export function detectPlatform(): Platform {
         return toPayload(raw)
       },
       backupStamp() {
-        return localStorage.getItem(BACKUP_LS_KEY)
+        try { return localStorage.getItem(BACKUP_LS_KEY) } catch { return null }
       },
       markBackup() {
-        localStorage.setItem(BACKUP_LS_KEY, new Date().toISOString())
+        try { localStorage.setItem(BACKUP_LS_KEY, new Date().toISOString()) } catch {
+          // 备份已写入。浏览器的本机提醒无法保存时，继续使用真实的落盘结果。
+        }
       },
     }
   }

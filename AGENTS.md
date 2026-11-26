@@ -2,7 +2,7 @@
 
 **先读这一页，再读 [`HANDOFF.md`](./HANDOFF.md)**（状态、命令、踩坑表、验收对照）。`README.md` 是给用户看的能力与边界，`DESIGN.md` 是开工前的设计稿（已有两处被实现取代，别照它写代码）。
 
-本地 Windows 候选版为 **0.6.2**，交付安装版 EXE（NSIS）和免安装 EXE。已发布的 Windows x64 版本为 **0.5.0**。本地版使用统一的表盘钥匙图标，首次打开可按三步引导录入账号。当前 Windows 账户默认保护账号、设置和录入草稿，确认后账号才进入验证码列表。已有口令库沿用原口令。**第一次在这台机器上建立免口令（设备保护）库时，应用会先用主口令建成口令库、紧接着导出一份用它加密的完整 `.lotp` 快照，只有确认落盘才切换成免口令；用户拒绝就停在主口令模式，盘上不出现"未备份的免口令库"这个时刻。** 此后每次「关闭应用锁」还会把关闭前那一刻的口令版主库另存一份 `vault.escape.lotp` 作为逃生件 —— 它跟每次写入都轮换的断电回滚件 `vault.lotp.bak` 是两个不互相兼任的角色（`write_atomic` 永不触碰逃生件，逃生件只在关闭路径刷新）。**当前未接上的缺口**：Rust 已用 `Status.escape_available` / `Status.orphan_device_key` 如实报告这两件事，但 TS 侧还没读（见 HANDOFF 的 2026-11-26 节），界面既不说"有逃生件"也不说"旧设备密钥已被隔离重置"。验收记录和安装包校验值见 [HANDOFF.md](HANDOFF.md) 和 [CHANGELOG.md](CHANGELOG.md)。
+Windows x64 本地候选版为 **0.6.3**，交付 NSIS 安装版和免安装版 EXE。GitHub 已发布版本为 **0.5.0**。全新设备首次保存先建立口令库，只有用户确认将带口令的 `.lotp` 快照保存到磁盘后，才可切换到设备保护。从已验证的快照恢复可直接建库。关闭应用锁时保留 `vault.escape.lotp`，它记录关锁时点，普通写入仅轮换 `vault.lotp.bak`。界面根据保管层状态提示恢复副本和旧设备密钥处理方式。验收和产物校验值见 [HANDOFF.md](HANDOFF.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 为什么这个仓库规矩多
 
@@ -40,7 +40,7 @@ pnpm verify           # 环境自检 + 泄密扫描 + tsc + vite build + 前端�
 - `src/core/*.ts` **不 import 任何平台模块**（无 `@tauri-apps/*`，无对 `window` / `document` 的 ES import）。平台能力经 `globalThis` **可选探测并带降级**（`clipboard.ts` 的 navigator/document 兜底、`schema.ts` 的 `randomUUID` 兜底），时钟函数以参数注入、允许 `Date.now()` 作缺省。**已知硬依赖**：`core/hotp.ts:91` 的 `globalThis.crypto.subtle` 缺失即抛错且无注入口，出码主路径因此绑死 WebCrypto —— 手机端复用前必须先补注入或确认目标运行时有 polyfill。平台适配只准待在 `src/platform.ts`，UI 只准待在 `src/app.ts`。这是"二期手机端能复用内核"的前提。
 - **Rust 侧完全不懂条目语义**：IPC 收发的 payload 就是一个 JSON 字符串，schema 的权威定义只有 `src/core/schema.ts` 一处。别在 Rust 里加字段校验，会出现两边打架的口径。
 - **保管层契约测试有两份**并且语义一一对应：`tests/vault.test.ts`（内存后端）与 `src-tauri/crates/lotp-store/tests/store_contract.rs`（真文件）。换后端实现必须两份都绿。
-  - **已知例外（2026-11-26）**：逃生件 `vault.escape.lotp` 与孤儿 sidecar 隔离副本是**文件层**语义，内存后端不落盘、没有 `vault.device` 侧车，无从对应。`tests/vault.test.ts` 的「存储层 P1/P2 的内存侧分界对拍」块头逐条列出对不上的 Rust 用例，只用负向断言钉住「TS 侧还没有 `escapeAvailable` / `orphanDeviceKey` 这两个字段」；谁补字段，谁必须同时改两份测试 —— 那个文件的块头自己写明：补字段会让它几处整体 `toEqual` 比较跟着红，那是提醒而不是回归。
+  - 恢复副本和隔离件是文件层语义。内存后端固定报告 `escapeAvailable: false` 和 `orphanDeviceKey: false`，真实文件后端的检测、隔离和恢复由 Rust 契约覆盖。改动状态映射时，两份契约都要通过。
 - `scripts/selftest.mjs` 是**独立第二套实现**（node:crypto + 自带 Base32），不是被测代码的镜像。改算法只动一边，对拍立刻红 —— 这是刻意的，别把它改成 import 生产代码。
 - 出码路径**永不依赖网络**。校时失败只降级、只说实话，不弹阻塞对话框、不拒绝出码。
 - 格式变化必须**向后兼容**：`.lotp` 的 `version` 与 `clock.json` 的 `version` 一旦递增，旧文件还要能读或者明确报错，不许静默读错。

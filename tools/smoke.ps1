@@ -19,11 +19,14 @@ param(
   [string]$Master = 'smoke-主口令-1234',
   [string]$DemoSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', # RFC 6238 官方向量里的种子，不是任何真实站点的
   [string]$VaultDir = (Join-Path $env:TEMP 'lotp-smoke'),
+  [ValidateSet('Lock', 'Close')]
+  [string]$FirstBackupInterrupt,
   [switch]$Keep
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'owned-window.ps1')
+. (Join-Path $PSScriptRoot 'window-fixtures.ps1')
 $script:failures = 0
 $script:ws = $null
 $script:id = 0
@@ -45,11 +48,10 @@ function Try-Connect {
 }
 
 function Launch-DevExe {
-  param([switch]$KeepVault)
   $exe = Join-Path $root 'src-tauri\target\debug\localotp.exe'
   if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
-  if (-not $KeepVault) { Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue }
   $env:LOCALOTP_VAULT_DIR = $VaultDir
+  $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $VaultDir 'webview-test'
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
   $script:launched = Start-Process -FilePath $exe -PassThru
   Write-Output "自己拉起 localotp.exe (pid $($script:launched.Id))，库目录 $VaultDir"
@@ -138,7 +140,7 @@ function Restart-DevExe([switch]$Graceful) {
   Check '重启前旧 PID 已真实退出' $oldExited "pid=$oldPid"
   Check '重启前 CDP 端口已关闭' $portClosed "port=$Port"
   if (-not $oldExited -or -not $portClosed) { throw '真实重启前置条件失败，拒绝复用旧实例' }
-  [void](Launch-DevExe -KeepVault)
+  [void](Launch-DevExe)
   $newPid = $script:launched.Id
   Check '真实重启使用同一 exe/库目录但 PID 不同' ($newPid -ne $oldPid) "old=$oldPid new=$newPid"
   for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Seconds 1; if (Try-Connect) { Bring-ToFront; return } }
@@ -318,14 +320,43 @@ if ($cdpBusy) {
   Write-Output "✗ CDP 端口 $Port 已被占用，未跑；请换 -Port 或隔离现有调试实例。"
   exit 2
 }
+$fixtureVault = New-WindowFixtureVault $VaultDir
+$VaultDir = $fixtureVault.Path
+$vaultFile = Join-Path $VaultDir 'vault.lotp'
+$orphanFile = Join-Path $VaultDir 'vault.device'
+$orphanBytes = [Text.Encoding]::ASCII.GetBytes('smoke: deliberately invalid DPAPI fixture')
+if (-not $FirstBackupInterrupt) { [IO.File]::WriteAllBytes($orphanFile, $orphanBytes) }
 try {
   Connect
   # 必须在 try 内：dev 服务器没跑时这里会 throw，finally 才能收掉自己拉起的实例
   Wait-DevPage
+  Assert-WindowFixtureVault $VaultDir
+  if ($FirstBackupInterrupt) {
+    [void](ClickFab)
+    if (-not (Wait-Dom "!!document.querySelector('.dialog input[type=text]')" 10)) { throw '录入测试弹窗未出现。' }
+    [void](TypeNth '.dialog input[type=text]' 0 '首份备份中断测试')
+    [void](TypeNth '.dialog textarea' 0 $DemoSecret)
+    [void](ClickText '加入保管库')
+    Initialize-WindowFixtureGate $Master
+    $beforeInterrupt = (Get-FileHash -LiteralPath $vaultFile).Hash
+    Check '等待首份备份时盘上已有可恢复的口令库' ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.protection==='password')")) ''
+    if ($FirstBackupInterrupt -eq 'Lock') {
+      [void](Eval "window.dispatchEvent(new KeyboardEvent('keydown',{key:'l',ctrlKey:true,bubbles:true})); true")
+      Check 'Ctrl+L 中断等待备份并进入锁屏' (Wait-Dom "!document.querySelector('#device-init-gate') && document.getElementById('view-locked')?.hidden===false" 20) ''
+    }
+    Restart-DevExe -Graceful
+    Check '关闭进程和重新打开保留口令库原字节及无设备凭据状态' (((Get-FileHash -LiteralPath $vaultFile).Hash -eq $beforeInterrupt) -and (-not (Test-Path -LiteralPath $orphanFile))) ''
+    Check '重新打开提示主口令解锁' (Wait-Dom "document.getElementById('view-locked')?.hidden===false" 25) ''
+    [void](TypeNth '.gate input[type=password]' 0 $Master)
+    [void](ClickText '^解锁$')
+    Check '用原主口令解锁保留已确认的首条账号' (Wait-Dom "document.getElementById('view-locked')?.hidden===true && document.querySelector('article .issuer')?.textContent==='首份备份中断测试'" 25) ''
+    if ($script:failures -gt 0) { throw '首次备份中断验收失败。' }
+    Write-Output "═══ 首次备份中断验收通过（$FirstBackupInterrupt）═══"
+    return
+  }
   Write-Output ("页面：" + (Eval 'location.href'))
   # ── 0. 复位：临时目录清空 + 刷新，让每一轮都从「首启」开始 ──
   [void](Eval "window.localStorage.clear(); 'ok'")
-  Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
   [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
   Start-Sleep -Seconds 2
 
@@ -346,33 +377,58 @@ try {
   [void](Wait-Dom "document.getElementById('view-main')?.hidden === false && document.activeElement?.id === 'main-title'" 10)
   Shot '01-empty'
 
-  # 半成品不会出现在账号列表。用窗口关闭请求赶在最后一笔输入的防抖计时器之前退出。
+  # 空库先确认再建；遇到不可解的旧设备凭据时给出提示，并在建库时保留隔离副本。
   $recovery = "AbC-0001`nXyZ-0002"
+  Check '1.7 空态说明检测到不可用的旧设备密钥' ([bool](Eval "Boolean(document.querySelector('#orphan-device-note')?.getClientRects().length)")) ''
   [void](Eval "document.querySelector('#btn-add-empty').focus(); 1")
   Press-Enter
   [void](Wait-Dom "!!document.querySelector('.dialog textarea')" 10)
   Check '2.1 录入表单只留四个业务字段' ([bool](Eval "document.querySelectorAll('.dialog input[type=text]').length===2 && document.querySelectorAll('.dialog textarea').length===2")) ''
-  [void](Eval "(async()=>{const m=await import('/src/platform.ts');m.__failNextVaultInitForTest();return true})()")
   [void](TypeNth '.dialog input[type=text]' 0 'RFC6238 演示')
-  Check '2.2 草稿写入故障留在原表单并可重试' (Wait-Dom "document.getElementById('retry-account-draft')?.hidden === false && document.querySelector('.dialog input[type=text]')?.value==='RFC6238 演示'" 12) ''
-  [void](Eval "document.getElementById('retry-account-draft').click(); 1")
-  Check '2.3 保存草稿时不向列表加入半成品' (Wait-Dom "document.querySelector('#account-draft-status')?.textContent.includes('已保存在本机') && !document.querySelector('article.entry')" 60) ''
+  Start-Sleep -Milliseconds 800
+  Check '2.2 空库录入不会自动落盘或加入列表' ((-not (Test-Path -LiteralPath $vaultFile)) -and [bool](Eval "!document.querySelector('article.entry') && document.querySelector('.dialog input[type=text]')?.value==='RFC6238 演示'")) ''
   [void](TypeNth '.dialog input[type=text]' 1 'vector@example.com')
   [void](TypeNth '.dialog textarea' 0 $DemoSecret)
-  [void](Wait-Dom "document.getElementById('account-draft-status')?.textContent.includes('已保存在本机')" 15)
+  [void](TypeNth '.dialog textarea' 1 $recovery)
+  [void](ClickText '加入保管库')
+  if (-not (Wait-WindowFixture "document.querySelector('#device-init-gate[open]')" 15)) { throw '首次加入账号未打开备份闸门。' }
+  Invoke-WindowFixtureButton '#device-gate-later'
+  Check '2.3 先不建库保留表单、无落盘、旧设备密钥未动' ((-not (Test-Path -LiteralPath $vaultFile)) -and (Test-Path -LiteralPath $orphanFile) -and [bool](Eval "!document.querySelector('#device-init-gate') && document.querySelector('.dialog input[type=text]')?.value==='RFC6238 演示' && !document.querySelector('article.entry')")) ''
+  [void](ClickText '加入保管库')
+  Initialize-WindowFixtureGate $Master
+  $cancelledSnapshot = Join-Path $VaultDir 'first-backup-fixture.lotp'
+  Save-WindowFixtureBackup $cancelledSnapshot -Cancel
+  Check '2.4 取消首份快照，保留账号与主口令保护' ((-not (Test-Path -LiteralPath $cancelledSnapshot)) -and (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1" 30) -and [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password' && s.exists)")) ''
+  $isolatedKeys = @(Get-ChildItem -LiteralPath $VaultDir -Filter 'vault.device.orphan-*.lotp' -File)
+  $orphanHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($orphanBytes))
+  Check '2.4b 旧设备密钥隔离原字节，无现用设备密钥' (($isolatedKeys.Count -eq 1) -and (-not (Test-Path -LiteralPath $orphanFile)) -and (Get-FileHash -LiteralPath $isolatedKeys[0].FullName).Hash -eq $orphanHash) ''
+  Restart-DevExe -Graceful
+  Check '2.5 取消首份快照后重启仍要求主口令' (Wait-Dom "document.getElementById('view-locked')?.hidden===false" 45) ''
+  [void](TypeNth '.gate input[type=password]' 0 $Master)
+  [void](ClickText '^解锁$')
+  Check '2.5b 首次主口令可以重新解锁并保留已确认账号' (Wait-Dom "document.querySelectorAll('article.entry').length===1 && document.getElementById('view-locked')?.hidden===true" 45) ''
+  [void](Eval "document.getElementById('btn-settings').click();1")
+  [void](Wait-Dom "!!document.getElementById('btn-disable-app-lock')" 10)
+  Invoke-WindowFixtureButton '#btn-disable-app-lock'
+  [void](TypeNth '#app-lock-form input[type=password]' 0 $Master)
+  [void](Eval "document.getElementById('app-lock-form').requestSubmit();1")
+  Check '2.5c 关闭应用锁后已有主口令版本作为逃生副本' ((Wait-Dom "!document.querySelector('.dialog')" 45) -and (Test-Path -LiteralPath (Join-Path $VaultDir 'vault.escape.lotp')) -and [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device' && s.escape_available)")) ''
+  [void](ClickFab)
+  [void](TypeNth '.dialog input[type=text]' 0 '待确认草稿')
+  [void](TypeNth '.dialog input[type=text]' 1 'draft@example.com')
+  [void](TypeNth '.dialog textarea' 0 $DemoSecret)
+  Check '2.5d 已建库后仅保存草稿，账号列表保持一条' (Wait-Dom "document.getElementById('account-draft-status')?.textContent.includes('已保存在本机') && document.querySelectorAll('article.entry').length===1" 15) ''
   # 暂时独占测试库模拟文件不可写。关窗遇到写入失败应保留原表单和最新输入。
-  $lockedFile = [IO.File]::Open((Join-Path $VaultDir 'vault.lotp'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+  $lockedFile = [IO.File]::Open($vaultFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
   try {
     [void](TypeNth '.dialog textarea' 1 $recovery)
     Request-OwnedClose
-    Check '2.3b 磁盘不可写时退出请求保留完整草稿窗口' (Wait-Dom "document.querySelector('.toast')?.textContent.includes('窗口已保留') && !document.getElementById('retry-account-draft')?.hidden && document.querySelectorAll('.dialog textarea')[1]?.value.includes('XyZ-0002')" 15) ''
+    Check '2.5e 磁盘不可写时退出请求保留完整草稿窗口' (Wait-Dom "document.querySelector('.toast')?.textContent.includes('窗口已保留') && !document.getElementById('retry-account-draft')?.hidden && document.querySelectorAll('.dialog textarea')[1]?.value.includes('XyZ-0002')" 15) ''
   } finally { $lockedFile.Dispose() }
   Restart-DevExe -Graceful
-  Check '2.4 正常退出重开，未确认的完整草稿回到录入表单' (Wait-Dom "document.querySelector('.dialog input[type=text]')?.value==='RFC6238 演示' && document.querySelectorAll('.dialog textarea')[1]?.value.includes('XyZ-0002') && !document.querySelector('article.entry')" 45) ''
-  [void](ClickText '加入保管库')
-  Check '2.5 确认后出现一个账号，无需另设主口令' (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length === 1" 30) ''
-  Restart-DevExe
-  Check '2.6 Windows 当前用户直接打开已保存账号，草稿已经移除' (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1 && document.querySelector('.issuer')?.textContent==='RFC6238 演示'" 45) ''
+  Check '2.6 正常退出重开，已有账号可用且未确认草稿回到录入表单' (Wait-Dom "document.querySelector('.dialog input[type=text]')?.value==='待确认草稿' && document.querySelectorAll('.dialog textarea')[1]?.value.includes('XyZ-0002') && document.querySelectorAll('article.entry').length===1" 45) ''
+  [void](ClickText '放弃草稿')
+  [void](Wait-Dom "!document.querySelector('.dialog')" 15)
   [void](Eval "window.dispatchEvent(new Event('blur'));1")
   Check '2.7 未启用应用锁时失焦不会拦住下次取码' ([bool](Eval "document.getElementById('view-locked').hidden && !document.getElementById('view-main').hidden")) ''
   [void](ClickFab)
@@ -396,6 +452,30 @@ try {
   [void](Eval "document.getElementById('app-lock-form').requestSubmit();1")
   Check '2.9 启用锁后账号仍可用' (Wait-Dom "!document.querySelector('.dialog') && !document.getElementById('view-main').hidden && !!document.querySelector('article.entry')" 45) ''
   [void](SetSettings '0' $false $true $defaultServers)
+  foreach ($tryAgain in $true, $false) {
+    [void](ClickFab)
+    [void](Wait-Dom "!!document.querySelector('.dialog input[type=text]')" 10)
+    $lockedFile = [IO.File]::Open($vaultFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    try {
+      [void](TypeNth '.dialog input[type=text]' 0 '锁屏存稿流程')
+      [void](Eval "window.dispatchEvent(new KeyboardEvent('keydown',{key:'l',ctrlKey:true,bubbles:true})); true")
+      if (-not (Wait-Dom "!!document.querySelector('#draft-lock-pending button.primary:not([hidden])')" 15)) { throw '未打开写盘故障的存稿上锁窗口。' }
+      Check '存稿失败时重试和立即丢弃两个出口都可用' ([bool](Eval "document.querySelectorAll('#draft-lock-pending button:not([hidden]):not([disabled])').length===2")) ''
+      if (-not $tryAgain) { Invoke-WindowFixtureButton '#draft-lock-pending button:not(.primary)' }
+    } finally { $lockedFile.Dispose() }
+    if ($tryAgain) { Invoke-WindowFixtureButton '#draft-lock-pending button.primary' }
+    Check '锁屏完成并同步擦除隐藏列表的验证码' (Wait-Dom "!document.querySelector('#draft-lock-pending') && document.getElementById('view-locked')?.hidden===false && [...document.querySelectorAll('#entries [data-code]')].every(n=>!/[0-9]/.test(n.textContent))" 30) ''
+    [void](TypeNth '.gate input[type=password]' 0 $Master)
+    [void](ClickText '^解锁$')
+    [void](Wait-Dom "document.getElementById('view-locked')?.hidden===true && document.querySelectorAll('article.entry').length===1" 45)
+    if ($tryAgain) {
+      Check '重试上锁成功，解锁后恢复刚保存的未确认草稿' (Wait-Dom "document.querySelector('.dialog input[type=text]')?.value==='锁屏存稿流程'" 15) ''
+      [void](ClickText '放弃草稿')
+      [void](Wait-Dom "!document.querySelector('.dialog')" 15)
+    } else {
+      Check '立即丢弃后解锁不恢复未落盘草稿，已经确认的账号仍保留' ([bool](Eval "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1")) ''
+    }
+  }
   Check '2.10 库文件真的落在临时目录' (Test-Path (Join-Path $VaultDir 'vault.lotp')) ''
   Check '2.11 建库无唯一临时文件残留' (-not [bool](Get-ChildItem $VaultDir -Filter '*.init-*' -ErrorAction SilentlyContinue)) ''
   $bytes = [IO.File]::ReadAllBytes((Join-Path $VaultDir 'vault.lotp'))
@@ -719,13 +799,13 @@ try {
       Wait-Process -Id $script:launched.Id -Timeout 10 -ErrorAction SilentlyContinue
     }
     Write-Output '（已收掉自己拉起的实例）'
-    if (-not $Keep) { Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue }
   }
   # 只收自己拉的 dev server（devOwned）；复用别人的不碰 —— 下一轮脚本还要用
   if ($script:devOwned -and $script:devProc -and -not $script:devProc.HasExited) {
     & taskkill /T /F /PID $script:devProc.Id 2>&1 | Out-Null
     Write-Output '（已收掉自己拉起的 dev server）'
   }
+  if (-not $Keep) { Remove-WindowFixtureVault $fixtureVault }
 }
 
 Write-Output ''

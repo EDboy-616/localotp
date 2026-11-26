@@ -10,7 +10,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
-import { isUserCancel, saveBinaryFile, saveOutcomeText, saveTextFile, type SaveOutcome, type SavePorts } from '../src/save.js'
+import { isUserCancel, saveBinaryFile, saveOutcomeText, saveTextFile, type SavePorts, type SaveResult } from '../src/save.js'
 
 /** 一个自造的假载荷：内容不是任何种子，只是用来验分支走向。 */
 const TEXT = '{"header":{"slots":[]},"db":"placeholder"}'
@@ -36,13 +36,16 @@ function recorder(opts: { picker?: SavePorts['picker'] }): Recorder {
 const abortError = (): Error & { name: string } => Object.assign(new Error('The user aborted a request.'), { name: 'AbortError' })
 
 describe('saveTextFile —— 三态判定', () => {
-  it('picker 走到 close() 成功 → saved，且不碰下载兜底', async () => {
+  it('picker 成功后返回用户选定的文件名，且不碰下载兜底', async () => {
     const write = vi.fn()
     const close = vi.fn()
+    const renamed = 'migration-ux.json'
     const r = recorder({
-      picker: async () => ({ createWritable: async () => ({ write, close }) }),
+      picker: async () => ({ name: renamed, createWritable: async () => ({ write, close }) }),
     })
-    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toBe('saved')
+    const result = await saveTextFile(NAME, MIME, TEXT, r.ports)
+    expect(result).toEqual({ outcome: 'saved', fileName: renamed })
+    expect(saveOutcomeText(result)).toBe(`已保存 ${renamed}`)
     expect(write).toHaveBeenCalledWith({ text: TEXT, mime: MIME })
     expect(close).toHaveBeenCalledTimes(1)
     expect(r.downloads).toEqual([])
@@ -50,7 +53,7 @@ describe('saveTextFile —— 三态判定', () => {
 
   it('picker 抛 AbortError → cancelled：既不写文件也不触发下载（用户取消不是失败）', async () => {
     const r = recorder({ picker: async () => { throw abortError() } })
-    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toBe('cancelled')
+    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toEqual({ outcome: 'cancelled' })
     expect(r.downloads).toEqual([])
   })
 
@@ -61,7 +64,7 @@ describe('saveTextFile —— 三态判定', () => {
         throw crossRealm
       }) as unknown as SavePorts['picker'],
     })
-    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toBe('cancelled')
+    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toEqual({ outcome: 'cancelled' })
     expect(r.downloads).toEqual([])
     expect(isUserCancel(crossRealm)).toBe(true)
     expect(isUserCancel(new Error('NotAllowedError'))).toBe(false)
@@ -75,14 +78,14 @@ describe('saveTextFile —— 三态判定', () => {
         throw Object.assign(new Error('The request is not allowed'), { name: 'NotAllowedError' })
       }) as unknown as SavePorts['picker'],
     })
-    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toBe('requested')
+    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toEqual({ outcome: 'requested', fileName: NAME })
     expect(r.downloads).toEqual([NAME])
   })
 
   it('没有 picker（浏览器模式 / 老内核）→ requested，绝不说 saved', async () => {
     for (const picker of [undefined, null, 'not-a-function' as unknown as SavePorts['picker']]) {
       const r = recorder({ picker })
-      await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toBe('requested')
+      await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toEqual({ outcome: 'requested', fileName: NAME })
       expect(r.downloads).toEqual([NAME])
     }
   })
@@ -97,7 +100,7 @@ describe('saveTextFile —— 三态判定', () => {
     ]
     for (const handle of cases) {
       const r = recorder({ picker: async () => handle as never })
-      await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toBe('requested')
+      await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toEqual({ outcome: 'requested', fileName: NAME })
       expect(r.downloads).toEqual([NAME])
     }
   })
@@ -113,7 +116,7 @@ describe('saveTextFile —— 三态判定', () => {
         }),
       }),
     })
-    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toBe('cancelled')
+    await expect(saveTextFile(NAME, MIME, TEXT, r.ports)).resolves.toEqual({ outcome: 'cancelled' })
     expect(r.downloads).toEqual([])
   })
 
@@ -129,15 +132,16 @@ describe('saveTextFile —— 三态判定', () => {
 
 describe('saveOutcomeText —— 文案不许越过判定', () => {
   it('saved 才说「已保存」', () => {
-    expect(saveOutcomeText('saved', NAME)).toBe(`已保存 ${NAME}`)
+    expect(saveOutcomeText({ outcome: 'saved', fileName: NAME })).toBe(`已保存 ${NAME}`)
+    expect(saveOutcomeText({ outcome: 'saved' })).toBe('已保存文件')
   })
 
   it('cancelled 静默（null）：用户自己按的取消不需要一句话，更不算成功', () => {
-    expect(saveOutcomeText('cancelled', NAME)).toBeNull()
+    expect(saveOutcomeText({ outcome: 'cancelled' })).toBeNull()
   })
 
   it('requested 只报「已触发下载，请在浏览器下载列表确认保存位置」，整条文案不出现「已保存」', () => {
-    const text = saveOutcomeText('requested', NAME) ?? ''
+    const text = saveOutcomeText({ outcome: 'requested', fileName: NAME }) ?? ''
     expect(text).toContain('已触发下载，请在浏览器下载列表确认保存位置')
     expect(text).toContain(NAME)
     expect(text).toContain('确认')
@@ -145,9 +149,9 @@ describe('saveOutcomeText —— 文案不许越过判定', () => {
   })
 
   it('三态文案互不重叠：只有 saved 那条含「已保存」（导出调用方据此决定是否关对话框）', () => {
-    const outcomes: SaveOutcome[] = ['saved', 'cancelled', 'requested']
-    const claiming = outcomes.filter((o) => (saveOutcomeText(o, NAME) ?? '').includes('已保存'))
-    expect(claiming).toEqual(['saved'])
+    const outcomes: SaveResult[] = [{ outcome: 'saved', fileName: NAME }, { outcome: 'cancelled' }, { outcome: 'requested', fileName: NAME }]
+    const claiming = outcomes.filter((result) => (saveOutcomeText(result) ?? '').includes('已保存'))
+    expect(claiming).toEqual([{ outcome: 'saved', fileName: NAME }])
   })
 })
 
@@ -161,9 +165,9 @@ describe('saveBinaryFile —— 完整 .lotp 密文快照', () => {
     const write = vi.fn()
     const close = vi.fn()
     const r = recorder({
-      picker: async () => ({ createWritable: async () => ({ write, close }) }),
+      picker: async () => ({ name: NAME, createWritable: async () => ({ write, close }) }),
     })
-    await expect(saveBinaryFile(NAME, MIME, BYTES, r.ports)).resolves.toBe('saved')
+    await expect(saveBinaryFile(NAME, MIME, BYTES, r.ports)).resolves.toEqual({ outcome: 'saved', fileName: NAME })
     expect(write).toHaveBeenCalledWith({ bytes: BYTES, mime: MIME })
     expect(close).toHaveBeenCalledTimes(1)
     expect(r.downloads).toEqual([])
@@ -172,14 +176,14 @@ describe('saveBinaryFile —— 完整 .lotp 密文快照', () => {
   it('没有 picker（下载兜底）→ requested，且兜底收到的是同一份字节', async () => {
     const seen: unknown[] = []
     const ports: SavePorts = { download: (_n, _m, data) => { seen.push(data) } }
-    await expect(saveBinaryFile(NAME, MIME, BYTES, ports)).resolves.toBe('requested')
+    await expect(saveBinaryFile(NAME, MIME, BYTES, ports)).resolves.toEqual({ outcome: 'requested', fileName: NAME })
     expect(seen[0]).toBe(BYTES)
   })
 
   it('用户取消 → cancelled：既不写文件也不触发下载，绝不谎报已备份', async () => {
     const r = recorder({ picker: async () => { throw abortError() } })
-    await expect(saveBinaryFile(NAME, MIME, BYTES, r.ports)).resolves.toBe('cancelled')
+    await expect(saveBinaryFile(NAME, MIME, BYTES, r.ports)).resolves.toEqual({ outcome: 'cancelled' })
     expect(r.downloads).toEqual([])
-    expect(saveOutcomeText('cancelled', NAME)).toBeNull()
+    expect(saveOutcomeText({ outcome: 'cancelled' })).toBeNull()
   })
 })

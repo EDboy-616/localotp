@@ -16,6 +16,11 @@
 /** 三态：落盘已确认 / 用户取消 / 请求已发出但无从确认。 */
 export type SaveOutcome = 'saved' | 'cancelled' | 'requested'
 
+export type SaveResult =
+  | { outcome: 'saved'; fileName?: string }
+  | { outcome: 'cancelled' }
+  | { outcome: 'requested'; fileName: string }
+
 /** 交给可写流的内容载体。真实实现由平台层包成 Blob，本模块不碰任何 DOM 构造器。 */
 export type SavePayload = {
   /** 文本导出走 text；二进制导出（完整 .lotp 密文快照）走 bytes。二者必居其一。 */
@@ -30,6 +35,7 @@ export type SaveWritable = {
 }
 
 export type SaveFileHandle = {
+  readonly name?: string
   createWritable(): Promise<SaveWritable>
 }
 
@@ -62,7 +68,7 @@ export function isUserCancel(err: unknown): boolean {
  *          `'requested'` = 走的是下载兜底（没有 picker，或 picker 抛了非取消异常），
  *          这条通道确认不了落盘，调用方**不许**说「已保存」。
  */
-async function saveAny(name: string, mime: string, payload: SavePayload, ports: SavePorts): Promise<SaveOutcome> {
+async function saveAny(name: string, mime: string, payload: SavePayload, ports: SavePorts): Promise<SaveResult> {
   const picker = typeof ports.picker === 'function' ? ports.picker : null
   if (picker) {
     const ext = name.slice(name.lastIndexOf('.') + 1)
@@ -74,32 +80,32 @@ async function saveAny(name: string, mime: string, payload: SavePayload, ports: 
       })
     } catch (err) {
       // 用户取消 → 什么都不写、也不谎报；其余失败（权限、实现差异）落到下载兜底
-      if (isUserCancel(err)) return 'cancelled'
+      if (isUserCancel(err)) return { outcome: 'cancelled' }
     }
     if (handle) {
       try {
         const stream = await handle.createWritable()
         await stream.write(payload)
         await stream.close()
-        return 'saved'
+        return handle.name ? { outcome: 'saved', fileName: handle.name } : { outcome: 'saved' }
       } catch (err) {
         // 取消可能落在 createWritable/write/close 任一段（比如目标盘弹出）
-        if (isUserCancel(err)) return 'cancelled'
+        if (isUserCancel(err)) return { outcome: 'cancelled' }
         // 写入中途失败：目标文件可能不完整，再给一条下载兜底，并如实停在「已触发下载」
       }
     }
   }
   ports.download(name, mime, payload.bytes ?? payload.text ?? '')
-  return 'requested'
+  return { outcome: 'requested', fileName: name }
 }
 
 /** 文本导出（Aegis JSON / 迁移链接 / 明文 JSON）。 */
-export async function saveTextFile(name: string, mime: string, text: string, ports: SavePorts): Promise<SaveOutcome> {
+export async function saveTextFile(name: string, mime: string, text: string, ports: SavePorts): Promise<SaveResult> {
   return saveAny(name, mime, { text, mime }, ports)
 }
 
 /** 二进制导出（完整 .lotp 密文快照）：三态与文本完全一致，不许另行谎报「已保存」。 */
-export async function saveBinaryFile(name: string, mime: string, bytes: Uint8Array, ports: SavePorts): Promise<SaveOutcome> {
+export async function saveBinaryFile(name: string, mime: string, bytes: Uint8Array, ports: SavePorts): Promise<SaveResult> {
   return saveAny(name, mime, { bytes, mime }, ports)
 }
 
@@ -107,13 +113,13 @@ export async function saveBinaryFile(name: string, mime: string, bytes: Uint8Arr
  * 三态对应的用户文案。`null` = 用户自己取消的，静默（不能把「你按了取消」说成一句话，
  * 更不能说成成功）。文案里绝不允许出现「已保存」字样，除非 outcome 真是 saved。
  */
-export function saveOutcomeText(outcome: SaveOutcome, name: string): string | null {
-  switch (outcome) {
+export function saveOutcomeText(result: SaveResult): string | null {
+  switch (result.outcome) {
     case 'saved':
-      return `已保存 ${name}`
+      return result.fileName ? `已保存 ${result.fileName}` : '已保存文件'
     case 'cancelled':
       return null
     case 'requested':
-      return `已触发下载，请在浏览器下载列表确认保存位置：${name}（这条通道确认不了是否落盘，请用「导入」或目标目录再验一次）`
+      return `已触发下载，请在浏览器下载列表确认保存位置：${result.fileName}（这条通道确认不了是否落盘，请用「导入」或目标目录再验一次）`
   }
 }

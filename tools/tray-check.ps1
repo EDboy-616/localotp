@@ -40,6 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'window-fixtures.ps1')
 $script:failures = 0
 $script:ws = $null
 $script:id = 0
@@ -63,7 +64,6 @@ function Try-Connect {
 function Launch-DevExe {
   $exe = Join-Path $root 'src-tauri\target\debug\localotp.exe'
   if (-not (Test-Path $exe)) { throw "找不到 $exe（先跑一次 pnpm tauri dev 让 debug 产物存在）" }
-  Remove-Item "$VaultDir\*" -Recurse -Force -ErrorAction SilentlyContinue
   $env:LOCALOTP_VAULT_DIR = $VaultDir
   $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $VaultDir 'webview-test'
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
@@ -334,6 +334,7 @@ function Set-ShellControls([bool]$tray, [bool]$closeTray, [bool]$autostart, [boo
   if ($save) {
     $script:lockBefore = [bool](Eval "document.getElementById('view-locked')?.hidden === false")
     [void](ClickText '^保存设置$')
+    if ([bool](Eval "Boolean(document.querySelector('#device-init-gate[open]'))")) { return $state }
     # 条件等待 + pointerdown 泵（smoke.ps1 Wait-Dom 同款）：加密会话的保存走写库 IPC +
     # 托盘/热键 apply，后台窗口里 IPC await 会冻结直到下一次真实 DOM 事件被泵醒；固定
     # sleep 在这里会「msg 没写就读、apply 没跑就关窗」（两处都实翻过车）
@@ -358,16 +359,22 @@ function Set-ShellControls([bool]$tray, [bool]$closeTray, [bool]$autostart, [boo
 
 Write-Output ''
 Write-Output '═══ LocalOTP 托盘/自启/热键 真窗口验收 ═══'
-Connect
-
-# 记住主窗口句柄（隐藏后 Get-Process 的 MainWindowHandle 会变 0，必须提前抓）
-$proc = if ($script:launched) { $script:launched } else { Get-Process localotp -ErrorAction SilentlyContinue | Select-Object -First 1 }
-if ($proc) { $script:hwnd = [Native.OwnedWindow]::FindMain($proc.Id) }
-Check '0.1 抓到主窗口句柄' ($script:hwnd -ne [IntPtr]::Zero) ''
+$existing = Get-Process localotp -ErrorAction SilentlyContinue
+if ($existing) { throw '已有 localotp 实例。请先关闭它，或在隔离环境中运行本脚本。' }
+$cdpBusy = $false
+try { $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -TimeoutSec 2; $cdpBusy = $true } catch { }
+if ($cdpBusy) { throw 'CDP 端口已占用，拒绝复用现有窗口。' }
+$fixtureVault = New-WindowFixtureVault $VaultDir
+$VaultDir = $fixtureVault.Path
 
 try {
   # 必须在 try 内：dev 服务器没跑时这里会 throw，finally 才能收掉自己拉起的实例
+  Connect
+  # 隐藏后 MainWindowHandle 会变 0，只从本轮 PID 提前取句柄。
+  $script:hwnd = [Native.OwnedWindow]::FindMain($script:launched.Id)
+  Check '0.1 抓到主窗口句柄' ($script:hwnd -ne [IntPtr]::Zero) ''
   Wait-DevPage
+  Assert-WindowFixtureVault $VaultDir
   # ── 0. 复位：localStorage 清空 + 刷新（空会话足够测壳层；不需要主口令）──
   [void](Eval "window.localStorage.clear(); 'ok'")
   [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
@@ -395,6 +402,9 @@ try {
 
   # ── B. 开托盘 + 关窗到托盘 + 热键（默认 Ctrl+Alt+O），保存成功 ──
   $state = Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true
+  Initialize-WindowFixtureGate 'tray-check-first-backup-6161'
+  Save-WindowFixtureBackup (Join-Path $VaultDir 'first-backup-fixture.lotp')
+  if (-not (Wait-WindowFixture "!document.querySelector('.scrim')" 45)) { throw '首份备份保存后设置没有提交。' }
   $t = Text
   Check 'B.1 保存后无壳层报错' ($t -notmatch '壳层未能生效|注册失败') ($t.Substring(0, [Math]::Min(160, $t.Length)))
   Check 'B.2 托盘开 + 关窗到托盘的组合能共存（保存成功路径）' ($t -notmatch '未能生效') ''
@@ -409,13 +419,16 @@ try {
 
   # ── D. 全局热键唤起（系统级，窗口隐藏时也能按出来）──
   [Native.ShellKeys]::SendCtrlAltO()
-  Start-Sleep -Seconds 2
-  Check 'D.1 窗口重新可见' (Test-Visible) ''
-  $fg = [Native.ShellKeys]::GetForegroundWindow()
   $fgpid = 0
-  [void][Native.ShellKeys]::GetWindowThreadProcessId($fg, [ref]$fgpid)
   $pidOk = $false
-  if ($alive) { $pidOk = ($fgpid -eq $alive.Id) }
+  for ($attempt = 0; $attempt -lt 40; $attempt++) {
+    $fg = [Native.ShellKeys]::GetForegroundWindow()
+    [void][Native.ShellKeys]::GetWindowThreadProcessId($fg, [ref]$fgpid)
+    $pidOk = $alive -and $fgpid -eq $alive.Id
+    if ($pidOk -and (Test-Visible)) { break }
+    Start-Sleep -Milliseconds 50
+  }
+  Check 'D.1 窗口重新可见' (Test-Visible) ''
   Check 'D.2 前台窗口属于 localotp 进程' $pidOk "fgpid=$fgpid pid=$($alive.Id)"
 
   # ── E. 非法热键串：保存后必须显性报错，注册表/热键状态不变 ──
@@ -487,7 +500,7 @@ try {
   [void](ClickText '加入保管库')
   $created = Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1" 60
   $device = $created -and (Test-Path (Join-Path $VaultDir 'vault.lotp')) -and [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device')")
-  Check 'H.1 首次保存直接建立 Windows 设备保护库' $device ''
+  Check 'H.1 设备保护库中新建账号成功' $device ''
   if (-not $device) { throw '首次保存未建立设备库，无法继续托盘锁定验收' }
   Close-MainWindow
   Start-Sleep -Seconds 2
@@ -583,7 +596,6 @@ try {
     & taskkill /T /F /PID $script:devProc.Id 2>&1 | Out-Null
     Write-Output '（已收掉自己拉起的 dev server）'
   }
-  if (-not $Keep) { Remove-Item $VaultDir -Recurse -Force -ErrorAction SilentlyContinue }
 
   # ── 注册表收尾（与开跑预检同一套读取函数）──
   $afterRun = if ($script:skipAutostart) { @{} } else { Get-RunKeySnapshot }
@@ -601,6 +613,7 @@ try {
     }
   }
   # 开跑前就有的值（-SkipAutostart 之外的路径到不了这里 —— 预检会 exit 2）：永远不碰
+  if (-not $Keep) { Remove-WindowFixtureVault $fixtureVault }
 }
 
 Write-Output ''
@@ -609,7 +622,7 @@ if ($script:failures -eq 0) {
 } elseif ($script:skipAutostart -and $script:failures -eq 1) {
   Write-Output '═══ 已执行的检查通过；开机自启已跳过，全量验收未完成 ═══'
 } else {
-  $failedChecks = $script:failures - [int]$script:skipAutostart
+  $failedChecks = $script:failures - [int][bool]$script:skipAutostart
   Write-Output "═══ 验收失败 $failedChecks 项 ═══"
 }
 exit $script:failures

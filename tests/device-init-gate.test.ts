@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   deviceGateMessage,
-  deviceGateModelPatch,
   deviceGateOutcome,
   needsDeviceVaultGate,
   validatePassphrase,
@@ -83,26 +82,6 @@ describe('deviceGateOutcome —— 免口令必须有落盘证据', () => {
   })
 })
 
-describe('deviceGateModelPatch —— 状态迁移表钉成可执行断言', () => {
-  it('password-mode 必须是 {vaultExists:true, protection:"password"}（否则 creatingDeviceVault 谓词恒真、闸门重弹）', () => {
-    expect(deviceGateModelPatch('password-mode')).toEqual({ vaultExists: true, protection: 'password' })
-  })
-
-  it('device-ready 才是免口令', () => {
-    expect(deviceGateModelPatch('device-ready')).toEqual({ vaultExists: true, protection: 'device' })
-  })
-
-  it('nothing-written 返回 null ⇒ 两个字段都不动（不谎报建库成功）', () => {
-    expect(deviceGateModelPatch('nothing-written')).toBeNull()
-  })
-
-  it('除 nothing-written 之外，patch 一定把 vaultExists 写成 true', () => {
-    for (const o of ['device-ready', 'password-mode'] as const) {
-      expect(deviceGateModelPatch(o)?.vaultExists).toBe(true)
-    }
-  })
-})
-
 describe('deviceGateMessage —— 按「快照是否真落盘」分叉，不许假警报也不许含糊', () => {
   it('④ 成功：说清库已建立 + 第一份备份的文件名', () => {
     const text = deviceGateMessage({ ...row({}), fileName: 'localotp-first-backup-2026-11-26.lotp' })
@@ -112,31 +91,35 @@ describe('deviceGateMessage —— 按「快照是否真落盘」分叉，不许
     expect(text).not.toContain('未能')
   })
 
-  it('快照已落盘但 ④ 失败：明说「已落盘」+ 下一步在哪（删掉旧的「未能确认备份」假警报）', () => {
-    const text = deviceGateMessage(row({ switchOk: false }))
-    expect(text).toContain('快照已落盘')
-    expect(text).toContain('免口令保护未能开启')
-    expect(text).not.toContain('未能确认备份')
+  it('备份已保存但 ④ 失败时告知下次使用主口令', () => {
+    const text = deviceGateMessage({ ...row({ switchOk: false }), fileName: 'renamed.lotp' })
+    expect(text).toContain('备份「renamed.lotp」已保存')
+    expect(text).toContain('下次打开时请输入主口令')
   })
 
-  it("快照没落盘（cancelled / requested / error 三种都算）：明说没拿到备份 + 继续要输口令", () => {
-    for (const saveOutcome of ['cancelled', 'requested', 'error'] as const) {
+  it('取消或失败时说明备份未完成，下次继续使用主口令', () => {
+    for (const saveOutcome of ['cancelled', 'error'] as const) {
       const text = deviceGateMessage(row({ saveOutcome }))
-      expect(text).toContain('没拿到落盘的备份')
+      expect(text).toContain('备份未完成')
       expect(text).toContain('主口令')
     }
   })
 
-  it('用户主动改用主口令：说成选择，不说成失败', () => {
-    const text = deviceGateMessage(row({ saveOutcome: 'skipped', switchOk: false }))
-    expect(text).toContain('改用主口令保护')
-    expect(text).not.toContain('没拿到')
+  it('下载兜底只确认已触发下载，继续使用主口令', () => {
+    const text = deviceGateMessage(row({ saveOutcome: 'requested' }))
+    expect(text).toContain('已触发备份下载')
+    expect(text).toContain('主口令')
   })
 
-  it('建库失败：一句「什么都没改」，带 reason 时只附后端诊断（不含口令）', () => {
-    expect(deviceGateMessage(row({ initOk: false }))).toBe('保管库没建起来，什么都没改。')
+  it('用户主动改用主口令：说成选择，不说成失败', () => {
+    const text = deviceGateMessage(row({ saveOutcome: 'skipped', switchOk: false }))
+    expect(text).toBe('保管库已保存到本机，下次打开时使用主口令。')
+  })
+
+  it('建库失败时说明输入仍在，带 reason 时只附后端诊断', () => {
+    expect(deviceGateMessage(row({ initOk: false }))).toBe('未能建立保管库，输入仍在当前表单。')
     expect(deviceGateMessage({ ...row({ initOk: false }), reason: '负载不是合法 JSON' })).toBe(
-      '保管库没建起来，什么都没改。（负载不是合法 JSON）',
+      '未能建立保管库，输入仍在当前表单。（负载不是合法 JSON）',
     )
   })
 

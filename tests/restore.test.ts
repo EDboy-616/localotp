@@ -11,8 +11,8 @@ snapshot.entries.push(makeEntry({
   issuer: 'Example', accountName: 'example',
   secretBase32: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', recoveryCodes: 'test-recovery',
 }))
-const absent: VaultStatus = { exists: false, state: 'absent', formatVersion: null }
-const unlocked: VaultStatus = { exists: true, state: 'unlocked', formatVersion: 1 }
+const absent: VaultStatus = { exists: false, state: 'absent', formatVersion: null, escapeAvailable: false, orphanDeviceKey: false }
+const unlocked: VaultStatus = { exists: true, state: 'unlocked', formatVersion: 1, escapeAvailable: false, orphanDeviceKey: false }
 
 describe('恢复完整快照', () => {
   it('首次恢复保留全部条目字段，本机采用默认设置与建库时间', () => {

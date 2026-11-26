@@ -23,6 +23,10 @@ export interface VaultStatus {
   /** 旧后端缺少此字段时按主口令库处理。 */
   protection?: 'device' | 'password'
   deviceAvailable?: boolean
+  /** 设备库的本机口令副本通过结构检查。解开副本仍需要关闭应用锁时的主口令。 */
+  escapeAvailable: boolean
+  /** 无主库时检测到当前账户无法打开的设备密钥。此时还未隔离。 */
+  orphanDeviceKey: boolean
   /** Rust 后端会给三态；内存后端也给。缺省时按 exists 推。 */
   state?: 'locked' | 'unlocked' | 'absent'
   formatVersion: number | null
@@ -85,6 +89,8 @@ export function createMemoryBackend(seed?: VaultPayload): VaultBackend & { dump(
         exists: data !== null,
         protection,
         deviceAvailable: true,
+        escapeAvailable: false,
+        orphanDeviceKey: false,
         state: (data === null ? 'absent' : unlocked ? 'unlocked' : 'locked') as VaultStatus['state'],
         formatVersion: data?.version ?? null,
       }
