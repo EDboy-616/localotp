@@ -27,8 +27,12 @@ export interface VaultStatus {
   escapeAvailable: boolean
   /** 无主库时检测到当前账户无法打开的设备密钥。此时还未隔离。 */
   orphanDeviceKey: boolean
-  /** Rust 后端会给三态；内存后端也给。缺省时按 exists 推。 */
-  state?: 'locked' | 'unlocked' | 'absent'
+  localBackupState?: 'none' | 'current' | 'retry'
+  localBackupSavedAt?: number
+  /** 副本的头部通过检查，恢复时仍须验证凭据和数据。 */
+  recoveryProtection?: 'device' | 'password'
+  /** 缺省时按 exists 推。 */
+  state?: 'locked' | 'unlocked' | 'absent' | 'recovery'
   formatVersion: number | null
 }
 
@@ -44,6 +48,8 @@ export interface VaultBackend {
   lock(): Promise<void>
   read(): Promise<VaultPayload>
   write(payload: VaultPayload): Promise<void>
+  previewLocalRecovery(master?: string): Promise<{ payload: VaultPayload; revision: string }>
+  restoreLocalRecovery(revision: string, master?: string): Promise<VaultPayload>
   /** 改主口令：需要旧口令，且必须在已解锁状态下调用。 */
   changeMaster(oldMaster: string, newMaster: string): Promise<void>
 }
@@ -91,6 +97,7 @@ export function createMemoryBackend(seed?: VaultPayload): VaultBackend & { dump(
         deviceAvailable: true,
         escapeAvailable: false,
         orphanDeviceKey: false,
+        localBackupState: 'none' as const,
         state: (data === null ? 'absent' : unlocked ? 'unlocked' : 'locked') as VaultStatus['state'],
         formatVersion: data?.version ?? null,
       }
@@ -136,6 +143,12 @@ export function createMemoryBackend(seed?: VaultPayload): VaultBackend & { dump(
       const checked = validatePayload(payload)
       if (!checked.ok) throw Object.assign(new Error(checked.errors.join('；')), { unlockKind: 'corrupt' as const })
       data = checked.payload
+    },
+    async previewLocalRecovery() {
+      throw new Error('当前环境没有本机备份。')
+    },
+    async restoreLocalRecovery() {
+      throw new Error('当前环境没有本机备份。')
     },
     async changeMaster(oldMaster, newMaster) {
       requireUnlocked()

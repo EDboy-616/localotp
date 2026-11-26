@@ -26,9 +26,10 @@ if (dirname(root) !== realpathSync(tmpdir()) || !/^localotp-ux-check-[\w-]+$/.te
 const vaultDir = join(root, phase)
 const vault = join(vaultDir, 'vault.lotp')
 const bak = vault + '.bak'
+const localRecovery = join(vaultDir, 'vault.recovery.lotp')
 if (realpathSync(vaultDir) !== vaultDir || (reopen
   ? !existsSync(vault) || realpathSync(vault) !== vault
-  : existsSync(vault) || existsSync(bak))) throw Error('本阶段的专属库目录状态不符')
+  : existsSync(vault) || existsSync(bak) || existsSync(localRecovery))) throw Error('本阶段的专属库目录状态不符')
 const snapshotPass = 'UX-public-snapshot-pass'
 const localPass = 'UX-public-local-pass'
 const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
@@ -85,13 +86,28 @@ async function fill(selector, value, index = 0) {
 async function prepare() {
   await click('#btn-add-empty')
   await show('.dialog textarea', '录入未打开')
+  check('录入只展开基本字段并提供直接导入入口', await evaluate(`(() => {
+    const dialog = document.querySelector('.dialog')
+    const extras = dialog.querySelector('#account-optional')
+    const submit = dialog.querySelector('button[type=submit]')
+    return dialog.querySelectorAll('details').length === 1 && extras?.open === false
+      && dialog.querySelector('#btn-account-import')?.getClientRects().length > 0
+      && submit?.textContent.trim() === '保存账号'
+  })()`))
+  await click('#btn-account-import')
+  await wait("document.querySelectorAll('.dialog .opt').length === 2 && !!document.getElementById('btn-import-file') && !!document.getElementById('btn-import-paste')", '直接导入入口未打开选择器')
+  await dismiss()
+  await click('#btn-add-empty')
+  await show('.dialog textarea', '重新打开录入失败')
   await fill('.dialog input[type=text]', 'UX public snapshot')
   await fill('.dialog textarea', seed)
+  await click('#account-optional summary')
   await fill('.dialog textarea', recovery, 1)
   await evaluate("document.querySelector('.dialog form').requestSubmit()")
   await show('article.entry', '首次保存未完成')
   await wait("!document.querySelector('.dialog')", '录入未关闭')
   check('首次保存使用设备保护', (await command('vault_status')).protection === 'device')
+  check('首次保存自动生成当前库的加密副本', existsSync(localRecovery) && readFileSync(localRecovery).equals(readFileSync(vault)))
   const payload = JSON.parse(await command('vault_read'))
   check('来源库含一个公开示例条目和恢复码', payload.entries.length === 1 && payload.entries[0].recoveryCodes === recovery)
   // 专门设置与两种目标均不同的值，才能检出整份 settings 被意外导入。
@@ -119,8 +135,10 @@ async function prepare() {
 async function openBackup() {
   await click('#btn-settings')
   await show('#btn-settings-backup', '未显示备份入口')
+  check('设置无全局保存按钮，备份可以直接打开', await evaluate("![...document.querySelectorAll('.dialog button')].some(button => button.textContent.trim() === '保存设置')"))
   await click('#btn-settings-backup')
   await show('#btn-restore-snapshot', '备份中心未显示恢复入口')
+  check('备份页默认折叠低频选项', await evaluate("document.getElementById('backup-more-options')?.open === false"))
 }
 async function choose(selector, bytes) {
   // 代替 OS 选框选中 fixture，产品的 change、校验、确认与 IPC 写入仍执行。
@@ -168,7 +186,9 @@ async function checkMore() {
       for (const key of ['ArrowDown', 'Escape']) {
         await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key })
         await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key })
-        const expected = key === 'ArrowDown' ? "document.activeElement.matches('[role=menuitem]')" : "document.activeElement.matches('.more-btn') && document.querySelector('[role=menu]').hidden"
+        const expected = key === 'ArrowDown'
+          ? "document.activeElement.matches('[role=menuitem][data-action=entry-edit]') && [...document.querySelectorAll('.entry-menu:not([hidden]) [role=menuitem]')].map(node=>node.dataset.action).join(',')==='entry-edit,entry-delete'"
+          : "document.activeElement.matches('.more-btn') && document.querySelector('[role=menu]').hidden"
         check(`宽 ${width} 时更多菜单响应 ${key}`, await evaluate(expected))
       }
     }
@@ -188,6 +208,7 @@ async function verifyReopen() {
   const expected = await evaluate("(async () => (await import('/src/core/schema.ts')).DEFAULT_SETTINGS)()")
   if (existing) Object.assign(expected, { theme: 'system', lockOnBlur: false, sntpEnabled: false })
   check('重新启动后保留正确设置和备份状态', isDeepStrictEqual(restored.settings, expected) && existsSync(bak) === existing)
+  check('重新启动后可用本机备份', (await command('vault_status')).local_backup_state === 'current')
 }
 async function restore() {
   if (realpathSync(portable) !== portable) throw Error('来源必须是本轮导出的便携快照')
@@ -242,7 +263,10 @@ async function restore() {
   const successText = await evaluate("document.querySelector('.toast')?.innerText ?? ''")
   if (!existing) check('新库成功提示未声称产生 .bak', successText.includes('恢复') && !successText.includes('.bak'))
   check('备份文件行为符合目标库', existing ? existsSync(bak) && readFileSync(bak).equals(before) : !existsSync(bak))
+  check('还原后自动备份更新', existsSync(localRecovery) && readFileSync(localRecovery).equals(readFileSync(vault)))
   if (existing) {
+    await click('#btn-settings')
+    await click('#settings-lock-options summary')
     await click('#btn-lock')
     await show('#lk-pw', '未显示锁屏')
     await fill('#lk-pw', snapshotPass)

@@ -8,8 +8,8 @@
 //! 而 Windows 的默认 NTP 同步在睡眠唤醒后可能几十分钟不补 —— 用户看到的却是「密钥是不是
 //! 抄错了」。把校时做准，是把这类假故障消掉。
 //!
-//! 隐私边界：本模块只发一个 SNTP 查询包（不含域名之外的任何数据，服务器只能看到本机 IP
-//! 与「有人在对表」），收到的只有时间。不发送任何与保管库有关的东西，且它压根读不到保管库。
+//! 隐私边界：查询包只含 SNTP 协议字段，客户端时间戳用于匹配响应。
+//! 此模块无法访问保管库。
 
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// 1900-01-01 → 1970-01-01 的秒数（NTP 纪元比 Unix 早 70 年）。
 const NTP_TO_UNIX_SECS: u64 = 2_208_988_800;
 const PACKET_LEN: usize = 48;
+const MAX_WALL_JUMP_MS: u64 = 100;
 
 /// 一次成功测量的结果。`offsetMs` 才是最终要用的量，其余用于显示与置信度。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -40,6 +41,7 @@ pub enum ClockError {
     Resolve(String),
     Send(String),
     Timeout,
+    WallClockChanged,
     Malformed(String),
     KoD,
 }
@@ -50,6 +52,7 @@ impl std::fmt::Display for ClockError {
             ClockError::Resolve(e) => return write!(f, "解析 NTP 服务器地址失败：{e}"),
             ClockError::Send(e) => return write!(f, "网络发送失败：{e}"),
             ClockError::Timeout => "NTP 响应超时",
+            ClockError::WallClockChanged => "对表期间电脑时间已调整，请重试",
             ClockError::Malformed(e) => return write!(f, "响应格式不合法：{e}"),
             ClockError::KoD => "服务器拒绝提供时间（Kiss-o'-Death，stratum=0）",
         };
@@ -72,11 +75,23 @@ fn timestamp_to_unix_ms(seconds: u32, fraction: u32) -> Option<u64> {
     Some(secs * 1000 + frac_ms)
 }
 
-fn now_wall_ms() -> u64 {
+fn unix_time_now() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .unwrap_or_default()
+}
+
+fn ntp_transmit_timestamp(unix: Duration) -> [u8; 8] {
+    let seconds = unix.as_secs().wrapping_add(NTP_TO_UNIX_SECS) as u32;
+    let fraction = (u64::from(unix.subsec_nanos()) << 32) / 1_000_000_000;
+    ((u64::from(seconds) << 32) | fraction).to_be_bytes()
+}
+
+fn remaining_time(started: Instant, budget: Duration) -> Result<Duration, ClockError> {
+    budget
+        .checked_sub(started.elapsed())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or(ClockError::Timeout)
 }
 
 /// DNS 解析带截止时间。`to_socket_addrs()` 本身不接受超时：域名解析不出来时会挂在系统
@@ -100,34 +115,36 @@ fn resolve_with_timeout(server: String, port: u16, timeout: Duration) -> Result<
 }
 
 /// 打一次 SNTP。`server` 只允许主机名（端口固定 123），调用方给的字符串不做拼接转发。
-pub fn probe(server: &str, timeout_ms: u64) -> Result<Probe, ClockError> {
+fn probe(server: &str, budget: Duration) -> Result<Probe, ClockError> {
     if server.trim().is_empty() || server.contains(' ') || server.contains(':') {
         return Err(ClockError::Resolve(server.to_string()));
     }
-    let budget = Duration::from_millis(timeout_ms.max(200));
-    // 解析与网络各拿一半预算，保证整个调用不会超过 timeout_ms 太多。
-    let addr = resolve_with_timeout(server.to_string(), 123, budget / 2)?;
-
-    // T1：发出前。用 Instant 计 RTT，避免本机墙钟在测量中途被系统调整污染结果。
-    let t1_wall = now_wall_ms();
     let started = Instant::now();
 
+    // DNS 至多用一半，收发共用本次探测剩余时间。
+    let addr = resolve_with_timeout(server.to_string(), 123, budget / 2)?;
     let sock = UdpSocket::bind(if cfg!(windows) {
         "0.0.0.0:0"
     } else {
         "127.0.0.1:0"
     })
     .map_err(|e| ClockError::Send(e.to_string()))?;
-    sock.set_read_timeout(Some(budget)).map_err(|e| ClockError::Send(e.to_string()))?;
-    sock.set_write_timeout(Some(budget)).map_err(|e| ClockError::Send(e.to_string()))?;
-
-    let mut packet = [0u8; PACKET_LEN];
-    packet[0] = 0b0010_0011; // LI = 0（无闰秒警告）, VN = 3, Mode = 3（client）
     sock.connect(addr)
         .map_err(|e| ClockError::Send(format!("{server}：{e}")))?;
+    sock.set_write_timeout(Some(remaining_time(started, budget)?))
+        .map_err(|e| ClockError::Send(e.to_string()))?;
+
+    let sent = unix_time_now();
+    let sample_started = Instant::now();
+    let stamp = ntp_transmit_timestamp(sent);
+    let mut packet = [0u8; PACKET_LEN];
+    packet[0] = 0b0010_0011; // LI = 0（无闰秒警告）, VN = 3, Mode = 3（client）
+    packet[40..48].copy_from_slice(&stamp);
     sock.send(&packet)
         .map_err(|e| ClockError::Send(format!("{server}：{e}")))?;
 
+    sock.set_read_timeout(Some(remaining_time(started, budget)?))
+        .map_err(|e| ClockError::Send(e.to_string()))?;
     let mut resp = [0u8; PACKET_LEN];
     let read = match sock.recv(&mut resp) {
         Ok(n) => n,
@@ -136,11 +153,29 @@ pub fn probe(server: &str, timeout_ms: u64) -> Result<Probe, ClockError> {
         }
         Err(e) => return Err(ClockError::Send(e.to_string())),
     };
-    let rtt_ms = started.elapsed().as_millis() as u64;
-    let t4_wall = now_wall_ms();
+    let rtt_ms = sample_started.elapsed().as_millis() as u64;
+    let received = unix_time_now();
+    remaining_time(started, budget)?;
+    read_response(
+        &resp[..read],
+        stamp,
+        sent.as_millis() as u64,
+        received.as_millis() as u64,
+        rtt_ms,
+        server,
+    )
+}
 
-    if read < PACKET_LEN {
-        return Err(ClockError::Malformed(format!("只有 {read} 字节，不足 48")));
+fn read_response(
+    resp: &[u8],
+    stamp: [u8; 8],
+    t1_wall: u64,
+    t4_wall: u64,
+    rtt_ms: u64,
+    server: &str,
+) -> Result<Probe, ClockError> {
+    if resp.len() < PACKET_LEN {
+        return Err(ClockError::Malformed(format!("只有 {} 字节，不足 48", resp.len())));
     }
     let li_vn_mode = resp[0];
     let li = li_vn_mode >> 6;
@@ -153,16 +188,26 @@ pub fn probe(server: &str, timeout_ms: u64) -> Result<Probe, ClockError> {
     if version < 2 || version > 4 {
         return Err(ClockError::Malformed(format!("版本 {version} 不是 2–4")));
     }
-    if mode != 4 && mode != 5 {
-        return Err(ClockError::Malformed(format!("mode {mode} 不是 server/broadcast")));
+    if mode != 4 {
+        return Err(ClockError::Malformed(format!("mode {mode} 不是服务器响应")));
+    }
+    if resp[24..32] != stamp {
+        return Err(ClockError::Malformed("返回时间戳与本次请求不符".into()));
     }
     if stratum == 0 {
         return Err(ClockError::KoD);
     }
+    if stratum > 15 {
+        return Err(ClockError::Malformed("服务器时钟层级无效".into()));
+    }
+    let wall_elapsed = t4_wall.checked_sub(t1_wall).ok_or(ClockError::WallClockChanged)?;
+    if wall_elapsed.abs_diff(rtt_ms) > MAX_WALL_JUMP_MS {
+        return Err(ClockError::WallClockChanged);
+    }
     // T2（服务端收到）、T3（服务端发出）。参考实现里 T1==T2==T3 的单包服务器也算合法。
-    let t2 = timestamp_to_unix_ms(u32_be(&resp, 32), u32_be(&resp, 36))
+    let t2 = timestamp_to_unix_ms(u32_be(resp, 32), u32_be(resp, 36))
         .ok_or_else(|| ClockError::Malformed("T2 早于 Unix 纪元，报文自相矛盾".into()))?;
-    let t3 = timestamp_to_unix_ms(u32_be(&resp, 40), u32_be(&resp, 44))
+    let t3 = timestamp_to_unix_ms(u32_be(resp, 40), u32_be(resp, 44))
         .ok_or_else(|| ClockError::Malformed("T3 早于 Unix 纪元，报文自相矛盾".into()))?;
     if t3 < t2 {
         return Err(ClockError::Malformed("T3 早于 T2，报文自相矛盾".into()));
@@ -177,8 +222,8 @@ pub fn probe(server: &str, timeout_ms: u64) -> Result<Probe, ClockError> {
     }
 
     // 中点法：真实时刻 ≈ (T2+T3)/2（服务端处理的中点），本机在同一瞬间的墙钟 ≈ (T1+T4)/2。
-    let true_mid = t2 / 2 + t3 / 2 + (t3 % 2).min(1); // 避免相加溢出的写法
-    let wall_mid = t1_wall / 2 + t4_wall / 2;
+    let true_mid = t2 + (t3 - t2) / 2;
+    let wall_mid = t1_wall + wall_elapsed / 2;
     let offset_ms = true_mid as i64 - wall_mid as i64;
 
     // 服务端驻留时间要从 RTT 里扣掉，剩下的才是真实往返；置信半径取半程 + 50ms 余量。
@@ -196,12 +241,23 @@ pub fn probe(server: &str, timeout_ms: u64) -> Result<Probe, ClockError> {
     })
 }
 
-/// 依次试多台，第一个成功的就返回；全部失败时把最后一条错误带出去。
+/// 所有服务器共用总预算，按剩余时间和服务器数分配单次探测的上限。
 pub fn probe_any(servers: &[String], timeout_ms: u64) -> Result<Probe, ClockError> {
+    probe_servers(servers, Duration::from_millis(timeout_ms), probe)
+}
+
+fn probe_servers(
+    servers: &[String],
+    budget: Duration,
+    mut query: impl FnMut(&str, Duration) -> Result<Probe, ClockError>,
+) -> Result<Probe, ClockError> {
+    let started = Instant::now();
     let mut last = ClockError::Resolve("没有可用的 NTP 服务器".into());
-    for s in servers {
-        match probe(s, timeout_ms) {
-            Ok(p) => return Ok(p),
+    for (index, server) in servers.iter().enumerate() {
+        let remaining_servers = u32::try_from(servers.len() - index).unwrap_or(u32::MAX);
+        let share = remaining_time(started, budget)? / remaining_servers;
+        match query(server, share) {
+            Ok(p) => return remaining_time(started, budget).map(|_| p),
             Err(e) => last = e,
         }
     }
@@ -225,10 +281,49 @@ mod tests {
         assert_eq!(timestamp_to_unix_ms(NTP_TO_UNIX_SECS as u32 - 1, 0), None);
     }
 
+    fn test_response(stamp: [u8; 8]) -> [u8; PACKET_LEN] {
+        let mut response = [0; PACKET_LEN];
+        response[0] = 0b0010_0100;
+        response[1] = 2;
+        response[24..32].copy_from_slice(&stamp);
+        response[32..40].copy_from_slice(&ntp_transmit_timestamp(Duration::from_millis(1_700_000_000_250)));
+        response[40..48].copy_from_slice(&ntp_transmit_timestamp(Duration::from_millis(1_700_000_000_250)));
+        response
+    }
+
+    #[test]
+    fn 匹配请求后按中点计算偏移并拒绝其他请求的响应() {
+        let sent = 1_700_000_000_000;
+        let stamp = ntp_transmit_timestamp(Duration::from_millis(sent));
+        let mut response = test_response(stamp);
+        let valid = read_response(&response, stamp, sent, sent + 80, 80, "test").unwrap();
+        assert_eq!(valid.offset_ms, 210);
+        assert_eq!(valid.rtt_ms, 80);
+
+        response[31] ^= 1;
+        assert!(matches!(
+            read_response(&response, stamp, sent, sent + 80, 80, "test"),
+            Err(ClockError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn 往返期间发生墙钟前跳或回拨都丢弃样本() {
+        let sent = 1_700_000_000_000;
+        let stamp = ntp_transmit_timestamp(Duration::from_millis(sent));
+        let response = test_response(stamp);
+        for received in [sent + 2000, sent - 1000] {
+            assert!(matches!(
+                read_response(&response, stamp, sent, received, 80, "test"),
+                Err(ClockError::WallClockChanged)
+            ));
+        }
+    }
+
     #[test]
     fn 非法服务器名不发包() {
         for bad in ["", " ", "a b", "127.0.0.1:123", "x:y"] {
-            assert!(matches!(probe(bad, 200), Err(ClockError::Resolve(_))), "{bad} 应被拒绝");
+            assert!(matches!(probe(bad, Duration::from_millis(200)), Err(ClockError::Resolve(_))), "{bad} 应被拒绝");
         }
     }
 
@@ -255,11 +350,31 @@ mod tests {
         assert!(t.elapsed() < Duration::from_millis(200));
     }
 
+    #[test]
+    fn 多个服务器共享总对表时间() {
+        let servers = ["first".into(), "second".into(), "third".into()];
+        let mut timeouts = Vec::new();
+        let result = probe_servers(&servers, Duration::from_secs(3), |_, timeout| {
+            timeouts.push(timeout);
+            Err(ClockError::Timeout)
+        });
+        assert!(matches!(result, Err(ClockError::Timeout)));
+        assert_eq!(timeouts.len(), 3);
+        assert!(timeouts[0] <= Duration::from_secs(1));
+        assert!(timeouts[1] <= Duration::from_millis(1500));
+        assert!(timeouts[2] <= Duration::from_secs(3));
+
+        let exhausted = probe_servers(&servers, Duration::ZERO, |_, _| {
+            panic!("耗尽总预算时不再探测")
+        });
+        assert!(matches!(exhausted, Err(ClockError::Timeout)));
+    }
+
     /// 需要联网，默认忽略；`cargo test -- --ignored` 手动跑。
     #[test]
     #[ignore]
     fn 真打一次_ntp_aliyun() {
-        let p = probe("ntp.aliyun.com", 3000).expect("应能拿到时间");
+        let p = probe("ntp.aliyun.com", Duration::from_millis(3000)).expect("应能拿到时间");
         let skew = p.offset_ms.abs();
         assert!(skew < 5 * 86_400_000, "偏差 {skew}ms 大得不像话");
         println!("{p:?}");

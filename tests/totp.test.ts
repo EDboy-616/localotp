@@ -70,6 +70,15 @@ describe('RFC 6238 附录 B 表 1 —— 18 组码值', () => {
     await expect(totp(decoded.bytes, 59_000, { digits: 8 })).resolves.toBe('94287082')
   })
 
+  it('同一时刻用不同本地时区和夏令时表示，验证码与倒计时一致', async () => {
+    const shanghai = Date.parse('2026-07-01T20:00:29+08:00')
+    const newYorkSummer = Date.parse('2026-07-01T08:00:29-04:00')
+    expect(timeStep(shanghai)).toBe(timeStep(newYorkSummer))
+    expect(secondsRemaining(shanghai)).toBe(1)
+    expect(secondsRemaining(newYorkSummer)).toBe(1)
+    expect(await totp(KEYS.SHA1, shanghai)).toBe(await totp(KEYS.SHA1, newYorkSummer))
+  })
+
   it('2038 年之后（T > 2^31）仍正确：把 T 推到 2^32 再拉回，两次结果一致且确定', async () => {
     const far = await totp(KEYS.SHA1, Number(2n ** 32n * 30n) * 1000, { digits: 8 })
     expect(far).toMatch(/^\d{8}$/)

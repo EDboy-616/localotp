@@ -2,8 +2,7 @@
   托盘/自启/全局热键的真窗口验收：v1.1 第 3 项里「只有真机才知道」的路径。
 
   它验（沿用 smoke.ps1 的 CDP 通路与临时库目录，只会动临时目录，绝不碰 %APPDATA% 真库）：
-    A. 设置面板「托盘与自启」区渲染，且既有 SetSettings 控件索引未移位
-       （sels[0]=autoLock、cbs[0]=blur、cbs[1]=sntp、首个 input[type=text]=servers）；
+    A. 「更多设置」默认折叠，展开后可操作托盘、开机与热键；
     B. 开「托盘+关窗到托盘+全局热键」保存成功（壳层 apply 不报错）；
     C. WM_CLOSE（UIA WindowPattern.Close 的同物：都走 WM_CLOSE → Rust CloseRequested）
        → 进程存活且窗口 IsWindowVisible=false（关窗到托盘生效）；
@@ -12,9 +11,8 @@
     E. 填非法热键串保存 → 面板出现明确报错、对话框不自动收起、注册表未被改动（诚实失败）；
     F. 改回合法串 → 保存成功；
     G. 勾「开机自启」保存 → HKCU\...\Run 出现**精确值名 LocalOTP** 的值 → 取消 → 值消失；
-    H. 设备库开启应用锁 → WM_CLOSE 藏托盘 → 隐藏态探针确认落在解锁屏（锁走 blur，
-       实测 visibilityState 保持 'visible'、visibilitychange 永不触发——tao 的 hide 不动
-       WebView2 controller）→ 热键唤出仍在解锁屏 → 输口令回列表；
+    H. 设备库开启应用锁 → 默认隐藏窗口仍保留会话 → 主动开启失焦上锁 →
+       再隐藏时确认落在解锁屏 → 热键唤出仍在解锁屏 → 输口令回列表；
     I. 全部还原后关窗 → 进程退出（X=退出的既有语义还在；仅限脚本自己拉起的实例）。
 
   注册表安全（本轮收口）：G 段会通过产品写/删 HKCU Run 的自启值。开跑前先查**精确值名
@@ -308,48 +306,35 @@ if ($script:preExistingRun.Count -gt 0) {
   exit 2
 }
 
-# 设置面板里的壳层控件按「标签文字」定位（新控件只许追加在 servers 之后，绝不挪既有索引）
+# 更多设置中的壳层控件按标签定位。
 function Set-ShellControls([bool]$tray, [bool]$closeTray, [bool]$autostart, [bool]$hotkey, [string]$hotkeyAcc, [bool]$save) {
   $state = [string](Eval @"
 (()=>{
-  const o=document.querySelector('.scrim'); if(!o) return 'NOOVERLAY';
-  const sels=[...o.querySelectorAll('select')];
-  const cbs=[...o.querySelectorAll('input[type=checkbox]')];
-  const txts=[...o.querySelectorAll('input[type=text]')];
+  const o=document.getElementById('settings-advanced'); if(!o) return 'NOOVERLAY';
   const byLabel=(t)=>{const l=[...o.querySelectorAll('label.check-row')].find(x=>x.textContent.includes(t)); return l?l.querySelector('input'):null};
   const trayI=byLabel('系统托盘图标'), closeI=byLabel('关闭按钮隐藏到托盘'), autoI=byLabel('开机自启'), hotI=byLabel('全局热键唤起主窗口');
   if(closeI) closeI.checked=$($closeTray.ToString().ToLower());
   if(trayI){ trayI.checked=$($tray.ToString().ToLower()); trayI.dispatchEvent(new Event('change',{bubbles:true})); }
   if(autoI) autoI.checked=$($autostart.ToString().ToLower());
   if(hotI) hotI.checked=$($hotkey.ToString().ToLower());
-  const acc=txts[1];
+  const acc=[...o.querySelectorAll('.field-block')].find(x=>x.textContent.includes('热键组合'))?.querySelector('input');
   if(acc && '$hotkeyAcc' !== ''){ acc.value='$hotkeyAcc'; acc.dispatchEvent(new Event('input',{bubbles:true})); }
-  // 既有索引回归：sels[0]=autoLock、cbs[0]=blur、cbs[1]=sntp、txts[0]=servers
-  return JSON.stringify({sel:sels.length, cb:cbs.length, txt:txts.length,
-    auto:sels[0]?sels[0].value:null, blur:!!cbs[0], sntp:!!cbs[1], servers:!!txts[0], acc:acc?acc.value:null,
+  return JSON.stringify({controls:[trayI, closeI, autoI, hotI].filter(Boolean).length, acc:acc?acc.value:null,
     closeAfter: closeI ? closeI.checked : null});
 })()
 "@)
   Write-Host "   控件状态：$state"
   if ($save) {
     $script:lockBefore = [bool](Eval "document.getElementById('view-locked')?.hidden === false")
-    [void](ClickText '^保存设置$')
-    if ([bool](Eval "Boolean(document.querySelector('#device-init-gate[open]'))")) { return $state }
-    # 条件等待 + pointerdown 泵（smoke.ps1 Wait-Dom 同款）：加密会话的保存走写库 IPC +
-    # 托盘/热键 apply，后台窗口里 IPC await 会冻结直到下一次真实 DOM 事件被泵醒；固定
-    # sleep 在这里会「msg 没写就读、apply 没跑就关窗」（两处都实翻过车）
-    $script:lastSaveMsg = ''
-    for ($i = 0; $i -lt 16; $i++) {
-      [void](Eval "(()=>{document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); return 1})()")
-      Start-Sleep -Milliseconds 250
-      $m = [string](Eval "(()=>{const n=document.querySelector('.scrim .msg'); return n?n.textContent:''})()")
-      if ("$m" -ne '') { $script:lastSaveMsg = $m; break }
+    [void](Eval "(()=>{const details=document.getElementById('settings-advanced'),button=document.getElementById('btn-save-shell-settings'); if(!details||!button||button.matches(':disabled')) throw Error('壳层保存按钮不可用'); details.open=true; button.click(); return 1})()")
+    if (-not (Wait-Dom "!!document.getElementById('shell-settings-feedback')?.textContent && !document.querySelector('.settings-panel')?.disabled" 20)) {
+      throw '壳层设置保存未结束或缺少反馈'
     }
-    # scrim 消失 = 保存 handler 跑完（600ms 自动收起只在成功路径末尾挂）——apply 必然已送达
-    for ($i = 0; $i -lt 16; $i++) {
-      [void](Eval "(()=>{document.body.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true})); return 1})()")
-      Start-Sleep -Milliseconds 250
-      if (-not [bool](Eval "!!document.querySelector('.scrim')")) { break }
+    $script:lastSaveMsg = [string](Eval "document.getElementById('shell-settings-feedback').textContent")
+    # 分组保存留在设置中，便于继续修改。验收动作明确关闭成功分支，失败继续留给下一次修正。
+    if ([bool](Eval "document.getElementById('shell-settings-feedback').classList.contains('ok')")) {
+      [void](Eval "document.querySelector('.dialog-head button').click(); 1")
+      if (-not (Wait-Dom "!document.querySelector('.scrim')" 10)) { throw '关闭设置失败' }
     }
   }
   return $state
@@ -380,21 +365,21 @@ try {
   [void](Cdp 'Page.navigate' @{ url = 'http://localhost:5173/' })
   Start-Sleep -Seconds 2
   $t = Text
-  Check '0.2 空库首屏就绪且无未设防小字' (($t -match '添加账号，获取登录验证码') -and ($t -notmatch '未设防')) ($t.Substring(0, [Math]::Min(140, $t.Length)))
+  Check '0.2 空库首屏可添加首个账号' (($t -match '添加第一个账号') -and ($t -notmatch '未设防')) ($t.Substring(0, [Math]::Min(140, $t.Length)))
   Bring-ToFront
 
-  # ── A. 设置面板渲染 + 既有控件索引回归 ──
+  # ── A. 设置面板默认折叠壳层控件 ──
   [void](OpenSettings)
   $state = Set-ShellControls $false $false $false $false '' $false
   Check 'A.1 设置面板打开了' ($state -ne 'NOOVERLAY' -and $state -ne '') $state
   $o = $state | ConvertFrom-Json
-  Check 'A.2 「托盘与自启」区渲染出 4 个新开关（cbs 2→6）' ($o.cb -eq 6) "cbs=$($o.cb)"
-  Check 'A.3 热键输入框是第 2 个 text（servers 仍是第 1 个）' ($o.txt -eq 2) "txt=$($o.txt)"
-  Check 'A.4 SetSettings 既有索引未移位（sels[0]/cbs[0]/cbs[1]/txts[0] 都在）' (($o.sel -ge 3) -and $o.blur -and $o.sntp -and $o.servers) $state
+  Check 'A.2 更多设置包含四个壳层开关及热键输入框' (($o.controls -eq 4) -and ($o.acc -eq 'Ctrl+Alt+O')) $state
+  Check 'A.3 更多设置默认收起' ([bool](Eval "document.getElementById('settings-advanced')?.open === false")) ''
+  [void](Eval "document.querySelector('#settings-advanced summary').click(); 1")
   $t = Text
-  Check 'A.5 区块标题与四个开关文案都在' (($t -match '托盘与自启') -and ($t -match '系统托盘图标') -and ($t -match '开机自启') -and ($t -match '全局热键唤起主窗口')) ''
+  Check 'A.5 展开后显示托盘、开机与热键' (($t -match '托盘、开机与热键') -and ($t -match '系统托盘图标') -and ($t -match '开机自启') -and ($t -match '全局热键唤起主窗口')) ''
   $shellVisible = [bool](Eval "(()=>{const names=['系统托盘图标','关闭按钮隐藏到托盘','开机自启','全局热键唤起主窗口']; const o=document.querySelector('.scrim'); if(!o) return false; const labels=[...o.querySelectorAll('label.check-row')]; const controls=names.map(t=>labels.find(x=>x.textContent.includes(t))?.querySelector('input[type=checkbox]')); const acc=[...o.querySelectorAll('input[type=text]')].find(x=>!!x.closest('.field-block')&&/热键组合/.test(x.closest('.field-block').textContent||'')); return controls.length===4 && controls.every(n=>n && n.getClientRects().length>0 && !n.closest('details:not([open])')) && !!acc && acc.getClientRects().length>0 && !acc.closest('details:not([open])')})()")
-  Check 'A.5b 四个壳层开关与热键串默认几何可见' $shellVisible ''
+  Check 'A.5b 展开的四个壳层开关与热键串可见' $shellVisible ''
   # UI 侧联动：勾着「关窗到托盘」去关托盘图标，关窗到托盘必须被当场取消（normalizeSettings 的 UI 前置）
   $state = Set-ShellControls $false $true $false $false '' $false
   $o = $state | ConvertFrom-Json
@@ -402,9 +387,7 @@ try {
 
   # ── B. 开托盘 + 关窗到托盘 + 热键（默认 Ctrl+Alt+O），保存成功 ──
   $state = Set-ShellControls $true $true $false $true 'Ctrl+Alt+O' $true
-  Initialize-WindowFixtureGate 'tray-check-first-backup-6161'
-  Save-WindowFixtureBackup (Join-Path $VaultDir 'first-backup-fixture.lotp')
-  if (-not (Wait-WindowFixture "!document.querySelector('.scrim')" 45)) { throw '首份备份保存后设置没有提交。' }
+  if (-not (Wait-Dom "!document.querySelector('.scrim') && window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.protection==='device')" 45)) { throw '设置没有直接提交到设备保护库。' }
   $t = Text
   Check 'B.1 保存后无壳层报错' ($t -notmatch '壳层未能生效|注册失败') ($t.Substring(0, [Math]::Min(160, $t.Length)))
   Check 'B.2 托盘开 + 关窗到托盘的组合能共存（保存成功路径）' ($t -notmatch '未能生效') ''
@@ -495,12 +478,14 @@ try {
   [void](Eval "document.getElementById('btn-add').click(); 1")
   Poke
   [void](TypeNth '.dialog input[type=text]' 0 'Tray Demo')
+  [void](Eval "document.querySelector('#account-optional summary').click(); 1")
   [void](TypeNth '.dialog input[type=text]' 1 'demo@example.com')
   [void](TypeNth '.dialog textarea' 0 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')
-  [void](ClickText '加入保管库')
+  [void](ClickText '^保存账号$')
   $created = Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===1" 60
   $device = $created -and (Test-Path (Join-Path $VaultDir 'vault.lotp')) -and [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device')")
   Check 'H.1 设备保护库中新建账号成功' $device ''
+  Check 'H.1a 账号变更已生成本机加密恢复副本' ((Test-Path (Join-Path $VaultDir 'vault.recovery.lotp') -PathType Leaf) -and [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.local_backup_state==='current')")) ''
   if (-not $device) { throw '首次保存未建立设备库，无法继续托盘锁定验收' }
   Close-MainWindow
   Start-Sleep -Seconds 2
@@ -520,6 +505,18 @@ try {
   if (-not $lockedMode) { throw '应用锁未开启，无法继续托盘锁定验收' }
   [void](Eval "document.querySelector('.dialog-head button')?.click(); 1")
   [void](Wait-Dom "!document.querySelector('.dialog')" 5)
+
+  Close-MainWindow
+  Start-Sleep -Seconds 2
+  Check 'H.2b 新应用锁默认不会因隐藏窗口立即锁定' ((-not (Test-Visible)) -and [bool](Eval "document.getElementById('view-locked')?.hidden===true")) ''
+  [Native.ShellKeys]::SendCtrlAltO()
+  if (-not (Wait-Dom "document.getElementById('view-locked')?.hidden===true && document.querySelectorAll('article.entry').length===1" 10)) { throw '默认应用锁隐藏后未回到列表' }
+  [void](OpenSettings)
+  [void](Eval "document.querySelector('#settings-lock-options summary').click(); 1")
+  [void](Eval "(()=>{const p=document.getElementById('settings-lock-options'); const idle=p?.querySelector('select'),blur=p?.querySelector('input[type=checkbox]'); if(idle?.value!=='0'||!blur||blur.checked) throw Error('新库自动上锁默认值不符'); blur.click(); return 1})()")
+  if (-not (Wait-Dom "!document.querySelector('.settings-panel')?.disabled && window.__TAURI_INTERNALS__.invoke('vault_read').then(raw=>JSON.parse(raw).settings.lockOnBlur===true)" 10)) { throw '失焦上锁选项未即时保存' }
+  [void](Eval "document.querySelector('.dialog-head button').click(); 1")
+  if (-not (Wait-Dom "!document.querySelector('.dialog')" 10)) { throw '关闭设置失败' }
 
   Close-MainWindow
   Start-Sleep -Seconds 2

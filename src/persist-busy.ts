@@ -1,20 +1,3 @@
-import type { DraftWriteResult } from './draft-writer.js'
-
-/**
- * 「把一份负载交给保管层」的分类结果。纯函数，给 vitest 留缝（同 `src/autostart.ts`、
- * `src/system-modal.ts`、`src/restore.ts` 的做法）—— 这段判断住在 `src/app.ts` 的 `persist` 里时
- * 单测碰不到，而它恰好是「把忙说成失败」这个 bug 的源头。
- *
- * 第四态 `'needs-backup'` 属于强制备份闸门（启用免口令的本机库之前必须先拿到一份带口令的 .lotp 快照）：
- * `src/app.ts` 的 `persistDetailed` 在「无库 + 桌面壳 + 免口令 + 这次要建库」时返回它，
- * 且**不许动 model、不许写盘、也不许自己弹框**（`openSheet` 会 `clear(host)`，吃掉调用方半张面板），
- * 只把这个结果交回调用方去开闸门（`requestDeviceVaultInit`）。
- * 草稿写入那条路永远拿不到它 —— 自动存草稿要求库里已有 `vaultExists`；所以草稿侧把它当不可达分支
- * 收进 `'failed'`，见 `draftWriteOutcome`。
- */
-export type PersistResult = DraftWriteResult | 'needs-backup'
-
-/** 这次交不出去的原因。`null` 没出现在这里：判定返回 `PersistBlockReason | null`。 */
 export type PersistBlockReason = 'no-session' | 'changing-protection' | 'restoring' | 'in-flight'
 
 export interface PersistBlockInput {
@@ -46,13 +29,4 @@ export function persistBlockReason(i: PersistBlockInput): PersistBlockReason | n
  */
 export function persistBlockResult(reason: PersistBlockReason): 'busy' | 'failed' {
   return reason === 'no-session' ? 'failed' : 'busy'
-}
-
-/**
- * persistDetailed 的结果 → 草稿写入回调的三态。`'needs-backup'` 显式塌成 `'failed'`，
- * **不许当 `'busy'`**：那样 writer 会每 300ms 撞一次闸门，用户看到的是一条永不结束的假忙，
- * 而强制备份这件事本来就不靠重试解决。
- */
-export function draftWriteOutcome(r: PersistResult): DraftWriteResult {
-  return r === 'needs-backup' ? 'failed' : r
 }

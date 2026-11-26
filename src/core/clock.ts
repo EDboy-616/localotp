@@ -35,7 +35,7 @@ export const EMPTY_CLOCK: ClockState = {
   calibratedTrueMs: null,
 }
 
-/** 状态分档阈值（毫秒）。30 秒是硬失败线：超过它必须叫用户手动微调。 */
+/** 校准误差的提示阈值（毫秒）。 */
 export const CLOCK_THRESHOLDS = { ok: 5_000, warn: 30_000 } as const
 
 export type SkewLevel = 'ok' | 'warn' | 'bad'
@@ -50,7 +50,7 @@ export function skewLevel(absOffsetMs: number): SkewLevel {
 /** 唯一时基入口。UI 里任何地方都不许直接调 Date.now() 来出码。 */
 export function trustedNowMs(state: ClockState, wallNowMs: number = Date.now()): number {
   if (state.measuredAt === null || state.driftPpm === 0) return wallNowMs + state.offsetMs
-  const since = wallNowMs - state.measuredAt
+  const since = Math.max(0, Math.min(wallNowMs - state.measuredAt, STALE_AFTER_HOURS * 3_600_000))
   return Math.round(wallNowMs + state.offsetMs + (since * state.driftPpm) / 1_000_000)
 }
 
@@ -117,21 +117,21 @@ export const STALE_AFTER_HOURS = 24
 /** 状态条要说的话。三档 + 陈旧 + 从未校准，全部在这里生成，UI 只负责渲染。 */
 export function describeClock(state: ClockState, wallNowMs: number = Date.now()): ClockStatus {
   const skewMs = -state.offsetMs
-  const level = state.source === 'none' ? 'ok' : skewLevel(state.offsetMs)
+  const level = state.source === 'sntp' || state.source === 'cache' ? skewLevel(state.confidenceMs) : 'ok'
   const hours = hoursSinceCalibration(state, wallNowMs)
-  const stale = hours === null || hours > STALE_AFTER_HOURS
+  const stale = hours === null || hours < 0 || hours >= STALE_AFTER_HOURS
 
   let message: string
   if (state.source === 'none') {
     message = '未校时：使用本机时钟'
   } else if (state.source === 'manual') {
     message = `手动偏移 ${formatSkew(-state.offsetMs)}`
-  } else if (level === 'ok') {
-    message = `时钟正常（偏差 ${formatSkew(skewMs)}）`
-  } else if (level === 'warn') {
-    message = `时钟偏差 ${formatSkew(skewMs)}：临近 30 秒边界时可能取到邻位码`
+  } else if (stale) {
+    message = '正在使用上次校准，建议重新对表'
+  } else if (level !== 'ok') {
+    message = '校准结果误差较大，建议重新对表'
   } else {
-    message = `时钟偏差 ${formatSkew(skewMs)}：已超过一格，出码很可能不被接受，请手动微调`
+    message = '已校准'
   }
 
   return { level, skewMs, stale, message }

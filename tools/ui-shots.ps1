@@ -1,33 +1,36 @@
 ﻿<#
-  UI 截图套件（方向 C 大码双栏批）：用 CDP + 临时库把关键界面拍成 PNG，
+  UI 截图套件：用 CDP + 临时库把关键界面拍成 PNG，
   供人工视觉评审与像素断言（empty-light.png 的 (10,10) 应为 251,250,247 = --bg #fbfaf7；
   系统深色模式下未解锁仍必须是浅色 —— 首帧主题由 index.html 的 data-theme="light" 钉住）。
 
   覆盖面（≥5 张，全部落在 .zcode/artifacts/ui/）：
     empty-light.png        空库首屏（可添加首条、从快照恢复）
     add-recovery-hint.png  填写服务名称后的恢复码提醒（密钥与恢复码栏均为空）
-    onboarding-1040x820.png 首次引导在宽屏下的三步与操作
-    onboarding-390x844.png 首次引导在窄屏下的三步与操作
+    empty-390x844.png      窄屏下的首次添加与恢复入口
+    add-390x640.png        窄屏默认只展开名称和设置密钥
     enable-app-lock.png    在设置中主动开启应用锁的口令表单（未输入口令）
     entries-light.png      一条 RFC 演示条目（无详情遮挡，产品默认 720×760）
-    entries-1040x820.png   1040×820 双列主界面（43px 码字、无卡片背景/阴影）
-    detail-light.png       独立详情模态（持续倒计时 + 置顶原位更新）
-    entries-wide-light.png 关闭详情后的宽窗双列主界面
-    entries-390x844.png   390px 移动几何（22px 边距、40/44px 控件、145px 单条）
-    settings-light.png     设置面板（托盘与自启分区）
-    settings-720x560.png   minHeight=560 下设置面板：主行动「保存设置」必须固定在首屏底栏
-    backup-light.png       备份中心（设备保护库：常驻库文件路径行 + 复制按钮）
+    entries-1040x820.png   1040×820 单个账号时占满列表宽度（43px 码字）
+    entries-demo-1440x900.png  四个公开演示账号的宽屏双列
+    entries-demo-390x844.png   四个公开演示账号的窄屏单列
+    edit-light.png         统一编辑界面（名称和已有账号标识）
+    edit-options-light.png 编辑界面的更多选项
+    entries-wide-light.png 保存编辑后的单账号宽窗界面
+    entries-390x844.png    390px 单列条目和顶部操作
+    settings-light.png     设置面板（高级设置默认收起）
+    settings-720x560.png   短窗口下常用设置与关闭入口
+    backup-light.png       备份页（本机备份状态、导出和恢复入口）
     locked-light.png       锁定屏（诊断行默认折叠，不露绝对路径）
     locked-error.png       锁定屏错误态（role=alert 错误行）
-    import-light.png       导入选择器（三张原生 button 来源卡）
+    import-light.png       导入选择器（文件和粘贴两个入口）
     stress-360x460.png     360×460 窄视口压力图 —— 刻意低于产品 minWidth=720（真窗口
                            到不了这个宽度），只看顶栏会不会重叠，不代表任何真实窗口
 
   主口令是一次性字符串（仅存在于临时目录的临时库里），跑完连临时目录一起删。
 
   ⚠ 运行纪律：外部统一串行跑（同一时刻只许一个 localotp 实例，多个 CDP 实例会互相
-  抢 dev server 与临时目录）。脚本内含空库页脚、43/39px、双列/单列、无卡片、详情倒计时、
-  置顶原位更新与页面焦点断言。它会：
+  抢 dev server 与临时目录）。脚本检查空库入口、录入和设置折叠、响应式账号布局与倒计时、
+  置顶原位更新与页面焦点。它会：
     · 预检：已有 localotp 进程或 CDP 端口被占 → 立刻非零退出，不动任何状态；
     · dev server 已在听就复用（reused，只收自己拉起的 devOwned 进程树）；
     · 自拉 debug exe 带 LOCALOTP_VAULT_DIR=<临时目录>（只有 debug 构建认），跑完全收。
@@ -260,32 +263,29 @@ try {
 
   # 1. 空库首屏：添加与恢复入口、零预置（系统深色下仍由 index.html 钉住浅色）
   $t = [string](Eval 'document.body.innerText')
-  if ($t -notmatch '添加账号，获取登录验证码') { throw '空库首屏缺少添加账号引导' }
-  $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.querySelectorAll('article.entry').length === 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && !document.getElementById('entry-count') && !document.querySelector('.live') && !document.getElementById('foot-path') && document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")
+  if ($t -notmatch '添加第一个账号') { throw '空库首屏缺少添加账号入口' }
+  $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.querySelectorAll('article.entry').length === 0 && !document.getElementById('foot') && !document.getElementById('btn-mask') && !document.getElementById('btn-lock') && document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")
   if (-not $emptyChrome) { throw '空库添加与恢复入口或页面布局断言失败' }
   if (-not [bool](Eval "document.querySelector('#btn-add-empty').textContent.trim() === '添加账号' && document.querySelector('#btn-restore-empty').textContent.trim() === '从备份恢复'")) { throw '空库的两个入口文案不匹配' }
-  Write-Output '  ok  空库可添加首条或从备份恢复，主界面无 count/live/footer 小字'
-  if (-not (Wait-Dom "document.querySelectorAll('#onboarding-intro li').length===3 && !!document.querySelector('#btn-skip-onboarding')" 10)) { throw '首次三步引导未显示' }
   Set-Viewport 1040 820
-  if (-not (Wait-Dom "getComputedStyle(document.querySelector('#onboarding-intro ol')).gridTemplateColumns.split(' ').length===3" 10)) { throw '宽屏引导未正常分三列' }
-  Shot 'onboarding-1040x820.png'
+  if (-not (Wait-Dom "innerWidth===1040 && Math.abs(document.querySelector('#empty-state').getBoundingClientRect().width-document.getElementById('entries').getBoundingClientRect().width)<1" 10)) { throw '宽屏空库没有跨满列表' }
+  Write-Output '  ok  空库可添加首条或从备份恢复，主界面无 count/live/footer 小字'
   Set-Viewport 390 844
-  if (-not (Wait-Dom "(()=>{const g=document.querySelector('#onboarding-intro ol');return !!g && getComputedStyle(g).gridTemplateColumns.split(' ').length===1 && g.scrollWidth<=g.clientWidth+1 && document.getElementById('btn-skip-onboarding').getBoundingClientRect().bottom<=innerHeight})()" 10)) { throw '窄屏引导未正常单列或跳过不可见' }
-  Shot 'onboarding-390x844.png'
-  [void](Eval "document.getElementById('btn-skip-onboarding').focus(); 1")
-  Press-Enter
-  if (-not (Wait-Dom "!document.getElementById('onboarding-intro') && document.activeElement?.id==='btn-add-empty'" 10)) { throw '键盘跳过引导后未聚焦添加账号' }
-  [void](Eval "window.__onboardingBeforeReload=true; 1")
-  [void](Cdp 'Page.reload' @{ignoreCache=$true})
-  if (-not (Wait-Dom "!window.__onboardingBeforeReload && !!document.getElementById('btn-add-empty') && !document.getElementById('onboarding-intro')" 10)) { throw '重复打开仍自动展示新手引导' }
+  if (-not (Wait-Dom "['btn-add-empty','btn-restore-empty'].every(id=>{const r=document.getElementById(id).getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})" 10)) { throw '窄屏空库操作不在首屏内' }
+  Shot 'empty-390x844.png'
   Set-Viewport $Width $Height
-  Write-Output '  ok  首次引导、390px 单列、键盘跳过与重复启动'
   Shot 'empty-light.png'
 
   # 2. 添加表单：GitHub + RFC 6238 附录 B 演示种子 → 恢复码缺口提醒 + 出码预览
   [void](Eval "document.getElementById('btn-add').click(); 1")
   if (-not (Wait-Dom "!!document.querySelector('.dialog input[type=text]')" 10)) { throw '添加对话框没打开' }
+  Set-Viewport 390 640
+  if (-not (Wait-Dom "document.querySelectorAll('.dialog details').length===1 && document.getElementById('account-optional')?.open===false && document.getElementById('btn-account-import')?.getClientRects().length>0 && [...document.querySelectorAll('.dialog input[type=text], .dialog textarea')].filter(n=>!n.closest('details:not([open])')).length===2" 10)) { throw '录入首屏未只展开名称和密钥，或导入入口不可见' }
+  if (-not [bool](Eval "document.activeElement===document.querySelector('.dialog textarea')")) { throw '添加账号后应直接聚焦设置密钥' }
+  Shot 'add-390x640.png'
+  Set-Viewport $Width $Height
   [void](TypeNth '.dialog input[type=text]' 0 'GitHub')
+  [void](Eval "document.querySelector('#account-optional summary').click(); 1")
   Poke
   Shot 'add-recovery-hint.png'
   [void](TypeNth '.dialog input[type=text]' 1 'demo@example.com')
@@ -293,136 +293,230 @@ try {
   [void](TypeNth '.dialog textarea' 1 "Demo-AbC-0001`nDemo-XyZ-0002")
   if (-not (Wait-Dom "!!document.querySelector('.dialog .pv:not([hidden])')" 15)) { throw '出码预览没出现' }
 
-  # 3. 首次保存需先写出口令快照，再切到设备保护。
+  # 3. 首次保存直接使用设备保护，并保留本机恢复副本。
   [void](ClickText '知道了，不再提醒')
   [void](TypeNth '.dialog input[type=text]' 0 'RFC6238 演示')
-  [void](ClickText '加入保管库')
-  Set-Viewport 390 640
-  $gateFits = "(()=>{const d=document.querySelector('#device-init-gate[open]'),b=document.querySelector('#device-gate-backup');if(!d||!b)return false;b.scrollIntoView({block:'nearest'});const r=d.getBoundingClientRect(), t=b.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&t.top>=0&&t.bottom<=innerHeight})()"
-  if (-not (Wait-WindowFixture $gateFits 10)) { throw '390px 首次备份闸门的主要按钮不可达' }
-  Shot 'device-gate-390x640.png'
-  Initialize-WindowFixtureGate 'ui-shots-first-backup-7001'
-  $backupFits = "(()=>{const d=document.querySelector('#device-init-gate[open]'),b=document.querySelector('#first-backup-save');if(!d||!b)return false;b.scrollIntoView({block:'nearest'});const t=b.getBoundingClientRect();return t.left>=0&&t.right<=innerWidth&&t.top>=0&&t.bottom<=innerHeight})()"
-  if (-not (Wait-WindowFixture $backupFits 10)) { throw '390px 首份快照的保存按钮不可达' }
-  Shot 'device-gate-save-390x640.png'
-  Save-WindowFixtureBackup (Join-Path $VaultDir 'first-backup-fixture.lotp')
-  Set-Viewport $Width $Height
+  [void](ClickText '^保存账号$')
   if (-not (Wait-Dom "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length === 1" 60)) { throw '首次加密保存没完成' }
-  if (-not [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device' && s.exists)")) { throw '首次库未持久化为设备保护模式' }
-  # 模拟从旧版本升级：已有库而尚无引导标记。刷新后自动进列表，也不能强行弹出引导。
-  [void](Eval "localStorage.removeItem('localotp.guide.v1'); window.__onboardingBeforeReload=true; 1")
+  if (-not [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='device' && s.exists && s.local_backup_state==='current')")) { throw '首次库或自动恢复副本未持久化' }
+  [void](Eval "window.__beforeReload=true; 1")
   [void](Cdp 'Page.reload' @{ignoreCache=$true})
-  if (-not (Wait-Dom "!window.__onboardingBeforeReload && document.querySelectorAll('article.entry').length===1 && !document.getElementById('onboarding-intro') && !localStorage.getItem('localotp.guide.v1')" 20)) { throw '已有库重新打开后自动引导或没进列表' }
+  if (-not (Wait-Dom "!window.__beforeReload && document.querySelectorAll('article.entry').length===1 && !document.querySelector('.dialog')" 20)) { throw '设备保护库重新打开后没直接进入列表' }
   Start-Sleep -Milliseconds 600
   Poke
   Shot 'entries-light.png'
 
-  # 3b. 宽窗主列表：码字 43px、单元无卡片背景/阴影；单条目收敛为单列（不留半屏空白）。
+  # 3b. 宽窗中，上层显示账号和菜单，下层突出验证码和青色倒计时。
   Set-Viewport 1040 820
   Start-Sleep -Milliseconds 400
-  $wide = [string](Eval "(()=>{const e=document.querySelector('article.entry'), c=e&&e.querySelector('.entry-code'), s=c&&getComputedStyle(c); const cols=s?getComputedStyle(e.parentElement).gridTemplateColumns.split(' ').length:0; const cs=e&&getComputedStyle(e); return JSON.stringify({code:s&&s.fontSize,cols,bg:cs&&cs.backgroundColor,shadow:cs&&cs.boxShadow})})()")
-  $wm = $wide | ConvertFrom-Json
-  if (-not [bool](Eval "getComputedStyle(document.querySelector('article .account')).fontSize==='14px' && !document.getElementById('empty-state')")) { throw '账号字号或已有条目后的空态不正确' }
-  if ($wm.code -ne '43px' -or $wm.bg -ne 'rgba(0, 0, 0, 0)' -or $wm.shadow -ne 'none') { throw "宽窗 43px/无卡片断言失败：$wide" }
-  if ($wm.cols -ne 1) { throw "单条目应收敛为单列，实际 $($wm.cols) 列：$wide" }
-  Write-Output "  ok  1040px 单条目单列、码字 $($wm.code)、无卡片背景阴影"
-  [void](Eval "document.getElementById('stage').scrollTop=0; 1")
-  $introWide = [string](Eval "(()=>{const i=document.querySelector('.intro').getBoundingClientRect(), g=document.getElementById('entries').getBoundingClientRect(); return JSON.stringify({h:i.height,y:g.top})})()")
-  $iw = $introWide | ConvertFrom-Json
-  if ([Math]::Abs([double]$iw.h - 37.4) -gt 1 -or [Math]::Abs([double]$iw.y - 185.4) -gt 1) { throw "宽窗页头节奏偏离精简后的 C 原型：$introWide" }
-  Write-Output "  ok  宽窗页头高 $($iw.h)px、列表 y=$($iw.y)，与 C 原型一致"
+  if (-not [bool](Eval "getComputedStyle(document.querySelector('article .entry-code')).fontSize==='43px' && getComputedStyle(document.querySelector('article .account')).fontSize==='14px' && !document.getElementById('empty-state')")) { throw '宽窗账号和大码字号不正确' }
   Poke
   Shot 'entries-1040x820.png'
+  if (-not [bool](Eval @'
+(() => {
+  const search = document.getElementById('search')
+  const grid = document.getElementById('entries')
+  const apply = value => {
+    search.value = value
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  const fillsGrid = selector => {
+    const child = grid.querySelector(selector)
+    return !!child && Math.abs(child.getBoundingClientRect().width - grid.getBoundingClientRect().width) < 1
+  }
+  try {
+    apply('RFC6238')
+    const oneResultFills = fillsGrid('.entry') && grid.querySelectorAll('.entry').length === 1
+    apply('不存在的演示账号')
+    return oneResultFills && fillsGrid('.empty') && !grid.querySelector('.entry')
+  } finally { apply('') }
+})()
+'@)) { throw '宽屏的单个搜索结果或无结果提示没有跨满列表' }
 
-  # 3c. 独立详情模态：倒计时与置顶原位更新；关闭后再拍宽窗主列表。
-  [void](Eval "document.querySelector('[data-action=entry-detail]').click(); 1")
-  if (-not (Wait-Dom "!!document.querySelector('.dialog[data-detail-id]')" 10)) { throw '详情模态没打开' }
-  if ((Eval 'document.body.innerText') -notmatch '已记录 2 个') { throw '详情未显示恢复码数量' }
-  if (-not [bool](Eval "!!document.querySelector('.dialog .detail-adv')")) { throw '高级参数未收进详情' }
-  $before = [string](Eval "document.querySelector('.dialog [data-detail-left]').textContent")
-  Start-Sleep -Milliseconds 1200
-  $after = [string](Eval "document.querySelector('.dialog [data-detail-left]').textContent")
-  if ($before -eq $after) { throw '详情倒计时没有持续更新' }
-  [void](Eval "document.querySelector('.dialog [data-action=toggle-pin]').click(); 1")
-  if (-not (Wait-Dom "document.querySelector('.dialog [data-action=toggle-pin]')?.getAttribute('aria-pressed') === 'true'" 10)) { throw '详情置顶状态未原位更新' }
+  # 3c. 菜单保留编辑和删除。编辑默认收起预览，改动出码参数时才显示。
+  [void](Eval "document.querySelector('.entry .more-btn').click(); 1")
+  if (-not [bool](Eval "Array.from(document.querySelectorAll('.entry-menu:not([hidden]) [role=menuitem]')).map(node=>node.dataset.action).join(',')==='entry-edit,entry-delete'")) { throw '账号菜单未收为编辑与删除' }
+  [void](Eval "document.querySelector('[data-action=entry-edit]').click(); 1")
+  if (-not (Wait-Dom "document.querySelector('.dialog[aria-label=""编辑账号""] .pv')?.hidden===true && document.getElementById('account-optional')?.open===false && [...document.querySelectorAll('.dialog input[type=text]')].some(input=>input.value==='demo@example.com' && input.getClientRects().length)" 10)) { throw '编辑默认应显示账号标识，并收起预览及更多选项' }
   Poke
-  Shot 'detail-light.png'
-  [void](Eval "document.querySelector('.dialog .dialog-head button').click(); 1")
-  if (-not (Wait-Dom "!document.querySelector('.dialog') && document.activeElement?.id === 'main-title'" 10)) { throw '详情关闭后未把焦点回退到页面标题' }
+  Shot 'edit-light.png'
+  [void](Eval "document.querySelector('#account-optional summary').click(); 1")
+  if (-not (Wait-Dom "document.querySelector('#account-optional[open] #account-code-parameters select')?.getClientRects().length>0 && document.querySelector('#account-optional [data-protected-field=recovery]')?.textContent.includes('已保存 2 行')" 10)) { throw '编辑更多选项未显示出码参数与恢复码' }
+  [void](Eval "(()=>{const period=document.querySelectorAll('#account-code-parameters .adv-row input[type=number]')[1];period.stepUp();period.dispatchEvent(new Event('input',{bubbles:true}));return true})()")
+  if (-not (Wait-Dom "document.querySelector('.dialog .pv:not([hidden]) #pv-code')?.textContent.trim().length>0" 10)) { throw '修改周期没有显示预览' }
+  $before = [string](Eval "document.querySelector('.dialog .pv-cap').textContent")
+  if (-not (Wait-Dom "document.querySelector('.dialog .pv-cap')?.textContent !== '$before'" 4)) { throw '编辑预览的倒计时没有持续更新' }
+  [void](Eval "(()=>{const period=document.querySelectorAll('#account-code-parameters .adv-row input[type=number]')[1];period.stepDown();period.dispatchEvent(new Event('input',{bubbles:true}));return true})()")
+  if (-not (Wait-Dom "document.querySelector('.dialog .pv')?.hidden===true" 4)) { throw '还原周期后预览没有收起' }
+  [void](Eval "(()=>{const pin=[...document.querySelectorAll('#account-optional .check-row')].find(n=>n.textContent.trim()==='置顶')?.querySelector('input'); if(!pin)throw Error('没有置顶开关'); pin.click(); return 1})()")
+  Shot 'edit-options-light.png'
+  [void](ClickText '^保存修改$')
+  if (-not (Wait-Dom "!document.querySelector('.dialog') && !!document.querySelector('.entry .issuer use[href=""#i-pin""]') && document.activeElement?.id === 'main-title'" 10)) { throw '编辑保存后未置顶或焦点未回到列表' }
   Poke
   Shot 'entries-wide-light.png'
-  # 临界宽度需要实际有右列及滚动条。临时渲染六个布局样本，退出即移除，不写库或截图。
-  foreach ($boundary in 760, 761) {
+  # 界面内克隆公开测试条目，仅供几何断言或截图。不给副本绑定真实数据或交互。
+  $cloneSamples = @'
+(original, fixtures) => fixtures.map((fixture, index) => {
+  const card = original.cloneNode(true)
+  card.removeAttribute('data-id')
+  card.setAttribute('data-ui-shot-sample', String(index))
+  card.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'))
+  card.querySelectorAll('[data-entry], [data-code], [data-left], [data-rail]').forEach(node => {
+    for (const name of ['data-entry', 'data-code', 'data-left', 'data-rail']) node.removeAttribute(name)
+  })
+  const menu = card.querySelector('.more-btn')
+  menu.removeAttribute('aria-controls')
+  const title = card.querySelector('.issuer span')
+  const account = card.querySelector('.account')
+  if (fixture.title) {
+    title.textContent = title.title = fixture.title
+    account.textContent = account.title = fixture.account
+    card.querySelector('.issuer .ic')?.remove()
+    menu.setAttribute('aria-label', fixture.title + ' 更多操作')
+    card.querySelector('.cell-code').setAttribute('aria-label', '复制 ' + fixture.title + ' 验证码')
+  }
+  const code = card.querySelector('.entry-code')
+  if (fixture.code) {
+    code.textContent = fixture.code
+    code.classList.toggle('masked', fixture.code.includes('•'))
+  }
+  const seconds = card.querySelector('.remain')
+  seconds.textContent = String(fixture.seconds)
+  seconds.classList.toggle('urgent', fixture.seconds <= 5)
+  const rail = card.querySelector('.rail')
+  rail.classList.toggle('urgent', fixture.seconds <= 5)
+  rail.querySelector('i').style.width = Math.min(fixture.seconds / 30, 1) * 100 + '%'
+  return card
+})
+'@
+  # 检查不同码长、极窄视口、双列断点两侧及 3600 秒倒计时。
+  foreach ($boundary in 360, 390, 720, 840, 900, 1040, 1440) {
     Set-Viewport $boundary 560
-    $layoutOk = [bool](Eval @'
+    $layoutProbe = @'
 (() => {
   const grid = document.getElementById('entries')
   const original = grid.querySelector('article.entry')
-  const samples = ['000 000', '0000000', '0000 0000', '••• •••', '••• •••'].map(text => {
-    const card = original.cloneNode(true)
-    const code = card.querySelector('.entry-code')
-    code.textContent = text
-    code.classList.toggle('masked', text.includes('•'))
-    card.querySelector('.remain').textContent = '300'
-    return card
-  })
+  const clone = __CLONE_SAMPLES__
+  const samples = clone(original, ['000 000', '0000000', '0000 0000', '••• •••'].map(code => ({ code, seconds: 3600 })))
   try {
     grid.append(...samples)
-    const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length
-    return columns === (innerWidth <= 760 ? 1 : 2) && grid.scrollWidth <= grid.clientWidth + 1 &&
-      samples.every(card => {
-        const rect = s => card.querySelector(s).getBoundingClientRect()
-        const bounds = rect('.cell-code'), code = rect('.entry-code'), seconds = rect('.remain')
-        return rect('.rail').width >= 8 && seconds.right <= bounds.right + 1 &&
-          (seconds.top >= code.bottom - 1 || rect('.rail').left >= code.right - 1)
-      })
+    const tracks = getComputedStyle(grid).gridTemplateColumns.split(' ').map(parseFloat).filter(width => width > 1)
+    const gap = parseFloat(getComputedStyle(grid).columnGap)
+    const cards = [original, ...samples]
+    const bounds = cards.map(card => card.getBoundingClientRect())
+    const gridRect = grid.getBoundingClientRect()
+    const rows = cards.map((card, index) => {
+      const rect = s => card.querySelector(s).getBoundingClientRect()
+      const row = bounds[index]
+      const beside = index % tracks.length !== 0 ? bounds[index - 1] : undefined
+      const above = bounds[index - tracks.length]
+      const identity = rect('.entry-id'), codeButton = rect('.cell-code')
+      const code = rect('.entry-code'), seconds = rect('.remain'), rail = rect('.rail'), more = rect('.more-btn')
+      return {
+        placed: Math.abs(row.width - tracks[index % tracks.length]) < 1 &&
+          (beside ? Math.abs(row.left - beside.right - gap) < 1 && Math.abs(row.top - beside.top) < 1
+            : Math.abs(row.left - gridRect.left) < 1) && (!above || row.top >= above.bottom - 1),
+        upper: Math.abs(identity.top - more.top) < 1 && identity.right <= more.left + 1 &&
+          Math.max(identity.bottom, more.bottom) <= codeButton.top + 1 && more.right <= row.right + 1,
+        lower: Math.abs(identity.left - code.left) < 1 && code.right <= rail.left + 1 &&
+          rail.right <= seconds.left + 1 && seconds.right <= row.right + 1 &&
+          seconds.top < code.bottom && code.top < seconds.bottom,
+        rail: rail.width >= 8 && rail.height >= 1,
+      }
+    })
+    // 移动版更多按钮的透明命中区可进入列表侧边距，实际页面仍不应横向溢出。
+    const stage = document.getElementById('stage')
+    const font = getComputedStyle(original.querySelector('.entry-code')).fontSize
+    return JSON.stringify({ fit: stage.scrollWidth <= stage.clientWidth + 1, font, tracks, gap, rows })
   } finally { samples.forEach(card => card.remove()) }
 })()
-'@)
-    if (-not $layoutOk) { throw "${boundary}px 断点下验证码、时间轨或三位倒计时越界" }
+'@
+    $layout = [string](Eval ($layoutProbe.Replace('__CLONE_SAMPLES__', $cloneSamples)))
+    $layoutResult = $layout | ConvertFrom-Json
+    $expectedFont = if ($boundary -le 360) { '34px' } elseif ($boundary -le 760) { '39px' } else { '43px' }
+    $expectedColumns = if ($boundary -ge 900) { 2 } else { 1 }
+    $tooNarrow = $expectedColumns -eq 2 -and ($layoutResult.tracks | Where-Object { $_ -lt 359.5 })
+    if (-not $layoutResult.fit -or $layoutResult.font -ne $expectedFont -or $layoutResult.tracks.Count -ne $expectedColumns -or
+        $layoutResult.gap -ne 44 -or $tooNarrow -or ($layoutResult.rows | Where-Object { -not ($_.placed -and $_.upper -and $_.lower -and $_.rail) })) {
+      throw "${boundary}px 下账号分栏或大码布局异常：$layout"
+    }
+  }
+  Write-Output '  ok  窄窗单列、宽窗双列，最长验证码、遮码和倒计时均完整'
+  $demoSetup = @'
+(() => {
+  const grid = document.getElementById('entries')
+  const original = grid.querySelector('article.entry')
+  const clone = __CLONE_SAMPLES__
+  grid.append(...clone(original, [
+    { title: 'GitHub 演示', account: 'github@example.com', seconds: 24 },
+    { title: 'Google 演示', account: 'google@example.com', seconds: 17 },
+    { title: 'Microsoft 演示', account: 'microsoft@example.com', seconds: 8 },
+  ]))
+  document.getElementById('stage').scrollTop = 0
+  return true
+})()
+'@
+  try {
+    [void](Eval ($demoSetup.Replace('__CLONE_SAMPLES__', $cloneSamples)))
+    Set-Viewport 1440 900
+    Shot 'entries-demo-1440x900.png'
+    Set-Viewport 390 844
+    Shot 'entries-demo-390x844.png'
+  } finally {
+    [void](Eval "document.querySelectorAll('[data-ui-shot-sample]').forEach(card=>card.remove()); true")
   }
   Set-Viewport $Width $Height
   Start-Sleep -Milliseconds 300
-  $narrow = [string](Eval "(()=>{const e=document.querySelector('article.entry'), c=e&&e.querySelector('.entry-code'); return JSON.stringify({code:c&&getComputedStyle(c).fontSize,cols:e?getComputedStyle(e.parentElement).gridTemplateColumns.split(' ').length:0})})()")
-  $nm = $narrow | ConvertFrom-Json
-  if ($nm.code -ne '39px' -or $nm.cols -ne 1) { throw "720px 应单列且码字为 39px，实际 $narrow" }
-  Write-Output "  ok  720px 单列、码字 $($nm.code)"
 
   # 4. 设置面板
   [void](Eval "document.getElementById('btn-settings').click(); 1")
   if (-not (Wait-Dom "!!document.querySelector('.scrim')" 10)) { throw '设置面板没打开' }
   Poke
   Shot 'settings-light.png'
-  [void](Eval "document.getElementById('btn-settings-onboarding').focus(); 1")
+  if (-not [bool](Eval "document.getElementById('settings-advanced')?.open===false && document.getElementById('settings-clock')?.open===false && !!document.querySelector('#settings-advanced #btn-mask') && ![...document.querySelectorAll('.dialog button')].some(button=>button.textContent.trim()==='保存设置')")) { throw '设置首屏未折叠低频项，或仍显示统一保存按钮' }
+  [void](Eval "document.querySelector('#settings-advanced summary').focus(); 1")
   Press-Enter
-  if (-not (Wait-Dom "document.querySelectorAll('details.onboarding-review[open] ol li').length===3" 6)) { throw '设置内无法用键盘重看三步引导' }
+  if (-not (Wait-Dom "document.querySelector('#settings-advanced[open] #btn-mask')?.getClientRects().length>0" 6)) { throw '无法用键盘展开高级设置并找到遮码入口' }
   Press-Enter
-  if (-not (Wait-Dom "!document.querySelector('details.onboarding-review[open]') && document.activeElement?.id==='btn-settings-onboarding'" 6)) { throw '重看的引导无法用键盘收起' }
+  if (-not (Wait-Dom "document.getElementById('settings-advanced')?.open===false && document.activeElement?.matches('#settings-advanced summary')" 6)) { throw '无法用键盘收起高级设置' }
+  [void](Eval "document.querySelector('#settings-clock summary').click(); 1")
+  if (-not (Wait-Dom "document.querySelector('#settings-clock[open] #settings-auto-calibration')?.getClientRects().length>0 && document.getElementById('btn-calibrate')?.getClientRects().length>0 && document.getElementById('settings-clock-status')?.textContent.length>0 && document.getElementById('settings-clock-advanced')?.open===false && document.getElementById('settings-time-servers')?.getClientRects().length===0" 6)) { throw '时间校准状态或首层操作不完整，或高级时间服务器设置没有折叠' }
+  [void](Eval "document.querySelector('#settings-clock summary').click(); 1")
 
-  # 4b. minHeight=560 下的设置面板：主行动「保存设置」必须钉在对话框底栏、落在首屏
-  #     视口内（视觉评审 medium：原先它在 fold 之下，短窗口里连按钮都看不见）。
-  #     断言不过就直接 throw —— 截图套件同时是这条收口的回归闸门。
+  # 4b. 短窗口中，确认常用设置和对话框关闭操作都可直接触达。
   Set-Viewport 720 560
   Start-Sleep -Milliseconds 400
   Poke
-  $saveVisible = [bool](Eval "(()=>{const b=[...document.querySelectorAll('.dialog .dialog-foot .actions button')].find(x=>x.textContent.trim()==='保存设置'); if(!b) return false; const r=b.getBoundingClientRect(); return r.top>=0 && r.bottom<=innerHeight && r.width>0})()")
-  if (-not $saveVisible) { throw '720×560 下「保存设置」没落在首屏视口内（底栏固定失效？）' }
-  Write-Output '  ok  720×560 下「保存设置」在首屏视口内（.dialog-foot 固定生效）'
+  $essentialsVisible = [bool](Eval @'
+['#btn-enable-app-lock', '#btn-settings-backup', '.dialog-head button[aria-label="关闭"]'].every(selector => {
+  const node = document.querySelector(selector)
+  if (!node) return false
+  const bounds = node.getBoundingClientRect()
+  return bounds.top >= 0 && bounds.bottom <= innerHeight && bounds.width > 0
+})
+'@)
+  if (-not $essentialsVisible) { throw '720×560 下应用锁、备份或关闭操作不在首屏' }
+  Write-Output '  ok  720×560 下常用设置与关闭操作可见'
   Shot 'settings-720x560.png'
   Set-Viewport $Width $Height
   Start-Sleep -Milliseconds 300
 
-  # 5. 从设置进入备份中心，出现常驻路径行
+  # 5. 从设置进入备份页。路径与迁移入口默认折叠，强调本机备份状态和换机操作。
   [void](Eval "document.getElementById('btn-settings').click(); 1")
   if (-not (Wait-Dom "!!document.getElementById('btn-settings-backup')" 10)) { throw '设置备份入口没出现' }
   [void](Eval "document.getElementById('btn-settings-backup').click(); 1")
   if (-not (Wait-Dom "document.getElementById('view-backup')?.hidden === false && document.activeElement?.id === 'backup-title'" 10)) { throw '备份页未主动聚焦标题' }
-  if (-not (Wait-Dom "(()=>{const n=document.getElementById('backup-path'); return !!n && n.textContent.length > 0 && !n.textContent.startsWith('正在查询')})()" 15)) { throw '备份中心路径行没就绪' }
+  if (-not (Wait-Dom "document.getElementById('local-backup-status')?.textContent.startsWith('本机自动备份 · ') && document.getElementById('portable-backup-hint')?.textContent.includes('换电脑或重装前') && document.getElementById('btn-add')?.hidden===true && ['btn-export-snapshot','btn-restore-snapshot'].every(id=>document.getElementById(id)?.getClientRects().length>0) && document.getElementById('backup-more-options')?.open===false && !!document.querySelector('#backup-more-options #backup-path')" 15)) { throw '备份页未区分本机和换机备份，或仍显示添加账号及折叠内的路径' }
+  [void](Eval "document.querySelector('#backup-more-options summary').click(); 1")
+  if (-not (Wait-Dom "(()=>{const n=document.querySelector('#backup-more-options[open] #backup-path'); return !!n && n.textContent.length > 0 && !n.textContent.startsWith('正在查询')})()" 15)) { throw '展开备份更多选项后路径未就绪' }
+  [void](Eval "document.querySelector('#backup-more-options summary').click(); 1")
   $regions = [bool](Eval "document.getElementById('view-main')?.getAttribute('role') === 'region' && document.getElementById('view-backup')?.getAttribute('role') === 'region' && !document.querySelector('[role=tablist],[role=tab],[aria-selected]')")
   if (-not $regions) { throw '页面仍是 tab 语义，未迁移为 region' }
   Write-Output '  ok  备份页标题获得焦点，两个页面为普通 region'
   Poke
   Shot 'backup-light.png'
+  [void](Eval "document.getElementById('btn-back-entries').click(); 1")
+  if (-not (Wait-Dom "document.getElementById('view-main')?.hidden===false && document.getElementById('btn-add')?.hidden===false" 10)) { throw '返回验证码页后未恢复添加入口' }
 
   # 6. 设备库先明确开启应用锁，再测试锁定界面。
   [void](Eval "document.getElementById('btn-settings').click(); document.getElementById('btn-enable-app-lock').click(); 1")
@@ -432,7 +526,11 @@ try {
   [void](TypeNth '#app-lock-form input[type=password]' 1 'ui-shots 一次性口令')
   [void](Eval "document.getElementById('app-lock-form').requestSubmit(); 1")
   if (-not (Wait-Dom "!document.getElementById('app-lock-form') && window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password')" 60)) { throw '应用锁未开启' }
-  [void](Eval "document.querySelector('.dialog-head button')?.click(); 1")
+  [void](Eval "document.getElementById('btn-settings').click(); 1")
+  if (-not (Wait-Dom "document.getElementById('settings-lock-options')?.open===false" 5)) { throw '应用锁选项未默认折叠' }
+  [void](Eval "document.querySelector('#settings-lock-options summary').click(); 1")
+  if (-not (Wait-Dom "document.querySelector('#settings-lock-options[open] #settings-auto-lock')?.value==='0' && document.querySelector('#settings-lock-options[open] #settings-lock-on-blur')?.checked===false" 5)) { throw '新应用锁的空闲或失焦选项默认值不正确' }
+  [void](Eval "document.querySelector('.dialog-head button[aria-label=""关闭""]').click(); 1")
   if (-not (Wait-Dom "!document.querySelector('.dialog')" 5)) { throw '应用锁设置未收起' }
   [void](Eval "document.getElementById('btn-add').click(); 1")
   if (-not (Wait-Dom "!!document.querySelector('.dialog input[type=text]')" 10)) { throw '锁定草稿的添加窗未出现' }
@@ -449,7 +547,6 @@ try {
   } finally { $lockedFile.Dispose() }
   Set-Viewport $Width $Height
   if (-not (Wait-Dom "document.getElementById('view-locked')?.hidden === false" 10)) { throw '没进锁定屏' }
-  if ([bool](Eval "!!document.querySelector('#onboarding-intro,.onboarding-review')")) { throw '锁定后仍残留新手引导' }
   if (-not [bool](Eval "(()=>{const d=document.querySelector('#view-locked details'); return !!d && !d.open})()")) { throw '锁定屏诊断行默认未折叠' }
   Shot 'locked-light.png'
 
@@ -459,7 +556,7 @@ try {
   if (-not (Wait-Dom "(()=>{const n=document.getElementById('lk-err'); return !!n && n.textContent.length > 0})()" 20)) { throw '锁定屏错误行没出现' }
   Shot 'locked-error.png'
 
-  # 8. 正确口令解锁 → 导入选择器（三张原生 button 来源卡）
+  # 8. 正确口令解锁 → 导入选择器（文件或粘贴）
   [void](TypeNth '.gate input[type=password]' 0 'ui-shots 一次性口令')
   [void](ClickText '^解锁$')
   if (-not (Wait-Dom "document.getElementById('stage')?.hidden === false" 30)) { throw '解锁失败' }
@@ -467,8 +564,9 @@ try {
   [void](Wait-Dom "!!document.getElementById('btn-settings-backup')" 10)
   [void](Eval "document.getElementById('btn-settings-backup').click(); 1")
   [void](Wait-Dom "document.getElementById('view-backup')?.hidden === false" 10)
+  [void](Eval "document.querySelector('#backup-more-options summary').click(); 1")
   [void](Eval "document.getElementById('btn-import').click(); 1")
-  if (-not (Wait-Dom "document.querySelectorAll('.dialog .opt').length === 3" 10)) { throw '导入选择器没打开' }
+  if (-not (Wait-Dom "document.querySelectorAll('.dialog .opt').length===2 && !!document.getElementById('btn-import-file') && !!document.getElementById('btn-import-paste')" 10)) { throw '导入选择器没打开' }
   Poke
   Shot 'import-light.png'
 
@@ -485,14 +583,23 @@ try {
   [void](Eval "document.getElementById('stage').scrollTop=0; 1")
   Start-Sleep -Milliseconds 400
   $mobile = [string](Eval @'
-(()=>{const intro=document.querySelector('.intro').getBoundingClientRect(), grid=document.getElementById('entries').getBoundingClientRect(), e=document.querySelector('article.entry'), code=e&&e.querySelector('.entry-code').getBoundingClientRect(), er=e&&e.getBoundingClientRect(), icon=document.querySelector('.top-actions .iconbtn').getBoundingClientRect(), add=document.getElementById('btn-add').getBoundingClientRect(), foot=document.getElementById('foot'), fr=foot.getBoundingClientRect(), more=document.querySelector('.more-btn'); return JSON.stringify({introH:intro.height,listY:grid.top,listX:grid.x,listW:grid.width,codeX:code&&code.x,entryH:er&&er.height,icon:icon.width,add:add.width,footFlow:document.getElementById('stage').contains(foot),footY:fr.top,listBottom:grid.bottom,placeholder:document.getElementById('search').placeholder,footActionH:document.querySelector('.foot-actions').getBoundingClientRect().height,moreHit:getComputedStyle(more,'::after').width})})()
+(() => {
+  const rect = s => document.querySelector(s).getBoundingClientRect()
+  const grid = rect('#entries'), add = rect('#btn-add'), search = rect('#search'), settings = rect('#btn-settings')
+  const entry = document.querySelector('.entry')
+  const addStyle = getComputedStyle(document.getElementById('btn-add'))
+  return JSON.stringify({ listX: grid.left, listW: grid.width, entryH: rect('.entry').height, rowMin: getComputedStyle(entry).minHeight,
+    codeH: rect('.cell-code').height, font: getComputedStyle(entry.querySelector('.entry-code')).fontSize,
+    addH: add.height, addW: add.width, addRound: addStyle.borderRadius === '50%',
+    moreHit: getComputedStyle(document.querySelector('.more-btn'),'::after').width,
+    topFits: search.width > 0 && search.right <= settings.left && settings.right <= add.left && add.right <= innerWidth,
+    menuOnly: !document.getElementById('foot') && !document.getElementById('btn-mask') && !document.getElementById('btn-lock') })
+})()
 '@)
   $mm = $mobile | ConvertFrom-Json
-  if ([Math]::Abs([double]$mm.introH - 31.89) -gt 1 -or [Math]::Abs([double]$mm.listY - 169.89) -gt 1 -or $mm.listX -ne 22 -or $mm.listW -ne 346 -or $mm.codeX -ne 30 -or $mm.icon -ne 40 -or $mm.add -ne 44 -or -not $mm.footFlow -or $mm.placeholder -ne '搜索') { throw "390px 几何/页头/页脚偏离 C 原型：$mobile" }
-  if ([Math]::Abs([double]$mm.entryH - 145) -gt 1) { throw "390px 单条高度应为 145px：$mobile" }
-  if ([double]$mm.footActionH -lt 44 -or $mm.moreHit -ne '44px') { throw "390px 次级控件命中区不足 44px：$mobile" }
-  Write-Output "  ok  390px 页头/22px 边距/40+44px 控件/145px 单条/内容流页脚均符合 C"
-  Write-Output "  ok  390px 页脚动作与更多按钮命中区至少 44px"
+  if ([Math]::Abs($mm.listX - 22) -gt 1 -or [Math]::Abs($mm.listW - 346) -gt 1 -or [Math]::Abs($mm.entryH - 136) -gt 2 -or $mm.rowMin -ne '136px' -or $mm.font -ne '39px' -or -not $mm.topFits -or -not $mm.menuOnly) { throw "390px 顶栏或单列布局异常：$mobile" }
+  if ($mm.codeH -lt 43.5 -or [Math]::Abs($mm.addH - 44) -gt 0.5 -or [Math]::Abs($mm.addW - 44) -gt 0.5 -or -not $mm.addRound -or $mm.moreHit -ne '44px') { throw "390px 圆形添加按钮或触控命中区异常：$mobile" }
+  Write-Output '  ok  390px 下 39px 大码、136px 单列、44px 圆形加号，控件无重叠'
   Poke
   Shot 'entries-390x844.png'
   [void](Eval "document.getElementById('btn-settings').click(); 1")

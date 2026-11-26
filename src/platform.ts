@@ -89,25 +89,16 @@ export interface Platform {
 /** 备份提醒只住本机；清掉浏览器数据会丢，所以它永远只用于提示，不冒充权威状态。 */
 const BACKUP_LS_KEY = 'localotp.backup.v1'
 
-/** 仅在已确认无库时调用。只记本机是否展示过引导，不保存条目、账号或凭据。 */
-export function claimFirstUseGuide(): boolean {
-  try {
-    const key = 'localotp.guide.v1'
-    if (localStorage.getItem(key) === '1') return false
-    localStorage.setItem(key, '1')
-  } catch {
-    // 阻止站点存储的环境仍可使用引导与出码；当前页面的展示状态由 UI 保存。
-  }
-  return true
-}
-
 interface RustStatus {
   exists: boolean
   protection?: 'device' | 'password'
   device_available?: boolean
   escape_available?: boolean
   orphan_device_key?: boolean
-  state: 'absent' | 'locked' | 'unlocked'
+  local_backup_state?: VaultStatus['localBackupState']
+  local_backup_saved_at?: number | null
+  recovery_protection?: VaultStatus['recoveryProtection'] | null
+  state: VaultStatus['state']
   format_version: number | null
 }
 
@@ -158,7 +149,7 @@ async function ipc<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** 后端读回来的 JSON → 校验过的 payload；不合法就当损坏（绝不将就用半个库）。 */
-function toPayload(raw: string): VaultPayload {
+function toPayload(raw: string, reportNotices = true): VaultPayload {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -176,7 +167,7 @@ function toPayload(raw: string): VaultPayload {
   // initialPayload 与 write 收到的候选都是应用自己构造的。若将来给文本字段加任何限制，
   // 必须同时把 src/app.ts 里 `model.payload = withStamp` 改成采用 checked.payload，
   // 否则就会出现「界面里还在、盘上已被丢」的新不一致。
-  pushLoadNotices(checked.notices ?? [])
+  if (reportNotices) pushLoadNotices(checked.notices ?? [])
   return checked.payload
 }
 
@@ -215,12 +206,20 @@ function initialPayload(payload: VaultPayload): string {
 }
 
 function tauriVault(): VaultBackend {
+  const load = async (raw: string): Promise<VaultPayload> => {
+    const payload = toPayload(raw)
+    // 仅在主库通过条目校验后补齐副本；副本不可写不影响主库的打开。
+    await invoke('vault_reconcile_local_backup').catch(() => undefined)
+    return payload
+  }
   return {
     async status(): Promise<VaultStatus> {
       const s = await ipc(() => invoke<RustStatus>('vault_status'))
       return { exists: s.exists, state: s.state, formatVersion: s.format_version,
         protection: s.protection ?? 'password', deviceAvailable: s.device_available === true,
-        escapeAvailable: s.escape_available === true, orphanDeviceKey: s.orphan_device_key === true }
+        escapeAvailable: s.escape_available === true, orphanDeviceKey: s.orphan_device_key === true,
+        localBackupState: s.local_backup_state, localBackupSavedAt: s.local_backup_saved_at ?? undefined,
+        recoveryProtection: s.recovery_protection ?? undefined }
     },
     async init(master: string, payload?: VaultPayload): Promise<void> {
       const body = initialPayload(payload ?? createEmptyPayload())
@@ -232,7 +231,7 @@ function tauriVault(): VaultBackend {
     },
     async unlockDevice() {
       if (import.meta.env.DEV) vaultTestCalls.unlock++
-      return toPayload(await ipc(() => invoke<string>('vault_unlock_device')))
+      return load(await ipc(() => invoke<string>('vault_unlock_device')))
     },
     async enableAppLock(master) {
       await ipc(() => invoke('vault_enable_app_lock', { master }))
@@ -243,19 +242,34 @@ function tauriVault(): VaultBackend {
     async unlock(master: string): Promise<VaultPayload> {
       if (import.meta.env.DEV) vaultTestCalls.unlock++
       const raw = await ipc(() => invoke<string>('vault_unlock', { master }))
-      return toPayload(raw)
+      return load(raw)
     },
     async lock(): Promise<void> {
       await ipc(() => invoke('vault_lock'))
     },
     async read(): Promise<VaultPayload> {
       const raw = await ipc(() => invoke<string>('vault_read'))
-      return toPayload(raw)
+      return load(raw)
     },
     async write(payload: VaultPayload): Promise<void> {
       const checked = validatePayload(payload)
       if (!checked.ok) throw new Error(`写回被拒：${checked.errors.join('；')}`)
       await ipc(() => invoke('vault_write', { payload: JSON.stringify(checked.payload) }))
+    },
+    async previewLocalRecovery(master) {
+      const copy = await ipc(() => invoke<{ payload: string; revision: string; primary_payload: string | null }>(
+        'vault_preview_local_recovery', { master },
+      ))
+      const payload = toPayload(copy.payload, false)
+      let primary: VaultPayload | null = null
+      if (copy.primary_payload !== null) {
+        try { primary = toPayload(copy.primary_payload, false) } catch { /* 主库负载损坏，仍可恢复。 */ }
+      }
+      if (primary !== null) throw new Error('主库仍可打开，请返回重新打开保管库。')
+      return { payload, revision: copy.revision }
+    },
+    async restoreLocalRecovery(revision, master) {
+      return toPayload(await ipc(() => invoke<string>('vault_restore_local_recovery', { revision, master })))
     },
     async changeMaster(oldMaster: string, newMaster: string): Promise<void> {
       await ipc(() => invoke('vault_change_master', { old: oldMaster, new: newMaster }))

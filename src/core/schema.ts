@@ -28,7 +28,10 @@ export interface TotpEntry {
   pinned: boolean
   createdAt: number
   updatedAt: number
+  /** 旧版本的使用时间，继续随快照读写。 */
   lastUsedAt: number | null
+  /** 无名称且无账号标识时分配，仅用于本机列表的称呼。 */
+  unnamedNumber?: number
   /**
    * 恢复码提醒已送达标记（v1.1 第 4 项，纯 UX 字段）：非 null = 已向用户提示过「该站点
    * 通常随 2FA 发放恢复码」，不再重复轰炸（导入预览并入即送达 / 录入表单点了「知道了」）。
@@ -90,14 +93,14 @@ export interface VaultPayload {
 }
 
 export const DEFAULT_SETTINGS: VaultSettings = {
-  autoLockSeconds: 60,
-  lockOnBlur: true,
+  autoLockSeconds: 0,
+  lockOnBlur: false,
   sntpEnabled: true,
   sntpServers: ['pool.ntp.org', 'ntp.aliyun.com', 'cn.pool.ntp.org'],
   // 0.4.0 起出厂主题是「晨光纸白（light）」：首帧由 index.html 的 data-theme="light" 钉住，
   // 库未解锁读不到设置时也按 light 兜底；显式选了 system/dark 的旧库解锁后照常切换。
   theme: 'light',
-  clipboardClearMs: 15_000,
+  clipboardClearMs: 0,
   // 托盘与自启：托盘默认开（只多一个图标，不改任何窗口行为），其余三项全部默认关 ——
   // 出厂时 X 还是退出、不写注册表、不占全局热键，既有窗口语义与脚本路径逐字节不变。
   trayEnabled: true,
@@ -105,6 +108,13 @@ export const DEFAULT_SETTINGS: VaultSettings = {
   autostartEnabled: false,
   hotkeyEnabled: false,
   hotkeyAccelerator: DEFAULT_HOTKEY_ACCELERATOR,
+}
+
+// 老库缺少这些字段时，沿用旧版默认行为。
+const LEGACY_SETTINGS = {
+  autoLockSeconds: 60,
+  lockOnBlur: true,
+  clipboardClearMs: 15_000,
 }
 
 /**
@@ -296,6 +306,9 @@ export function validatePayload(input: unknown): ValidateResult {
     }
     // 缺席必须保持缺席，不补空串；显式字符串才规范化并保留。
     if (normalizedRecoveryCodes !== undefined) validated.recoveryCodes = normalizedRecoveryCodes
+    if (typeof e.unnamedNumber === 'number' && Number.isSafeInteger(e.unnamedNumber) && e.unnamedNumber > 0) {
+      validated.unnamedNumber = e.unnamedNumber
+    }
     entries.push(validated)
   })
 
@@ -306,13 +319,13 @@ export function validatePayload(input: unknown): ValidateResult {
   const themeRaw = str(s.theme)
   const accelerator = str(s.hotkeyAccelerator).trim()
   const settings: VaultSettings = normalizeSettings({
-    autoLockSeconds: Math.max(0, Math.round(num(s.autoLockSeconds, DEFAULT_SETTINGS.autoLockSeconds))),
-    lockOnBlur: bool(s.lockOnBlur, DEFAULT_SETTINGS.lockOnBlur),
+    autoLockSeconds: Math.max(0, Math.round(num(s.autoLockSeconds, LEGACY_SETTINGS.autoLockSeconds))),
+    lockOnBlur: bool(s.lockOnBlur, LEGACY_SETTINGS.lockOnBlur),
     sntpEnabled: bool(s.sntpEnabled, DEFAULT_SETTINGS.sntpEnabled),
     sntpServers: servers.length > 0 ? servers : [...DEFAULT_SETTINGS.sntpServers],
     // 缺失/非法 theme 一律回落 light（0.4.0 起的出厂观感）；显式 system/dark 原样保留
     theme: themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'system' ? themeRaw : 'light',
-    clipboardClearMs: Math.max(0, Math.round(num(s.clipboardClearMs, DEFAULT_SETTINGS.clipboardClearMs))),
+    clipboardClearMs: Math.max(0, Math.round(num(s.clipboardClearMs, LEGACY_SETTINGS.clipboardClearMs))),
     trayEnabled: bool(s.trayEnabled, DEFAULT_SETTINGS.trayEnabled),
     closeToTray: bool(s.closeToTray, DEFAULT_SETTINGS.closeToTray),
     autostartEnabled: bool(s.autostartEnabled, DEFAULT_SETTINGS.autostartEnabled),
@@ -344,7 +357,7 @@ export function validatePayload(input: unknown): ValidateResult {
     payload: {
       format: VAULT_FORMAT,
       version: VAULT_VERSION,
-      entries,
+      entries: numberUnnamedEntries(entries),
       ...(accountDraft && { accountDraft }),
       settings,
       createdAt: num(obj.createdAt, Date.now()),
@@ -355,24 +368,64 @@ export function validatePayload(input: unknown): ValidateResult {
   }
 }
 
-/** 列表排序：置顶优先 → 最近使用 → issuer 字典序 → 创建时间。 */
-export function sortEntries(entries: readonly TotpEntry[]): TotpEntry[] {
+function isUnnamed(entry: TotpEntry): boolean {
+  return !entry.issuer.trim() && !entry.accountName.trim()
+}
+
+export function hasMultipleUnnamed(entries: readonly TotpEntry[]): boolean {
+  return entries.filter(isUnnamed).length > 1
+}
+
+/** 给多个无名账号补编号。已有编号优先，搜索、重命名或删除时保留其余编号。 */
+export function numberUnnamedEntries(entries: readonly TotpEntry[]): TotpEntry[] {
+  const used = new Set<number>()
+  const assigned = new Set<string>()
+  const multiple = hasMultipleUnnamed(entries)
+  let next = 1
+  for (const { id, unnamedNumber } of entries) {
+    if (unnamedNumber === undefined || used.has(unnamedNumber)) continue
+    used.add(unnamedNumber)
+    assigned.add(id)
+  }
+  return entries.map((entry) => {
+    if (assigned.has(entry.id)) return entry
+    if (multiple && isUnnamed(entry)) {
+      while (used.has(next)) next++
+      return { ...entry, unnamedNumber: next++ }
+    }
+    if (entry.unnamedNumber === undefined) return entry
+    const unnumbered = { ...entry }
+    delete unnumbered.unnamedNumber
+    return unnumbered
+  })
+}
+
+/** 列表排序：置顶优先，再按名称、账号标识及创建时间排列。 */
+export function sortEntries(
+  entries: readonly TotpEntry[],
+  displayName = (entry: TotpEntry) => entry.issuer.trim() || entry.accountName.trim(),
+): TotpEntry[] {
   return [...entries].sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-    const au = a.lastUsedAt ?? 0
-    const bu = b.lastUsedAt ?? 0
-    if (au !== bu) return bu - au
-    const ai = `${a.issuer}\u0000${a.accountName}`.toLowerCase()
-    const bi = `${b.issuer}\u0000${b.accountName}`.toLowerCase()
+    const aName = displayName(a)
+    const bName = displayName(b)
+    if (Boolean(aName) !== Boolean(bName)) return aName ? -1 : 1
+    const ai = `${aName}\u0000${a.accountName.trim()}`.toLowerCase()
+    const bi = `${bName}\u0000${b.accountName.trim()}`.toLowerCase()
     if (ai !== bi) return ai < bi ? -1 : 1
+    if (!aName && !bName) {
+      const aNumber = a.unnamedNumber ?? Number.MAX_SAFE_INTEGER
+      const bNumber = b.unnamedNumber ?? Number.MAX_SAFE_INTEGER
+      if (aNumber !== bNumber) return aNumber - bNumber
+    }
     return a.createdAt - b.createdAt
   })
 }
 
 /** 搜索匹配（大小写不敏感，空格分词 AND）。 */
-export function matchEntry(entry: TotpEntry, query: string): boolean {
+export function matchEntry(entry: TotpEntry, query: string, visibleName = ''): boolean {
   const q = query.trim().toLowerCase()
   if (!q) return true
-  const hay = `${entry.issuer} ${entry.accountName} ${entry.note}`.toLowerCase()
+  const hay = `${entry.issuer} ${entry.accountName} ${entry.note} ${visibleName}`.toLowerCase()
   return q.split(/\s+/).every((token) => hay.includes(token))
 }

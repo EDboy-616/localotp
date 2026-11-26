@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 
-use lotp_store::{KdfParams, Store, StoreError};
+use lotp_store::{KdfParams, Store, StoreError, RECOVERY_FILE};
 
 const P0: &str = r#"{"format":"localotp","version":1,"entries":[]}"#;
 const P1: &str = r#"{"format":"localotp","version":1,"entries":[{"id":"a"}]}"#;
@@ -187,13 +187,14 @@ fn 两个实例同时首次建库只有一个成功且无临时残留() {
             "synthetic-master-a"
         })
         .is_err());
-    let names: Vec<_> = std::fs::read_dir(dir.path())
+    let mut names: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
+    names.sort();
     assert_eq!(
         names,
-        vec![std::ffi::OsString::from("vault.lotp")],
+        ["vault.lotp", RECOVERY_FILE],
         "成功后不得残留 init 临时文件"
     );
 }
@@ -217,7 +218,7 @@ fn 发布时目标已存在则原库不变且只清理自身临时文件() {
         .map(|e| e.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 2, "不得残留本次 init 临时文件");
+    assert_eq!(names.len(), 3, "不得残留本次 init 临时文件");
     assert!(!names.iter().any(|n| n.to_string_lossy().contains(".init-")));
 }
 
@@ -368,6 +369,92 @@ fn 第二次写入会留下备份文件() {
     assert_eq!(s.read().unwrap(), P1);
 }
 
+#[test]
+fn local_backup_tracks_the_latest_committed_ciphertext_and_rotated_passphrase() {
+    let dir = TempDir::new("local-backup-current");
+    let store = store_in(&dir);
+    let backup = dir.path().join(RECOVERY_FILE);
+    assert_eq!(store.status().unwrap().local_backup_state, "none");
+    store.init("synthetic-old", P0).unwrap();
+    let first = std::fs::read(&backup).unwrap();
+    assert_eq!(std::fs::read(store.vault_path()).unwrap(), first);
+    assert_eq!(store.status().unwrap().local_backup_state, "current");
+    assert!(store.status().unwrap().local_backup_saved_at.is_some());
+    assert_eq!(store.status().unwrap().recovery_protection, None);
+
+    store.write(P1).unwrap();
+    assert_ne!(std::fs::read(&backup).unwrap(), first);
+    assert_eq!(std::fs::read(&backup).unwrap(), std::fs::read(store.vault_path()).unwrap());
+    assert_eq!(std::fs::read(dir.path().join("vault.lotp.bak")).unwrap(), first);
+
+    store.change_master("synthetic-old", "synthetic-new").unwrap();
+    assert!(store.preview_local_recovery(Some("synthetic-old")).is_err());
+    assert_eq!(store.preview_local_recovery(Some("synthetic-new")).unwrap().payload, P1);
+}
+
+#[test]
+fn backup_failure_does_not_undo_main_commit_and_can_retry_after_open() {
+    let dir = TempDir::new("local-backup-retry");
+    let store = store_in(&dir);
+    let backup = dir.path().join(RECOVERY_FILE);
+    std::fs::create_dir(&backup).unwrap();
+    store.init("synthetic-master", P0).unwrap();
+    assert_eq!(store.status().unwrap().local_backup_state, "retry");
+    store.write(P1).unwrap();
+    assert_eq!(store.read().unwrap(), P1);
+    assert_eq!(store.status().unwrap().local_backup_state, "retry");
+
+    std::fs::remove_dir(&backup).unwrap();
+    let reopened = store_in(&dir);
+    assert_eq!(reopened.unlock("synthetic-master").unwrap(), P1);
+    reopened.reconcile_local_backup().unwrap();
+    assert_eq!(reopened.status().unwrap().local_backup_state, "current");
+    assert_eq!(std::fs::read(backup).unwrap(), std::fs::read(reopened.vault_path()).unwrap());
+}
+
+#[test]
+fn local_recovery_handles_corrupt_or_missing_primary_and_preserves_original_bytes() {
+    let dir = TempDir::new("local-backup-restore");
+    let store = store_in(&dir);
+    store.init("synthetic-master", P1).unwrap();
+    let target = store.vault_path();
+    let corrupt = b"synthetic broken vault";
+    std::fs::write(&target, corrupt).unwrap();
+    let reopened = store_in(&dir);
+    let physical = reopened.status().unwrap();
+    assert!(physical.exists);
+    assert_eq!(physical.state, "recovery");
+    assert_eq!(physical.recovery_protection, Some("password"));
+    assert!(reopened.preview_local_recovery(Some("incorrect")).is_err());
+    let preflight = reopened.preview_local_recovery(Some("synthetic-master")).unwrap();
+    assert_eq!(preflight.payload, P1);
+    assert!(preflight.primary_payload.is_none());
+    assert_eq!(std::fs::read(&target).unwrap(), corrupt);
+    std::fs::write(&target, b"synthetic different corruption").unwrap();
+    assert!(reopened.restore_local_recovery(&preflight.revision, Some("synthetic-master")).is_err());
+    std::fs::write(&target, corrupt).unwrap();
+    assert_eq!(reopened.restore_local_recovery(&preflight.revision, Some("synthetic-master")).unwrap(), P1);
+    let retained: Vec<_> = std::fs::read_dir(dir.path()).unwrap()
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            name.to_string_lossy().starts_with("vault.recovery.original-").then_some(entry.path())
+        }).collect();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].extension().unwrap(), "lotp");
+    assert_eq!(std::fs::read(&retained[0]).unwrap(), corrupt);
+    assert_eq!(reopened.read().unwrap(), P1);
+
+    std::fs::remove_file(&target).unwrap();
+    let missing = store_in(&dir);
+    assert_eq!(missing.status().unwrap().state, "recovery");
+    assert!(!missing.status().unwrap().exists);
+    assert!(missing.init("synthetic-master", P0).is_err());
+    let preflight = missing.preview_local_recovery(Some("synthetic-master")).unwrap();
+    assert_eq!(missing.restore_local_recovery(&preflight.revision, Some("synthetic-master")).unwrap(), P1);
+    assert_eq!(missing.read().unwrap(), P1);
+}
+
 // ---------------------------------------------------------------- 改主口令
 
 #[test]
@@ -499,6 +586,12 @@ fn 未来的库版本被明确拒绝而不是乱解() {
         Err(StoreError::Version { supported: 1, .. })
     ));
     assert!(matches!(s.unlock("m"), Err(StoreError::Version { .. })));
+    let backup = dir.path().join(RECOVERY_FILE);
+    std::fs::write(&backup, &bytes).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(s.status(), Err(StoreError::Version { .. })));
+    assert!(matches!(s.init("m", P0), Err(StoreError::Version { .. })));
+    assert_eq!(std::fs::read(backup).unwrap(), bytes);
 }
 
 #[test]
@@ -612,6 +705,8 @@ mod device_contract {
         assert!(s.unlock_device().is_err());
         let restart = store_in(&dir);
         assert_eq!(restart.status().unwrap().protection, "password");
+        assert!(restart.preview_local_recovery(None).is_err());
+        assert_eq!(restart.preview_local_recovery(Some(APP)).unwrap().payload, P1);
         assert!(restart.disable_app_lock(APP).is_err(), "必须先解锁本机库");
         assert_eq!(restart.unlock(APP).unwrap(), P1);
         assert!(restart.disable_app_lock("incorrect").is_err());
@@ -626,6 +721,37 @@ mod device_contract {
         assert!(s.write(P0).is_err(), "旧口令会话不得覆盖新设备库");
         assert_eq!(store_in(&dir).unlock_device().unwrap(), P1);
         assert!(store_in(&dir).unlock(APP).is_err());
+        assert_eq!(restart.preview_local_recovery(None).unwrap().payload, P1);
+    }
+
+    #[test]
+    fn device_backup_preserves_the_last_copy_on_failure_and_restores_with_the_windows_key() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("device-local-backup");
+        let store = store_in(&dir);
+        let backup = dir.path().join(RECOVERY_FILE);
+        store.init_device(P0).unwrap();
+        let original = fs::read(&backup).unwrap();
+        let blocker = fs::OpenOptions::new().read(true).share_mode(1).open(&backup).unwrap();
+        store.write(P1).unwrap();
+        assert_eq!(store.read().unwrap(), P1);
+        assert_eq!(store.status().unwrap().local_backup_state, "retry");
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        let candidate = store.preview_local_recovery(None).unwrap();
+        assert_eq!(candidate.payload, P0);
+        assert_eq!(candidate.primary_payload.as_deref(), Some(P1));
+        assert!(store.enable_app_lock(APP).is_err(), "无法替换可免口令打开的副本时不能承诺已上锁");
+        assert_eq!(store.status().unwrap().protection, "device");
+        drop(blocker);
+
+        store.reconcile_local_backup().unwrap();
+        let reopened = store_in(&dir);
+        fs::remove_file(reopened.vault_path()).unwrap();
+        assert_eq!(reopened.status().unwrap().state, "recovery");
+        let candidate = reopened.preview_local_recovery(None).unwrap();
+        assert_eq!(candidate.payload, P1);
+        assert_eq!(reopened.restore_local_recovery(&candidate.revision, None).unwrap(), P1);
+        assert_eq!(store_in(&dir).unlock_device().unwrap(), P1);
     }
 
     #[test]
@@ -976,6 +1102,7 @@ mod device_contract {
 
         // 二、可解 sidecar：语义一字不动 —— 复用原 binding，而不是重置（这一截保持原断言）。
         fs::remove_file(retry.vault_path()).unwrap(); // 回到「主库尚未提交」
+        fs::remove_file(staged.path().join(RECOVERY_FILE)).unwrap();
         fs::copy(dir.path().join(DEVICE_FILE), &path).unwrap();
         let original = fs::read(&path).unwrap();
         let st = retry.status().unwrap();

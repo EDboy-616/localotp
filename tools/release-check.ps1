@@ -16,7 +16,7 @@
     pwsh -NoProfile -File tools/release-check.ps1
   -ExePath 可指定免安装或从安装包提取的程序。
   要实际使用 Windows 保存框，指定 AppData 外的测试根目录，以 junction 模式运行：
-    pwsh -NoProfile -File tools/release-check.ps1 -NativeFirstBackup -SandboxRoot <测试目录>
+    pwsh -NoProfile -File tools/release-check.ps1 -NativeBackup -SandboxRoot <测试目录>
 #>
 param(
   [int]$Port = 9225,
@@ -26,7 +26,7 @@ param(
   [string]$SandboxRoot,
   [switch]$UseJunction,
   [switch]$IsolatedProfile,
-  [switch]$NativeFirstBackup
+  [Alias('NativeFirstBackup')][switch]$NativeBackup
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,7 +40,7 @@ $junctionCreated = $false
 . (Join-Path $PSScriptRoot 'owned-window.ps1')
 . (Join-Path $PSScriptRoot 'window-fixtures.ps1')
 
-if ($NativeFirstBackup) {
+if ($NativeBackup) {
   if (-not ('Native.ReleasePicker' -as [type])) {
     Add-Type -Namespace Native -Name ReleasePicker -UsingNamespace System.Collections.Generic,System.Text -MemberDefinition @'
 [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr parameter);
@@ -90,8 +90,7 @@ public static IntPtr FixtureNameEdit(IntPtr dialog) {
   EnumChildWindows(dialog, (child, parameter) => {
     if (!IsWindowVisible(child) || !IsWindowEnabled(child) || WindowClass(child) != "Edit") return true;
     var name = EditText(child);
-    if (!name.StartsWith("localotp-first-backup-", StringComparison.Ordinal) &&
-        !name.StartsWith("localotp-backup-", StringComparison.Ordinal)) return true;
+    if (!name.StartsWith("localotp-backup-", StringComparison.Ordinal)) return true;
     match = child;
     return false;
   }, IntPtr.Zero);
@@ -144,9 +143,9 @@ for ($parent = Get-Item -LiteralPath $known -Force; $null -ne $parent; $parent =
 }
 $appDir = Join-Path $known 'dev.localotp.desktop'
 $dir = $appDir
-if ($NativeFirstBackup) {
+if ($NativeBackup) {
   if (-not $UseJunction -or [string]::IsNullOrWhiteSpace($SandboxRoot)) {
-    throw '-NativeFirstBackup 需要 junction 模式，并通过 -SandboxRoot 指向 AppData 外的测试目录。'
+    throw '-NativeBackup 需要 junction 模式，并通过 -SandboxRoot 指向 AppData 外的测试目录。'
   }
   $saveRoot = [IO.Path]::GetFullPath($SandboxRoot)
   foreach ($directoryType in 'ApplicationData', 'LocalApplicationData') {
@@ -304,7 +303,7 @@ try {
   }
   const click = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () {
-    if (!/^localotp-(?:first-)?backup-/.test(this.download)) return click.call(this);
+    if (!this.download.startsWith('localotp-backup-')) return click.call(this);
   };
   window.__releaseNativePicker = { phase: 'waiting' };
   const state = window.__releaseNativePicker;
@@ -397,50 +396,38 @@ try {
 
   # ── 2. 首启：空会话、零预置、无小字 ──────────────────────────────
   $t = ''
-  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; $t = Text; if ($t -match '添加账号，获取登录验证码') { break } }
-  Check '2.1 首屏直接是空列表' ($t -match '添加账号，获取登录验证码') ($t.Substring(0, [Math]::Min(120, $t.Length)))
+  for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; $t = Text; if ($t -match '添加第一个账号') { break } }
+  Check '2.1 首屏直接是空列表' ($t -match '添加第一个账号') ($t.Substring(0, [Math]::Min(120, $t.Length)))
   Check '2.2 不显示未设防/内存小字' ($t -notmatch '未设防|条目只存在内存') ''
   Check '2.3 没有残留占位' ($t -notmatch '正在初始化') ''
   Check '2.4 空态提供添加与恢复' ([bool](Eval "document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")) ''
-  $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('entry-count')")
-  Check '2.5 空库首屏保留精简页脚' $emptyChrome ''
+  $emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && !document.getElementById('foot') && !document.getElementById('entry-count')")
+  Check '2.5 空库首屏无需页脚操作区' $emptyChrome ''
   [void](Eval "document.getElementById('btn-settings').click(); 1")
   for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; if ([bool](Eval "!!document.getElementById('btn-settings-backup')")) { break } }
   Check '2.6 空库时设置备份入口可达且仍未建库' (([bool](Eval "!!document.getElementById('btn-settings-backup')")) -and (-not (Test-Path $vault))) ''
   [void](Eval "document.querySelector('.dialog .dialog-head button').click(); 1")
   Start-Sleep -Milliseconds 400
 
-  # 先落盘首份口令快照，再切到设备保护。之后显式开启应用锁继续验证现有口令保护流程。
+  # 首次保存直接使用设备保护，确认本机恢复副本已同步生成。
   Assert-WindowFixtureVault $appDir
   [void](Eval "document.getElementById('btn-add-empty').click(); 1")
   Start-Sleep -Milliseconds 800
   [void](TypeNth '.dialog input[type=text]' 0 'RFC6238 演示')
-  [void](TypeNth '.dialog input[type=text]' 1 'vector@example.com')
+  Invoke-WindowFixtureButton '#account-optional > summary'
+  [void](TypeNth '#account-optional input[type=text]' 0 'vector@example.com')
   [void](TypeNth '.dialog textarea' 0 $DemoSecret)
   Start-Sleep -Milliseconds 800
-  Write-Output ("   点击：" + (Click '加入保管库'))
-  Initialize-WindowFixtureGate $Master
-  $snapshotFile = Join-Path $dir 'first-backup-fixture.lotp'
-  if ($NativeFirstBackup) {
-    Invoke-NativeBackupPicker '#first-backup-save' $snapshotFile
-    if (-not (Wait-WindowFixture "!document.querySelector('#device-init-gate')" 45)) {
-      $phase = [string](Eval 'window.__releaseNativePicker.phase')
-      throw "原生另存操作没有结束。原生句柄阶段=$phase"
-    }
-    if (-not (Test-Path -LiteralPath $snapshotFile -PathType Leaf)) { throw '原生另存没有写到测试指定的目标文件。' }
-    Check '3.0a 原生保存框改名落盘，并以实际文件名报告成功' ([bool](Eval "document.body.innerText.includes('first-backup-fixture.lotp')")) ''
+  Write-Output ("   点击：" + (Click '^保存账号$'))
+  if (-not (Wait-WindowFixture "document.querySelectorAll('article.entry').length===1 && !document.querySelector('.dialog')" 90)) {
+    throw '首次保存没有直接返回有账号的列表。'
   }
-  else { Save-WindowFixtureBackup $snapshotFile }
-  $snapshotHeader = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($snapshotFile))
-  Check '3.0 首份口令快照在切换前确认落盘，并使用满档 scrypt' ($snapshotHeader.StartsWith('LOTP1') -and $snapshotHeader -match '"log_n":17') ''
-  $escapeFile = Join-Path $dir 'vault.escape.lotp'
-  Check '3.0b 设为免口令时留存口令副本，其内容与首份快照一致' ((Test-Path -LiteralPath $escapeFile -PathType Leaf) -and (Get-FileHash -LiteralPath $snapshotFile).Hash -eq (Get-FileHash -LiteralPath $escapeFile).Hash) ''
-  for ($i = 0; $i -lt 120; $i++) {
-    Start-Sleep -Milliseconds 500
-    if ([bool](Eval "document.querySelectorAll('article.entry').length===1 && !document.querySelector('.dialog')")) { break }
-  }
-  Check '3.1 首份快照保存完成后返回列表，库由本机保护' ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.protection==='device' && s.state==='unlocked' && document.querySelectorAll('article.entry').length===1)")) ''
+  Check '3.1 直接保存账号后返回列表，库由本机保护' ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.protection==='device' && s.state==='unlocked')")) ''
   Check '3.2 隔离 APPDATA 中有加密库和设备保护文件' ((Test-Path -LiteralPath $vault) -and (Test-Path -LiteralPath (Join-Path $dir 'vault.device'))) ''
+  $recoveryFile = Join-Path $dir 'vault.recovery.lotp'
+  Check '3.2a 首次保存自动生成与主库一致的本机恢复副本' ((Test-Path -LiteralPath $recoveryFile -PathType Leaf) -and
+    (Get-FileHash -LiteralPath $vault).Hash -eq (Get-FileHash -LiteralPath $recoveryFile).Hash -and
+    [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.local_backup_state==='current')")) ''
   Stop-ReleaseWindow
   Start-ReleaseWindow
   for ($i = 0; $i -lt 60; $i++) {
@@ -466,6 +453,28 @@ try {
   Check '3.5 口令模式保管库保留 LOTP1 格式' ($head.StartsWith('LOTP1')) ''
   Check '3.6 正式口令库使用满档 scrypt' ($head -match '"log_n":17' -and $head -match '"key_len":32') ''
 
+  Invoke-WindowFixtureButton '#btn-settings'
+  if (-not (Wait-WindowFixture "document.getElementById('btn-settings-backup')" 15)) { throw '找不到备份与恢复入口。' }
+  Invoke-WindowFixtureButton '#btn-settings-backup'
+  if (-not (Wait-WindowFixture "document.querySelector('#btn-export-snapshot')" 15)) { throw '找不到加密备份导出入口。' }
+  Check '3.7b 备份首屏只显示本机状态及两个常用动作' ([bool](Eval "document.querySelector('#local-backup-status')?.getClientRects().length>0 && document.querySelector('#btn-export-snapshot')?.textContent.trim()==='导出换机备份' && document.querySelector('#btn-restore-snapshot')?.textContent.trim()==='从备份恢复' && document.querySelector('#backup-more-options')?.open===false")) ''
+  $snapshotFile = Join-Path $dir 'portable-backup-fixture.lotp'
+  if ($NativeBackup) {
+    Invoke-NativeBackupPicker '#btn-export-snapshot' $snapshotFile
+    if (-not (Wait-WindowFixture "window.__releaseNativePicker?.phase==='saved' && document.getElementById('backup-status')?.textContent.includes('上次手动导出')" 45)) {
+      $phase = [string](Eval 'window.__releaseNativePicker.phase')
+      throw "原生另存操作没有结束。原生句柄阶段=$phase"
+    }
+    if (-not (Test-Path -LiteralPath $snapshotFile -PathType Leaf)) { throw '原生另存没有写到测试指定的目标文件。' }
+    Check '3.7a 原生保存框改名落盘，并以实际文件名报告成功' ([bool](Eval "document.body.innerText.includes('portable-backup-fixture.lotp')")) ''
+  } else {
+    Save-WindowFixtureBackup $snapshotFile
+  }
+  $snapshotHeader = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($snapshotFile))
+  Check '3.7 手动导出的便携备份使用满档 scrypt，库仍由应用锁保护' ($snapshotHeader.StartsWith('LOTP1') -and
+    $snapshotHeader -match '"log_n":17' -and [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password')")) ''
+  Invoke-WindowFixtureButton '#btn-back-entries'
+
   # ── 4. 出码仍然与独立实现一致 ───────────────────────────
   $shown = [string](Eval "(()=>{const n=document.querySelector('[data-code]'); return n?n.textContent.replace(/\s/g,''):''})()")
   $node = (& node (Join-Path $root 'scripts\selftest.mjs') $DemoSecret 2>$null) -join "`n"
@@ -486,9 +495,10 @@ try {
   if (-not (Wait-WindowFixture "document.getElementById('btn-settings-backup')" 20)) { throw '二维码测试前未打开设置。' }
   Invoke-WindowFixtureButton '#btn-settings-backup'
   if (-not (Wait-WindowFixture "document.getElementById('view-backup')?.hidden===false && document.getElementById('btn-import')" 20)) { throw '二维码测试前未打开备份中心。' }
+  Invoke-WindowFixtureButton '#backup-more-options > summary'
   Invoke-WindowFixtureButton '#btn-import'
-  if (-not (Wait-WindowFixture "document.querySelector('.dialog .opt')" 20)) { throw '二维码测试前未打开导入方式。' }
-  [void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
+  if (-not (Wait-WindowFixture "document.getElementById('btn-import-file')" 20)) { throw '二维码测试前未打开导入方式。' }
+  Invoke-WindowFixtureButton '#btn-import-file'
   if (-not (Wait-WindowFixture "window.__rc.fileInput" 20)) { throw '二维码测试未进入文件选择步骤。' }
   # fixture PNG = RFC 6238 附录 B 官方演示种子编成的 otpauth:// 链接（tests/qrimport.test.ts 文件头注明生成口径），非真实凭据
   $fixtureB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'tests\fixtures\otpauth-rfc-demo.public.png')))
@@ -505,9 +515,11 @@ try {
   [void](Eval "document.getElementById('btn-back-entries').click(); 1")
 
   # ── 5. 上锁 / 解锁（满档 scrypt 的真实等待时间） ────────
-  [void](Eval "window.dispatchEvent(new Event('blur')); 1")
-  Start-Sleep -Seconds 2
-  Check '5.1 失焦回到解锁屏' ((Text) -match '解锁') ''
+  Invoke-WindowFixtureButton '#btn-settings'
+  if (-not (Wait-WindowFixture "document.getElementById('btn-lock')" 15)) { throw '找不到立即上锁入口。' }
+  Invoke-WindowFixtureButton '#settings-lock-options > summary'
+  Invoke-WindowFixtureButton '#btn-lock'
+  Check '5.1 主动上锁后显示解锁屏' (Wait-WindowFixture "document.getElementById('view-locked')?.hidden===false" 20) ''
   [void](TypeNth '.gate input[type=password]' 0 $Master)
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Write-Output ("   点击：" + (Click '解锁'))
@@ -516,7 +528,7 @@ try {
   Check '5.2 满档 scrypt 也能正常解锁' $unlocked ''
   Write-Output ("   解锁耗时 {0:N1}s（N=2^17 ≈ 128 MiB，这是设计上的成本，不是卡）" -f $sw.Elapsed.TotalSeconds)
 
-  if ($NativeFirstBackup) {
+  if ($NativeBackup) {
     Invoke-WindowFixtureButton '#btn-settings'
     if (-not (Wait-WindowFixture "document.getElementById('btn-settings-backup')" 15)) { throw '找不到备份中心入口。' }
     Invoke-WindowFixtureButton '#btn-settings-backup'
@@ -524,12 +536,13 @@ try {
     $stamp = [string](Eval "localStorage.getItem('localotp.backup.v1')")
     Invoke-NativeBackupPicker '#btn-export-snapshot' -Cancel
     if (-not (Wait-WindowFixture "window.__releaseNativePicker?.phase==='cancelled'" 15)) { throw '原生另存没有报告取消。' }
-    Check '5.3 取消原生另存不改变备份时间提示，且不会因系统对话框失焦上锁' ([bool]($stamp -and $stamp -eq [string](Eval "localStorage.getItem('localotp.backup.v1')") -and (Eval "document.getElementById('view-locked')?.hidden===true"))) ''
+    Check '5.3 取消原生另存保留上次备份时间及当前解锁状态' ([bool]($stamp -and $stamp -eq [string](Eval "localStorage.getItem('localotp.backup.v1')") -and (Eval "document.getElementById('view-locked')?.hidden===true"))) ''
     Invoke-WindowFixtureButton '#btn-back-entries'
   }
 
   # 用本轮专属目录模拟设备凭据失效，保留源文件并分别打开两份解锁凭证。
   $previousPasswordHash = (Get-FileHash -LiteralPath $vault).Hash
+  $escapeFile = Join-Path $dir 'vault.escape.lotp'
   Invoke-WindowFixtureButton '#btn-settings'
   if (-not (Wait-WindowFixture "document.getElementById('btn-disable-app-lock')" 15)) { throw '关闭应用锁的入口未出现。' }
   Invoke-WindowFixtureButton '#btn-disable-app-lock'
@@ -541,6 +554,7 @@ try {
   $sidecar = Join-Path $dir 'vault.device'
   $preservedSidecar = Join-Path $dir 'recovery-test-device.lotp'
   $preservedVault = Join-Path $dir 'recovery-test-vault.lotp'
+  $preservedRecovery = Join-Path $dir 'recovery-test-auto-backup.lotp'
   $sidecarHash = (Get-FileHash -LiteralPath $sidecar).Hash
   $deviceVaultHash = (Get-FileHash -LiteralPath $vault).Hash
   Move-Item -LiteralPath $sidecar -Destination $preservedSidecar
@@ -549,6 +563,7 @@ try {
   Check '6.3 设备库打开失败没有改动原主库或留存的设备凭据' (((Get-FileHash -LiteralPath $vault).Hash -eq $deviceVaultHash) -and (Get-FileHash -LiteralPath $preservedSidecar).Hash -eq $sidecarHash) ''
   Stop-ReleaseWindow
   Move-Item -LiteralPath $vault -Destination $preservedVault
+  Move-Item -LiteralPath $recoveryFile -Destination $preservedRecovery
   Copy-Item -LiteralPath $escapeFile -Destination $vault
   Start-ReleaseWindow
   if (-not (Wait-WindowFixture "document.getElementById('view-locked')?.hidden===false" 30)) { throw '本机恢复副本未显示口令锁屏。' }
@@ -557,6 +572,9 @@ try {
   Check '6.4 本机恢复副本可以用关闭应用锁时的口令解锁，保留当时的两条账号' (Wait-WindowFixture "document.getElementById('view-locked')?.hidden===true && document.querySelectorAll('article.entry').length===2" 45) ''
   Stop-ReleaseWindow
   Move-Item -LiteralPath $vault -Destination (Join-Path $dir 'recovery-test-opened-escape.lotp')
+  if (Test-Path -LiteralPath $recoveryFile -PathType Leaf) {
+    Move-Item -LiteralPath $recoveryFile -Destination (Join-Path $dir 'recovery-test-escape-auto-backup.lotp')
+  }
   Start-ReleaseWindow
   if (-not (Wait-WindowFixture "document.getElementById('btn-restore-empty')" 30)) { throw '待恢复快照的测试库没有显示空列表。' }
   Install-ReleaseFilePickerFixture
@@ -564,12 +582,12 @@ try {
   $snapshotBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($snapshotFile))
   Invoke-WindowFixtureButton '#btn-restore-empty'
   if (-not (Wait-WindowFixture "window.__rc.fileInput" 15)) { throw '从空列表恢复未进入选文件步骤。' }
-  if ((Eval "window.__rc.injectBytes('first-backup-fixture.lotp', '$snapshotBase64', 'application/octet-stream')") -ne 'INJECTED') { throw '首份快照未进入恢复流程。' }
-  if (-not (Wait-WindowFixture "document.querySelector('#restore-snapshot-form input[type=password]')" 20)) { throw '首份快照恢复没有要求输入口令。' }
+  if ((Eval "window.__rc.injectBytes('portable-backup-fixture.lotp', '$snapshotBase64', 'application/octet-stream')") -ne 'INJECTED') { throw '手动导出的快照未进入恢复流程。' }
+  if (-not (Wait-WindowFixture "document.querySelector('#restore-snapshot-form input[type=password]')" 20)) { throw '快照恢复没有要求输入口令。' }
   [void](TypeNth '#restore-snapshot-form input[type=password]' 0 $Master)
   [void](Eval "document.getElementById('restore-snapshot-form').requestSubmit(); true")
   $snapshotRestored = Wait-WindowFixture "!document.querySelector('#restore-snapshot-form') && document.querySelectorAll('article.entry').length===1" 60
-  Check '6.5 空列表能用首份加密快照和原口令恢复一条账号，快照原文件未改动' ($snapshotRestored -and (Get-FileHash -LiteralPath $snapshotFile).Hash -eq $initialSnapshotHash) ''
+  Check '6.5 空列表能用手动导出的加密快照和原口令恢复一条账号，快照原文件未改动' ($snapshotRestored -and (Get-FileHash -LiteralPath $snapshotFile).Hash -eq $initialSnapshotHash) ''
   Check '6.6 恢复副本与首份快照验收后仍保留原设备库与设备凭据' (((Get-FileHash -LiteralPath $preservedVault).Hash -eq $deviceVaultHash) -and (Get-FileHash -LiteralPath $preservedSidecar).Hash -eq $sidecarHash) ''
 } finally {
   if ($ws) { $ws.Dispose() }
@@ -595,8 +613,9 @@ try {
   $owned = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
   if ($owned -and -not ($owned.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
       $owned.FullName -ieq [IO.Path]::GetFullPath($dir) -and (Test-Path -LiteralPath $marker -PathType Leaf)) {
-    foreach ($name in 'vault.lotp', 'vault.lotp.bak', 'vault.device', 'vault.escape.lotp', 'first-backup-fixture.lotp',
-        'recovery-test-device.lotp', 'recovery-test-vault.lotp', 'recovery-test-opened-escape.lotp', 'clock.json') {
+    foreach ($name in 'vault.lotp', 'vault.lotp.bak', 'vault.device', 'vault.escape.lotp', 'vault.recovery.lotp',
+        'portable-backup-fixture.lotp', 'recovery-test-device.lotp', 'recovery-test-vault.lotp', 'recovery-test-auto-backup.lotp',
+        'recovery-test-opened-escape.lotp', 'recovery-test-escape-auto-backup.lotp', 'clock.json') {
       $file = Join-Path $owned.FullName $name
       if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
     }

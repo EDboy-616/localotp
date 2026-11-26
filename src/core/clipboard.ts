@@ -47,6 +47,8 @@ function legacyCopy(text: string): boolean {
   return ok
 }
 
+let clipboardRevision = 0
+
 export async function copyOneTimeCode(
   code: string,
   opts: { clearAfterMs?: number; wait?: (ms: number) => Promise<void> } = {},
@@ -75,9 +77,12 @@ export async function copyOneTimeCode(
     }
   }
 
+  // 同一内容也可能是用户刚复制的新一份，旧计时器不应缩短它的保留时间。
+  const revision = ++clipboardRevision
   if (clearAfterMs <= 0) return { ok: true, cleared: false, fellBack }
 
   const timer = wait(clearAfterMs).then(async () => {
+    if (revision !== clipboardRevision) return false
     try {
       // 能读就只覆盖「仍是我们写入的那串」，避免抹掉用户中途复制的别的东西；
       // 读不了（无权限 / 兜底路径）就无条件覆盖 —— 安全性优先于体贴。
@@ -91,7 +96,7 @@ export async function copyOneTimeCode(
           stillOurs = true
         }
       }
-      if (!stillOurs) return false
+      if (!stillOurs || revision !== clipboardRevision) return false
       if (clip?.writeText) await clip.writeText('')
       else legacyCopy('')
       return true

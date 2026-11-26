@@ -18,7 +18,7 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use lotp_aegis::AegisError;
-use lotp_store::{IpcError, Status, Store};
+use lotp_store::{IpcError, LocalRecoveryPreview, Status, Store};
 #[cfg(debug_assertions)]
 use lotp_store::KdfParams;
 
@@ -109,6 +109,28 @@ fn vault_read(store: State<'_, Store>) -> Result<String, IpcError> {
 #[tauri::command(async)]
 fn vault_write(store: State<'_, Store>, payload: String) -> Result<(), IpcError> {
     store.write(&payload).map_err(IpcError::from)
+}
+
+#[tauri::command(async)]
+fn vault_reconcile_local_backup(store: State<'_, Store>) -> Result<(), IpcError> {
+    store.reconcile_local_backup().map_err(IpcError::from)
+}
+
+#[tauri::command(async)]
+fn vault_preview_local_recovery(
+    store: State<'_, Store>,
+    master: Option<String>,
+) -> Result<LocalRecoveryPreview, IpcError> {
+    store.preview_local_recovery(master.as_deref()).map_err(IpcError::from)
+}
+
+#[tauri::command(async)]
+fn vault_restore_local_recovery(
+    store: State<'_, Store>,
+    revision: String,
+    master: Option<String>,
+) -> Result<String, IpcError> {
+    store.restore_local_recovery(&revision, master.as_deref()).map_err(IpcError::from)
 }
 
 #[tauri::command(async)]
@@ -548,6 +570,9 @@ pub fn run() {
             vault_lock,
             vault_read,
             vault_write,
+            vault_reconcile_local_backup,
+            vault_preview_local_recovery,
+            vault_restore_local_recovery,
             vault_change_master,
             vault_init_device,
             vault_unlock_device,

@@ -10,7 +10,7 @@ import { createMemoryBackend, createMemorySidecar, unlockErrorKind, type VaultBa
 
 const LONG = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 const makeBackend = (): VaultBackend => createMemoryBackend()
-const noDiskRecovery = { escapeAvailable: false, orphanDeviceKey: false }
+const noDiskRecovery = { escapeAvailable: false, orphanDeviceKey: false, localBackupState: 'none' }
 
 const kindOf = async (p: Promise<unknown>): Promise<string> =>
   p.then(() => 'no-error', (err: unknown) => unlockErrorKind(err))
@@ -18,6 +18,14 @@ const kindOf = async (p: Promise<unknown>): Promise<string> =>
 describe('首启（用户要求：里面不包含任何东西）', () => {
   it('空目录状态下 status.exists = false', async () => {
     expect(await makeBackend().status()).toEqual({ exists: false, state: 'absent', formatVersion: null, protection: 'device', deviceAvailable: true, ...noDiskRecovery })
+  })
+
+  it('内存会话没有本机恢复副本', async () => {
+    const backend = makeBackend()
+    await backend.initDevice(createEmptyPayload())
+    expect(await backend.status()).toMatchObject(noDiskRecovery)
+    await expect(backend.previewLocalRecovery()).rejects.toThrow('本机备份')
+    await expect(backend.restoreLocalRecovery('preview')).rejects.toThrow('本机备份')
   })
 
   it('init 之后是零条目库', async () => {

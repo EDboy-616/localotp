@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rand::RngCore as _;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::envelope::{self, Header, IV_LEN, SALT_LEN};
@@ -32,6 +33,8 @@ pub const CLOCK_FILE: &str = "clock.json";
 /// 诚实边界：它固定在关闭时点，之后的增删不在里面；纯设备保护出生、从未开过应用锁的库
 /// 从来没有口令存在过，数学上不存在逃生件（唯一出路仍是便携快照导出）。
 pub const ESCAPE_FILE: &str = "vault.escape.lotp";
+/// 最近提交的主库密文字节。`.bak` 用于上次写入回滚，逃生副本用于设备凭据失效。
+pub const RECOVERY_FILE: &str = "vault.recovery.lotp";
 
 /// 隔离副本的后缀，**承重**：见 `quarantine_orphan_sidecar` 的注释 —— 带 `.lotp` 结尾才会被
 /// `.gitignore` 的 `*.lotp` 与 `scripts/check-no-secret.mjs` 的 S3 文件名判据看见。
@@ -126,7 +129,7 @@ pub struct Status {
     pub exists: bool,
     pub protection: &'static str,
     pub device_available: bool,
-    /// `"absent"`（还没建库） / `"locked"` / `"unlocked"`。
+    /// `"absent"`（还没建库） / `"locked"` / `"unlocked"` / `"recovery"`（主库无法打开）。
     /// 界面靠它区分「该去建库」和「该问口令」，只给一个 bool 会把两件事混起来。
     pub state: &'static str,
     pub format_version: Option<u32>,
@@ -150,6 +153,46 @@ pub struct Status {
     /// 判据只在主库确认不存在（`NotFound`）时成立；主库存在的分支从不探测 sidecar，
     /// 因为那时 sidecar 是已提交库的一部分，一律 fail-closed（见 `create_vault` 的隔离条件）。
     pub orphan_device_key: bool,
+    pub local_backup_state: &'static str,
+    pub local_backup_saved_at: Option<u64>,
+    /// 只表示同一保管库的副本结构完整，仍需验证密文及负载后才能恢复。
+    pub recovery_protection: Option<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+pub struct LocalRecoveryPreview {
+    pub payload: String,
+    pub revision: String,
+    /// 若同一凭据也能打开主库，由前端校验其条目，避免误将正常库替换为旧副本。
+    pub primary_payload: Option<String>,
+}
+
+struct LocalRecovery {
+    primary: Option<Vec<u8>>,
+    bytes: Vec<u8>,
+    sealed: envelope::Sealed,
+}
+
+impl LocalRecovery {
+    fn revision(&self) -> String {
+        let backup = Sha256::digest(&self.bytes);
+        match &self.primary {
+            Some(primary) => format!(
+                "{}.{}",
+                envelope::b64(&backup),
+                envelope::b64(&Sha256::digest(primary))
+            ),
+            None => envelope::b64(&backup),
+        }
+    }
+}
+
+fn protection_name(device: bool) -> &'static str {
+    if device { "device" } else { "password" }
+}
+
+fn compatible_recovery(primary: &Header, recovery: &Header) -> bool {
+    primary.device == recovery.device && primary.salt == recovery.salt
 }
 
 struct Unlocked {
@@ -224,28 +267,70 @@ impl Store {
     /// 不派生密钥、不解密，只看魔数与版本，所以很便宜。
     /// （逃生件字段同样只读文件头做结构自检，见 `escape_copy_intact`，不派生密钥。）
     pub fn status(&self) -> Result<Status, StoreError> {
+        let backup_path = self.dir.join(RECOVERY_FILE);
+        let backup = std::fs::read(&backup_path).ok().map(|bytes| {
+            envelope::inspect(&bytes).map(|(_, header)| (bytes, header))
+        });
+        let valid_backup = backup.as_ref().and_then(|result| result.as_ref().ok());
+        let backup_at = valid_backup
+            .and_then(|_| std::fs::metadata(&backup_path).ok())
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|age| age.as_millis() as u64);
+        let recovery_status = |exists, header: &Header| Status {
+            exists,
+            protection: protection_name(header.device),
+            device_available: cfg!(windows),
+            state: "recovery",
+            format_version: Some(envelope::VERSION),
+            escape_available: header.device && self.escape_copy_intact(),
+            orphan_device_key: false,
+            local_backup_state: "retry",
+            local_backup_saved_at: backup_at,
+            recovery_protection: Some(protection_name(header.device)),
+        };
         match std::fs::read(self.vault_path()) {
             Ok(bytes) => {
-                let sealed = envelope::unseal(&bytes)?;
+                let (version, header) = match envelope::inspect(&bytes) {
+                    Ok(parsed) => parsed,
+                    Err(error @ StoreError::Corrupt(_)) => {
+                        return valid_backup
+                            .map(|(_, backup_header)| recovery_status(true, backup_header))
+                            .ok_or(error);
+                    }
+                    Err(error) => return Err(error),
+                };
+                let current = valid_backup.is_some_and(|(backup, _)| *backup == bytes);
+                let recovery_protection = valid_backup
+                    .filter(|(_, backup_header)| compatible_recovery(&header, backup_header))
+                    .map(|(_, backup_header)| protection_name(backup_header.device));
                 Ok(Status {
                     exists: true,
-                    protection: if sealed.header.device { "device" } else { "password" },
+                    protection: protection_name(header.device),
                     device_available: cfg!(windows),
                     state: if self.is_locked() {
                         "locked"
                     } else {
                         "unlocked"
                     },
-                    format_version: Some(sealed.version),
+                    format_version: Some(version),
                     // 逃生件只对「主库已交给 DPAPI」有意义：主库还是口令保护时它只是那份库的冗余
                     // 副本，报 false 免得这个字段暗示「还有个后备」。
-                    escape_available: sealed.header.device && self.escape_copy_intact(),
+                    escape_available: header.device && self.escape_copy_intact(),
                     // 主库已经提交 = 孤儿分支不可达：这里从不探测 sidecar，恒 false（fail-closed，
                     // sidecar 是已提交库的一部分，它的对错只由 unlock_device / write 那条链裁决）。
                     orphan_device_key: false,
+                    local_backup_state: if current { "current" } else { "retry" },
+                    local_backup_saved_at: recovery_protection.and(backup_at),
+                    recovery_protection: if current { None } else { recovery_protection },
                 })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match backup {
+                    Some(Ok((_, header))) => return Ok(recovery_status(false, &header)),
+                    Some(Err(error @ StoreError::Version { .. })) => return Err(error),
+                    _ => {}
+                }
                 // 建库的发布提交点是主文件。若在已发布 sidecar 后中断，仅允许用**解得开**的原密钥重试
                 // —— 可解 sidecar 这段行为与改动前逐字节一致（state == "absent"，不隔离）。
                 // 解不开时它不属于任何已提交的库（主库根本不存在），继续冒错会把首启钉死：
@@ -270,6 +355,9 @@ impl Store {
                     // 主库还不存在，就没有「设备库逃生」这回事（条件里有 header.device）。
                     escape_available: false,
                     orphan_device_key,
+                    local_backup_state: "none",
+                    local_backup_saved_at: None,
+                    recovery_protection: None,
                 })
             }
             Err(source) => Err(StoreError::Io {
@@ -277,6 +365,33 @@ impl Store {
                 source,
             }),
         }
+    }
+
+    fn publish_local_backup(&self, bytes: &[u8]) -> Result<(), StoreError> {
+        let target = self.dir.join(RECOVERY_FILE);
+        let tmp = create_init_temp(&target, bytes)?;
+        std::fs::rename(&tmp.path, target).map_err(io_error)
+    }
+
+    /// 解锁后由前端在通过 payload 校验后调用。旧库与上次未能更新的副本可在这里补齐。
+    pub fn reconcile_local_backup(&self) -> Result<(), StoreError> {
+        let gate = init_lock_for(&self.dir);
+        let _guard = gate.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(windows)]
+        let _writer = crate::device::Writer::acquire(&self.dir)?;
+        let session = self.lock_state()?;
+        let active = session.as_ref().ok_or(StoreError::Missing)?;
+        let bytes = std::fs::read(self.vault_path()).map_err(io_error)?;
+        let sealed = envelope::unseal(&bytes)?;
+        // 上次通过 UI 校验的会话必须还对应主库的同一次写入。别补写其他进程的新版本。
+        if sealed.header.iv != active.header.iv || sealed.header.salt != active.header.salt {
+            return Err(StoreError::Invalid("主库已改变，暂未更新本机备份。".into()));
+        }
+        if std::fs::read(self.dir.join(RECOVERY_FILE)).is_ok_and(|backup| backup == bytes) {
+            return Ok(());
+        }
+        envelope::open(&active.key, &sealed)?;
+        self.publish_local_backup(&bytes)
     }
 
     fn escape_path(&self) -> PathBuf {
@@ -291,8 +406,8 @@ impl Store {
         let Ok(bytes) = std::fs::read(self.escape_path()) else {
             return false;
         };
-        match envelope::unseal(&bytes) {
-            Ok(sealed) => !sealed.header.device,
+        match envelope::inspect(&bytes) {
+            Ok((_, header)) => !header.device,
             Err(_) => false,
         }
     }
@@ -319,8 +434,15 @@ impl Store {
         #[cfg(windows)]
         let _writer = crate::device::Writer::acquire(&self.dir)?;
         self.assert_payload_json(payload_json)?;
-        if password.is_none() && self.vault_path().try_exists().map_err(io_error)? {
+        if self.vault_path().try_exists().map_err(io_error)? {
             return Err(StoreError::Invalid("库已存在，不会被覆盖".into()));
+        }
+        if let Ok(bytes) = std::fs::read(self.dir.join(RECOVERY_FILE)) {
+            match envelope::inspect(&bytes) {
+                Ok(_) => return Err(StoreError::Invalid("找到本机恢复副本，请先恢复保管库。".into())),
+                Err(error @ StoreError::Version { .. }) => return Err(error),
+                Err(_) => {}
+            }
         }
         // 孤儿 sidecar 的安全重置。判据与 status() 的 `orphan_device_key` 同源，三件事必须同时成立：
         // 主库不存在 ∧ sidecar 存在 ∧ 当前用户解不开它。这里在两把锁之内复检，`!try_exists()`
@@ -350,6 +472,7 @@ impl Store {
         let tmp = create_init_temp(&self.vault_path(), &bytes)?;
         // 即使有别的进程在前面的早期检查后抢先创建，也不得覆盖它。
         publish_init(&tmp, &self.vault_path())?;
+        let _ = self.publish_local_backup(&bytes);
         // 建库即视为已解锁（首启流程：设口令 → 立刻进空库，不再要一次口令）
         *self.lock_state()? = Some(Unlocked { key, header, device_binding: device.map(|d| d.binding) });
         self.reset_attempts();
@@ -467,6 +590,7 @@ impl Store {
         let bytes = envelope::seal(&state.key, &header, payload_json.as_bytes())?;
         self.write_atomic(&bytes)?;
         state.header = header;
+        let _ = self.publish_local_backup(&bytes);
         Ok(())
     }
 
@@ -483,10 +607,108 @@ impl Store {
         let (key, salt) = self.derive_new(new)?;
         let header = self.fresh_header_with(salt)?;
         let bytes = envelope::seal(&key, &header, payload.as_bytes())?;
-        self.write_atomic(&bytes)?;
+        // 先替换旧口令仍可打开的恢复件。主库切换失败时，原会话仍可补回原来的副本。
+        self.publish_local_backup(&bytes)?;
+        if let Err(error) = self.write_atomic(&bytes) {
+            self.repair_backup_after_failed_switch();
+            return Err(error);
+        }
         *self.lock_state()? = Some(Unlocked { key, header, device_binding: None });
         self.reset_attempts();
         Ok(())
+    }
+
+    // ---------- 本机恢复 ----------
+
+    fn local_recovery(&self) -> Result<LocalRecovery, StoreError> {
+        let primary = match std::fs::read(self.vault_path()) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(io_error(err)),
+        };
+        let bytes = std::fs::read(self.dir.join(RECOVERY_FILE)).map_err(io_error)?;
+        let sealed = envelope::unseal(&bytes)?;
+        if let Some(primary) = &primary {
+            match envelope::inspect(primary) {
+                Ok((_, main)) if !compatible_recovery(&main, &sealed.header) => {
+                    return Err(StoreError::Invalid("本机备份的保护方式与主库不一致。".into()));
+                }
+                Ok(_) | Err(StoreError::Corrupt(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(LocalRecovery { primary, bytes, sealed })
+    }
+
+    fn open_local_recovery(
+        &self,
+        copy: &LocalRecovery,
+        master: Option<&str>,
+    ) -> Result<(String, Unlocked), StoreError> {
+        self.throttle();
+        let device = if copy.sealed.header.device { Some(self.device_master()?) } else { None };
+        let password = device.as_ref().map(|key| key.password.as_str()).or(master)
+            .ok_or_else(|| StoreError::Invalid("请输入应用锁口令。".into()))?;
+        let key = kdf::derive_key(password, &copy.sealed.salt()?, &copy.sealed.header.kdf)?;
+        let plaintext = envelope::open(&key, &copy.sealed).inspect_err(|error| {
+            if matches!(error, StoreError::BadKey) {
+                self.count_failure();
+            }
+        })?;
+        let payload = String::from_utf8(plaintext.to_vec())
+            .map_err(|_| StoreError::Corrupt("库内容不是 UTF-8".into()))?;
+        self.reset_attempts();
+        Ok((payload, Unlocked {
+            key,
+            header: copy.sealed.header.clone(),
+            device_binding: device.map(|key| key.binding),
+        }))
+    }
+
+    pub fn preview_local_recovery(&self, master: Option<&str>) -> Result<LocalRecoveryPreview, StoreError> {
+        let gate = init_lock_for(&self.dir);
+        let _guard = gate.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(windows)]
+        let _writer = crate::device::Writer::acquire(&self.dir)?;
+        let copy = self.local_recovery()?;
+        let (payload, active) = self.open_local_recovery(&copy, master)?;
+        let primary_payload = copy.primary.as_ref()
+            .and_then(|bytes| envelope::unseal(bytes).ok())
+            .and_then(|sealed| envelope::open(&active.key, &sealed).ok())
+            .and_then(|plain| String::from_utf8(plain.to_vec()).ok());
+        Ok(LocalRecoveryPreview { payload, revision: copy.revision(), primary_payload })
+    }
+
+    pub fn restore_local_recovery(&self, revision: &str, master: Option<&str>) -> Result<String, StoreError> {
+        let gate = init_lock_for(&self.dir);
+        let _guard = gate.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(windows)]
+        let _writer = crate::device::Writer::acquire(&self.dir)?;
+        let copy = self.local_recovery()?;
+        if copy.revision() != revision {
+            return Err(StoreError::Invalid("主库或副本已改变，请重新检查本机备份。".into()));
+        }
+        let (payload, new_state) = self.open_local_recovery(&copy, master)?;
+        let mut state = self.lock_state()?;
+        let target = self.vault_path();
+        let temp = create_init_temp(&target, &copy.bytes)?;
+        if let Some(primary) = copy.primary {
+            let nonce = random_bytes(16).iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let original = self.dir.join(format!("vault.recovery.original-{}-{nonce}.lotp", now_ms()));
+            let preservation = create_init_temp(&original, &primary)?;
+            publish_init(&preservation, &original)?;
+            std::fs::rename(&temp.path, target).map_err(io_error)?;
+        } else {
+            publish_init(&temp, &target)?;
+        }
+        *state = Some(new_state);
+        Ok(payload)
+    }
+
+    fn repair_backup_after_failed_switch(&self) {
+        if let Ok(original) = std::fs::read(self.vault_path()) {
+            let _ = self.publish_local_backup(&original);
+        }
     }
 
     // ---------- 可移植的完整备份 / 设备保护与应用锁 ----------
@@ -582,7 +804,17 @@ impl Store {
             let copy = create_init_temp(&escape, &bytes)?;
             std::fs::rename(&copy.path, &escape).map_err(io_error)?;
         }
-        std::fs::rename(&tmp.path, self.vault_path()).map_err(io_error)?;
+        if !to_device {
+            // 应用锁开启后，自动副本也必须要求新口令，不能留下免口令的旧副本。
+            self.publish_local_backup(&sealed_new)?;
+        }
+        if let Err(error) = std::fs::rename(&tmp.path, self.vault_path()) {
+            if !to_device { self.repair_backup_after_failed_switch(); }
+            return Err(io_error(error));
+        }
+        if to_device {
+            let _ = self.publish_local_backup(&sealed_new);
+        }
         *active = Some(Unlocked { key, header, device_binding: device.map(|d| d.binding) });
         if !to_device {
             // 此时旧密钥既不能解主库也不能解新 .bak。即使清理中断，下次仍按主库头启动。

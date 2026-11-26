@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  draftWriteOutcome,
   persistBlockReason,
   persistBlockResult,
   type PersistBlockInput,
   type PersistBlockReason,
-  type PersistResult,
 } from '../src/persist-busy.js'
 
 /** 五项全干净 = 没有任何东西挡着这次交写。 */
@@ -53,23 +51,5 @@ describe('persistBlockResult —— 原因 → 忙还是失败（草稿侧据此
 
   it('no-session 是「失败」：重试也没用，只能留给用户重试或丢弃', () => {
     expect(persistBlockResult('no-session')).toBe('failed')
-  })
-})
-
-describe('draftWriteOutcome —— persistDetailed 的四态收进草稿侧的三态', () => {
-  it.each([
-    ['saved', 'saved'],
-    ['busy', 'busy'],
-    ['failed', 'failed'],
-  ] as const)('%s 原样交回', (input, want) => {
-    expect(draftWriteOutcome(input)).toBe(want)
-  })
-
-  // 'needs-backup' 是第四态（强制备份闸门专用，本段还没有产出方）。它必须当「失败」而不是「忙」：
-  // 当忙 ⇒ 每 300ms 撞一次闸门 ⇒ 用户看到一条永不结束的假忙，而强制备份本来就不靠重试解决。
-  it('needs-backup 显式塌成 failed，绝不进 busy 的重试通道', () => {
-    const r: PersistResult = 'needs-backup'
-    expect(draftWriteOutcome(r)).toBe('failed')
-    expect(draftWriteOutcome(r)).not.toBe('busy')
   })
 })

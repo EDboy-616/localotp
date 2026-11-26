@@ -199,13 +199,20 @@ function Open-Backup {
     if (-not (WaitFor "!!document.getElementById('btn-settings-backup')" 10 '设置备份入口')) { throw '设置备份入口未出现' }
     [void](Eval "document.getElementById('btn-settings-backup').click(); 1")
   }
-  if (-not (WaitFor "document.getElementById('view-backup')?.hidden === false && !!document.getElementById('btn-import')" 10 '备份中心')) { throw '备份中心未打开' }
+  if (-not (WaitFor "document.getElementById('view-backup')?.hidden === false && !!document.getElementById('backup-more-options')" 10 '备份中心')) { throw '备份中心未打开' }
 }
 
 # ---------------------------------------------------------------- 收尾与兜底
 
-function Open-MoreExport([string]$buttonId) {
-  [void](Eval "document.querySelector('details.more-options').open = true; document.getElementById('$buttonId').click(); 1")
+function Open-BackupMore {
+  if (-not [bool](Eval "document.getElementById('backup-more-options')?.open")) {
+    Invoke-WindowFixtureButton '#backup-more-options > summary'
+  }
+}
+
+function Invoke-BackupMoreAction([string]$buttonId) {
+  Open-BackupMore
+  Invoke-WindowFixtureButton "#$buttonId"
 }
 
 function Close-TestDialog {
@@ -286,14 +293,15 @@ $shim = @'
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return 'INJECTED';
   };
-  window.__ioCheck.injectBytes = (name, b64) => {
+  window.__ioCheck.injectImages = (...images) => {
     const input = window.__ioCheck.fileInput;
     if (!input) return 'NOINPUT';
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const dt = new DataTransfer();
-    dt.items.add(new File([bytes], name, { type: 'image/png' }));
+    for (const [name, b64] of images) {
+      const bin = atob(b64);
+      const bytes = Uint8Array.from(bin, char => char.charCodeAt(0));
+      dt.items.add(new File([bytes], name, { type: 'application/octet-stream' }));
+    }
     input.files = dt.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return 'INJECTED';
@@ -323,7 +331,7 @@ $shim = @'
 Check 'shim 装好（文件选择与保存对话框改为内存通道 + fetch 外联护栏）' (([string](Eval $shim)) -eq 'shimmed') ''
 $before = CardCount
 Check '库是空的' ($before -eq 0) "cards=$before"
-$emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && document.getElementById('foot')?.getClientRects().length > 0 && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")
+$emptyChrome = [bool](Eval "document.getElementById('empty-state')?.getClientRects().length > 0 && !document.getElementById('foot') && !document.getElementById('btn-open-backup') && !document.getElementById('btn-empty-import') && document.querySelector('#empty-state #btn-add-empty')?.getClientRects().length > 0 && document.querySelector('#empty-state #btn-restore-empty')?.getClientRects().length > 0")
 Check '空库可添加或恢复，未显示跨应用导入按钮' $emptyChrome ''
 
 Write-Output ''
@@ -335,6 +343,7 @@ $invoke = [string](Eval "typeof (window.__TAURI_INTERNALS__ ? window.__TAURI_INT
 Check 'Tauri IPC 通道可用' ($invoke -eq 'function') "typeof=$invoke"
 Open-Backup
 Check '设置中的备份入口可达且空库未自动建库' (([bool](Eval "document.querySelector('#btn-restore-snapshot')?.getClientRects().length > 0")) -and -not (Test-Path (Join-Path $VaultDir 'vault.lotp'))) ''
+Check '空库默认只显示恢复动作' ([bool](Eval "!document.getElementById('btn-export-snapshot') && document.getElementById('backup-more-options')?.open===false && document.getElementById('btn-import')?.getClientRects().length===0")) ''
 
 Write-Output ''
 Write-Output '[2] 导入：加密 Aegis vault 走完整 UI 链路'
@@ -358,12 +367,16 @@ $buildJs = @"
 "@
 Check '用真 IPC 造一份加密 vault' (([string](Eval $buildJs)) -match '^ok:[0-9]+') ''
 
-Open-Backup
-[void](Eval "document.getElementById('btn-import').click(); 1")
-[void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
-Check '导入首页有三个可聚焦的来源按钮' ([bool](Eval "[...document.querySelectorAll('.dialog button.opt')].map(b=>b.textContent.trim()).join('|') === '二维码图片|Aegis 备份文件|Google 验证器迁移链接'")) ''
-[void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/Aegis/.test(x.textContent)); if(o) o.click(); return 1})()")
-Start-Sleep -Milliseconds 700
+Invoke-WindowFixtureButton '#btn-back-entries'
+Invoke-WindowFixtureButton '#btn-add-empty'
+Invoke-WindowFixtureButton '#btn-account-import'
+[void](WaitFor "!!document.getElementById('btn-import-file')" 10 '导入选路')
+Check '导入首页只显示选择文件和粘贴链接' ([bool](Eval "[...document.querySelectorAll('.dialog button.opt')].map(b=>b.textContent.trim()).join('|') === '选择图片或文件|粘贴迁移链接'")) ''
+Invoke-WindowFixtureButton '#btn-import-file'
+Check '系统文件选择器允许选择图片、JSON、TXT 和多张图片' ([bool](Eval "(()=>{const f=window.__ioCheck.fileInput;return f?.multiple && ['.png','.jpg','.jpeg','.json','.txt'].every(ext=>f.accept.split(',').includes(ext))})()")) ''
+[void](Eval "window.__ioCheck.fileInput.dispatchEvent(new Event('cancel')); 1")
+Check '取消选文件后留在导入首页并可重开' (WaitFor "!window.__ioCheck.fileInput?.isConnected && document.getElementById('btn-import-file')?.disabled===false" 10 '取消文件选择') ''
+Invoke-WindowFixtureButton '#btn-import-file'
 Check '文件送进管线' (([string](Eval "window.__ioCheck.inject('io-check-vault.json', window.__ioCheck.vault)")) -eq 'INJECTED') ''
 Check '加密文件要求口令（进到口令页）' (WaitFor "!!document.querySelector('.dialog input[type=password]')" 20 '口令页') ''
 
@@ -383,31 +396,49 @@ Check '正确口令进到预览' (WaitFor "!!document.querySelector('.dialog inp
 $caps = [string](Eval "(()=>{const p=[...document.querySelectorAll('.dialog p.caps')][0]; return p? p.textContent : ''})()")
 Write-Output "    预览：$caps"
 Check '预览给出 1 条可导入、0 条拒收' (($caps -match '\u53ef\u5bfc\u5165 1 \u6761') -and ($caps -match '\u62d2\u6536 0 \u6761')) $caps
+Check '进入预览后焦点先到结果摘要' ([bool](Eval "document.activeElement===document.querySelector('.dialog p.caps')")) ''
 # 恢复码提醒（v1.1 第 4 项）的负向控制：issuer=IOCHECK 不在恢复码清单里 —— 注记与行内都不得出现提醒
 $notesBox = [string](Eval "(()=>{const n=[...document.querySelectorAll('.dialog .d-card')].find(c=>/\u6ce8\u8bb0/.test(c.textContent)); return n? n.textContent : ''})()")
 Check '注记不含恢复码提醒（issuer=IOCHECK 不命中 —— 负向控制）' ($notesBox -notmatch '\u6062\u590d\u7801') $notesBox
 
 Check '选文件、解密与预览仍未创建 Windows 库' ((-not (Test-Path -LiteralPath (Join-Path $VaultDir 'vault.lotp'))) -and ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>!s.exists && s.state==='absent')"))) ''
-$merge = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
-Write-Output "    $merge"
-Check '并入被触发' ($merge -like 'CLICKED:*') $merge
-Initialize-WindowFixtureGate 'io-check-first-backup-7654'
-$initialSnapshot = Join-Path $VaultDir 'first-backup-fixture.lotp'
-Save-WindowFixtureBackup $initialSnapshot
-Check '首次并入先写出口令快照，再完成保存和关闭预览' ((Test-Path -LiteralPath $initialSnapshot -PathType Leaf) -and (WaitFor "!document.querySelector('.dialog')" 90 '关闭导入预览')) ''
+# 在同一段同步 JS 内点击按钮与退出路径，IPC 保存结果还未有机会回到页面。
+$attemptMerge = @'
+(() => {
+  const scrim = document.querySelector('.scrim');
+  const dialog = scrim?.querySelector('.dialog');
+  const confirm = dialog?.querySelector('.actions .primary');
+  const back = dialog?.querySelector('.actions button:not(.primary)');
+  const close = dialog?.querySelector('.dialog-head button');
+  const row = dialog?.querySelector('input[type=checkbox]');
+  if (!confirm || !back || !close || !row || confirm.disabled) return false;
+  confirm.click();
+  confirm.click();
+  back.click();
+  close.click();
+  scrim.click();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  return confirm.disabled && back.disabled && close.disabled && row.disabled
+    && confirm.textContent === '正在保存…' && !scrim.classList.contains('closing');
+})()
+'@
+Check '并入动作只接受一次，保存中不能退出预览' ([bool](Eval $attemptMerge)) ''
+Check '首次并入直接完成保存和关闭预览' (WaitFor "!document.querySelector('.dialog')" 90 '关闭导入预览') ''
 Check '首次导入已落盘且当前 Windows 用户可直接打开' ((Test-Path -LiteralPath (Join-Path $VaultDir 'vault.lotp')) -and ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.state==='unlocked' && s.protection==='device')"))) ''
+Check '首次导入已生成本机加密恢复副本' ((Test-Path -LiteralPath (Join-Path $VaultDir 'vault.recovery.lotp') -PathType Leaf) -and ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.local_backup_state==='current')"))) ''
 $after = CardCount
 Check '库里正好多出一条' ($after -eq ($before + 1)) "before=$before after=$after"
 
 Open-Backup
-Open-MoreExport 'btn-export-plain'
+Invoke-BackupMoreAction 'btn-export-plain'
 Check-ExportSummary '无恢复码的明文导出' 1 0
 Close-TestDialog
 [void](Eval "document.getElementById('btn-back-entries').click(); 1")
 
 # 给已入库条目补合成恢复码；后续导出必须排除它，主库仍保留。
 [void](Eval "(()=>{const a=[...document.querySelectorAll('article.entry')][0]; const b=a&&a.querySelector('.more-btn'); if(!b) return 'NOBTN'; b.click(); const e=document.querySelector('[data-action=entry-edit]'); if(e){e.click(); return 'EDIT'} return 'NOEDIT'})()")
-Check '打开编辑表单补恢复码夹具' (WaitFor "document.querySelector('.dialog')?.getAttribute('aria-label') === '编辑条目'" 10 '编辑条目') ''
+Check '打开编辑表单补恢复码夹具' (WaitFor "document.querySelector('.dialog')?.getAttribute('aria-label') === '编辑账号'" 10 '编辑账号') ''
+[void](Eval "document.querySelector('#account-optional summary').click(); 1")
 [void](ClickByText '"^填写恢复码$"')
 [void](SetVal '[data-protected-field=recovery] textarea' 0 "AbC-0001`nXyZ-0002")
 Write-Output ('    ' + (ClickByText '"^\u4fdd\u5b58\u4fee\u6539$"'))
@@ -416,10 +447,12 @@ Check '恢复码夹具随主库保存' (WaitFor "!document.querySelector('.dialo
 Write-Output ''
 Write-Output '[3] 导出：加密 vault 两步式，真的写出文件'
 Open-Backup
-Check 'Aegis 加密导出仍挂在主通道卡片上' ([bool](Eval "!!document.querySelector('.opt button.opt-go#btn-export-aegis')")) ''
+Check '备份首屏显示本机状态及两个备份动作' ([bool](Eval "document.querySelector('#local-backup-status')?.getClientRects().length>0 && document.querySelector('#btn-export-snapshot')?.textContent.trim()==='导出换机备份' && document.querySelector('#btn-restore-snapshot')?.textContent.trim()==='从备份恢复'")) ''
+Check '所有跨应用导出默认折叠' ([bool](Eval "document.querySelector('#backup-more-options')?.open===false && ['aegis','plain','migration'].every(format=>document.getElementById('btn-export-'+format)?.getClientRects().length===0)")) ''
+Open-BackupMore
 Check '备份中心说明 1 个账号的恢复码仅随完整快照导出，不回显码值' (((Text) -match '1 个账号的恢复码仅随完整 \.lotp 快照导出') -and ((Text) -notmatch 'AbC-0001') -and ((Text) -notmatch 'XyZ-0002')) ''
-$openEnc = [int](Eval "(()=>{const b=document.getElementById('btn-export-aegis'); if(!b) return 0; b.click(); return 1})()")
-Check '加密导出对话框打开' (($openEnc -eq 1) -and (WaitFor "!!document.querySelector('.dialog')" 15 '加密导出对话框')) ''
+Invoke-WindowFixtureButton '#btn-export-aegis'
+Check '加密导出对话框打开' (WaitFor "!!document.querySelector('.dialog')" 15 '加密导出对话框') ''
 $pwCount = [int](Eval "document.querySelectorAll('.dialog input[type=password]').length")
 Check '要求设定并确认口令（两个口令框）' ($pwCount -eq 2) "count=$pwCount"
 for ($i = 0; $i -lt $pwCount; $i++) { [void](SetVal '.dialog input[type=password]' $i $ExportPass) }
@@ -471,11 +504,42 @@ Check '种子逐字节不变（只报布尔）' ($dec -match '"seedOk":true') $d
 Check '参数不变（SHA1 / 6 位 / 30 秒）' (($dec -match '"algo":"SHA1"') -and ($dec -match '"digits":6') -and ($dec -match '"period":30')) $dec
 Check '解密后的 Aegis db 不含恢复码字段或值' ($dec -match '"recoveryExcluded":true') $dec
 
-# 更多出口默认收起，展开后可达；不在本轮触发明文/迁移落盘。
-$more = [string](Eval "(()=>{const d=document.querySelector('details.more-options'); return d? JSON.stringify({open:d.open,text:d.textContent}) : 'NONE'})()")
-Check '明文/迁移出口默认收在更多且不可见' (($more -match '"open":false') -and (($more -match 'Aegis 明文 JSON')) -and (($more -match 'Google 迁移链接'))) $more
-[void](Eval "(()=>{const d=document.querySelector('details.more-options'); if(d){d.open=true; d.dispatchEvent(new Event('toggle',{bubbles:true}))} return !!d})()")
-Check '展开更多后明文与迁移按钮可达' ([bool](Eval "(()=>{const d=document.querySelector('details.more-options'); return !!d && d.open && d.querySelectorAll('button').length >= 2 && d.textContent.includes('Aegis 明文 JSON') && d.textContent.includes('Google 迁移链接')})()")) ''
+Open-BackupMore
+Invoke-WindowFixtureButton '#btn-export-aegis'
+[void](WaitFor "document.querySelectorAll('.dialog input[type=password]').length===2" 15 '重新打开加密导出')
+for ($i = 0; $i -lt 2; $i++) { [void](SetVal '.dialog input[type=password]' $i $ExportPass) }
+[void](ClickByText '"^\u4e0b\u4e00\u6b65$"')
+$cancelEncryption = [bool](Eval @'
+(async () => {
+  const savePicker = window.showSaveFilePicker
+  let pickerReached = false
+  window.showSaveFilePicker = async () => {
+    pickerReached = true
+    throw new DOMException('Cancelled fixture', 'AbortError')
+  }
+  try {
+    const buttons = [...document.querySelectorAll('.dialog button')]
+    const save = buttons.find(b => b.textContent.startsWith('加密并保存'))
+    const back = buttons.find(b => b.textContent === '上一步')
+    if (!save || !back) return false
+    save.click()
+    if (save.textContent !== '正在加密…') return false
+    // 与点击保存同一帧返回，早于真实 Rust 加密 IPC 的响应。
+    back.click()
+    await new Promise(resolve => setTimeout(resolve, 5000))
+    return !pickerReached && document.querySelectorAll('.dialog input[type=password]').length === 2
+  } finally {
+    window.showSaveFilePicker = savePicker
+  }
+})()
+'@)
+Check '加密期间返回后，旧操作不会打开保存框' $cancelEncryption ''
+[void](Eval "document.querySelector('.dialog-head button').click();true")
+[void](WaitFor "!document.querySelector('.dialog')" 15 '关闭测试导出')
+
+# 展开后可达；不在本轮触发明文/迁移落盘。
+Open-BackupMore
+Check '展开更多后明文与迁移按钮可达' ([bool](Eval "['plain','migration'].every(format=>document.getElementById('btn-export-'+format)?.getClientRects().length>0)")) ''
 
 Write-Output ''
 Write-Output '[5] 二维码识别：图片 → 本地 wasm 解码 → 同一张预览清单'
@@ -487,12 +551,10 @@ $fixtureB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($fixture))
 $tinyB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 Open-Backup
-[void](Eval "document.getElementById('btn-import').click(); 1")
-[void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
-# 通过名称选择二维码图片入口，与排列位置无关。
-[void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
-Start-Sleep -Milliseconds 700
-Check 'fixture PNG 送进识别管线' (([string](Eval "window.__ioCheck.injectBytes('otpauth-rfc-demo.public.png', '$fixtureB64')")) -eq 'INJECTED') ''
+Invoke-BackupMoreAction 'btn-import'
+[void](WaitFor "!!document.getElementById('btn-import-file')" 10 '导入选路')
+Invoke-WindowFixtureButton '#btn-import-file'
+Check '同时选择两张公开二维码图片' (([string](Eval "(()=>{const png='$fixtureB64'; return window.__ioCheck.injectImages(['otpauth-rfc-demo.public.png', png], ['qr-copy.jpg', png])})()")) -eq 'INJECTED') ''
 Check '识别进到预览（勾选行出现）' (WaitFor "!!document.querySelector('.dialog input[type=checkbox]')" 20 '预览') ''
 $rej = [string](Eval "JSON.stringify(window.__ioCheck.rejections)")
 if ($rej -ne '[]') { Write-Output "    未处理异常：$rej" }
@@ -500,7 +562,7 @@ $dlgErr = [string](Eval "(()=>{const m=document.querySelector('.dialog .msg.err'
 Write-Output "    错误提示全文：$dlgErr"
 $qcaps = [string](Eval "(()=>{const p=[...document.querySelectorAll('.dialog p.caps')][0]; return p? p.textContent : ''})()")
 Write-Output "    预览：$qcaps"
-Check '识别给出 1 条可导入、0 条拒收' (($qcaps -match '\u53ef\u5bfc\u5165 1 \u6761') -and ($qcaps -match '\u62d2\u6536 0 \u6761')) $qcaps
+Check '跨图片重复被识别且默认不勾，只有 1 条待并入' (($qcaps -match '可导入 1 条' -and $qcaps -match '疑似重复 1 条' -and $qcaps -match '拒收 0 条') -and ([bool](Eval "document.querySelectorAll('.dialog input[type=checkbox]:checked').length===1"))) $qcaps
 
 $mergeQr = ClickByText '"^\u5e76\u5165( [0-9]+ \u6761)?$"'
 Write-Output "    $mergeQr"
@@ -510,16 +572,31 @@ $afterQr = CardCount
 Check '库里正好又多出一条（识别 → 预览 → 并入全链路）' ($afterQr -eq ($after + 1)) "before=$after after=$afterQr"
 
 # 失败路径要诚实：图里没有二维码就明说，且预览勾选行不出现
-[void](Eval "document.getElementById('btn-import').click(); 1")
-[void](WaitFor "!!document.querySelector('.dialog .opt')" 10 '导入选路')
-[void](Eval "(()=>{const o=[...document.querySelectorAll('.dialog .opt')].find(x=>/\u4e8c\u7ef4\u7801\u56fe\u7247/.test(x.textContent)); if(o) o.click(); return 1})()")
-Start-Sleep -Milliseconds 700
-[void](Eval "window.__ioCheck.injectBytes('tiny.png', '$tinyB64')")
+Invoke-BackupMoreAction 'btn-import'
+[void](WaitFor "!!document.getElementById('btn-import-file')" 10 '导入选路')
+Invoke-WindowFixtureButton '#btn-import-file'
+[void](Eval "window.__ioCheck.injectImages(['tiny.png', '$tinyB64'])")
 Check '没有 QR 的图给出显式报错' (WaitFor "(()=>{const m=document.querySelector('.dialog .msg.err'); return !!m && m.textContent.includes('\u6ca1\u6709\u8bc6\u522b\u5230\u4e8c\u7ef4\u7801')})()" 20 '错误提示') ''
 Check '预览勾选行没有出现' (-not [bool](Eval "!!document.querySelector('.dialog input[type=checkbox]')")) ''
 Check '二维码失败留在对应步骤，重试可直接按键' ([bool](Eval "document.querySelector('.dialog h3')?.textContent==='二维码图片' && document.activeElement?.textContent==='重试'")) ''
 [void](Eval "(()=>{const b=[...document.querySelectorAll('.dialog button')].find(x=>/\u8fd4\u56de/.test(x.textContent)); if(b) b.click(); return 1})()")
-Check '返回导入来源后焦点回到二维码图片' ([bool](Eval "document.activeElement?.textContent==='二维码图片'")) ''
+Check '返回导入首页后焦点回到文件入口' ([bool](Eval "document.activeElement?.id==='btn-import-file'")) ''
+
+Invoke-WindowFixtureButton '#btn-import-file'
+[void](Eval "window.__ioCheck.inject('invalid.txt', 'synthetic-import-sentinel!')")
+Check '无效迁移文件只报告错误，不回显输入' (WaitFor "(()=>{const m=document.querySelector('.dialog .msg.err');return m?.textContent.includes('第 1 行') && !document.querySelector('.dialog').textContent.includes('synthetic-import-sentinel')})()" 20 '无效迁移文本反馈') ''
+[void](ClickByText '"^重试$"')
+# 公开向量一（与 tests/migration.test.ts 的 VECTOR_PI 相同，非真实凭据）。
+# 来源：https://raw.githubusercontent.com/scito/extract_otp_secrets/master/example_export.txt
+$migration = 'otpauth-migration://offline?data=CjUKEPqlBekzoNEukL7qlsjBCDYSDnBpQHJhc3BiZXJyeXBpGgtyYXNwYmVycnlwaSABKAEwAhABGAEgACjr4JKK%2B%2F%2F%2F%2F%2F8B'
+Check '同一文件入口可重试并选择迁移 TXT' (([string](Eval "window.__ioCheck.inject('migration.txt', '$migration')")) -eq 'INJECTED') ''
+Check '选择 TXT 直接预览，等待显式确认' (WaitFor "document.querySelectorAll('.dialog input[type=checkbox]').length===1 && !document.querySelector('.dialog textarea')" 20 '迁移 TXT 预览') ''
+[void](ClickByText '"^返回$"')
+Invoke-WindowFixtureButton '#btn-import-paste'
+[void](SetVal '.dialog textarea' 0 $migration)
+[void](ClickByText '"^预览账号$"')
+Check '粘贴同一迁移链接也进入预览' (WaitFor "document.querySelectorAll('.dialog input[type=checkbox]').length===1" 20 '迁移链接预览') ''
+Check '预览迁移 TXT 或链接尚未写入库' ((CardCount) -eq $afterQr) ''
 
 # 识别不联网的窗口级证据：wasm 是本机资源（同源 fetch），全程无外联
 $fetchInfo = [string](Eval "JSON.stringify({n: window.__ioCheck.fetched.length, urls: window.__ioCheck.fetched})")
@@ -531,17 +608,15 @@ Write-Output '[6] 三种导出出口都将恢复码说明与整条排除分开'
 Close-TestDialog
 [void](Eval "document.getElementById('btn-back-entries').click(); document.getElementById('btn-add').click(); 1")
 [void](SetVal '.dialog textarea' 0 "otpauth://totp/IOCHECK:nonstandard?secret=$DemoSecret&issuer=IOCHECK&epoch=1")
-[void](ClickByText '"^加入保管库$"')
+[void](ClickByText '"^保存账号$"')
 Check '加入公开的非零 epoch 条目' (WaitFor "!document.querySelector('.dialog') && document.querySelectorAll('article.entry').length===3" 15 '测试账号') ''
 Open-Backup
 foreach ($format in 'aegis', 'plain', 'migration') {
+  Invoke-BackupMoreAction "btn-export-$format"
   if ($format -eq 'aegis') {
-    [void](Eval "document.getElementById('btn-export-aegis').click(); 1")
     [void](SetVal '.dialog input[type=password]' 0 $ExportPass)
     [void](SetVal '.dialog input[type=password]' 1 $ExportPass)
     [void](ClickByText '"^下一步$"')
-  } else {
-    Open-MoreExport "btn-export-$format"
   }
   Check-ExportSummary $format 2 1
   $checkGate = @'

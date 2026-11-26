@@ -6,6 +6,7 @@ import {
   CLOCK_THRESHOLDS,
   describeClock,
   EMPTY_CLOCK,
+  STALE_AFTER_HOURS,
   formatCalibratedAgo,
   formatSkew,
   hoursSinceCalibration,
@@ -31,6 +32,21 @@ describe('trustedNowMs', () => {
     const s = { ...EMPTY_CLOCK, offsetMs: 0, driftPpm: 100, measuredAt: T0, source: 'sntp' as const, confidenceMs: 50, calibratedTrueMs: T0 }
     // 100 ppm × 10_000_000 ms(≈2.78h) = 1000 ms
     expect(trustedNowMs(s, T0 + 10_000_000)).toBe(T0 + 10_000_000 + 1000)
+  })
+
+  it('漂移只累计到 24 小时，此后继续出码并保持累积的修正', () => {
+    const state = { ...EMPTY_CLOCK, offsetMs: 500, driftPpm: 100, measuredAt: T0, source: 'sntp' as const }
+    const expiry = T0 + STALE_AFTER_HOURS * 3_600_000
+    expect(trustedNowMs(state, expiry - 1)).toBe(expiry - 1 + 500 + 8640)
+    expect(trustedNowMs(state, expiry + 3_600_000)).toBe(expiry + 3_600_000 + 500 + 8640)
+    expect(describeClock(state, expiry).stale).toBe(true)
+  })
+
+  it('时钟回拨到测量之前时既不反推漂移，也不当作刚完成校准', () => {
+    const state = { ...EMPTY_CLOCK, offsetMs: 500, driftPpm: 100, measuredAt: T0, source: 'sntp' as const }
+    const wall = T0 - 3_600_000
+    expect(trustedNowMs(state, wall)).toBe(wall + 500)
+    expect(describeClock(state, wall).stale).toBe(true)
   })
 
   it('measuredAt 为 null 时不叠加漂移', () => {
@@ -62,19 +78,19 @@ describe('describeClock 的文案', () => {
     expect(d.message).toContain('未校时')
   })
 
-  it('偏差 45 秒 → bad 且文案叫用户手动微调', () => {
+  it('应用可信的 45 秒修正后显示已校准', () => {
     const s = { ...EMPTY_CLOCK, offsetMs: -45_000, source: 'sntp' as const, measuredAt: T0, confidenceMs: 50, calibratedTrueMs: T0, driftPpm: 0 }
     const d = describeClock(s, T0)
-    expect(d.level).toBe('bad')
+    expect(d.level).toBe('ok')
     expect(d.skewMs).toBe(45_000)
-    expect(d.message).toContain('手动微调')
+    expect(d.message).toBe('已校准')
   })
 
-  it('偏差 10 秒 → warn，说明可能取到邻位码', () => {
-    const s = { ...EMPTY_CLOCK, offsetMs: 10_000, source: 'sntp' as const, measuredAt: T0, confidenceMs: 50, calibratedTrueMs: T0, driftPpm: 0 }
+  it('校准样本自身误差较大时提示重新对表', () => {
+    const s = { ...EMPTY_CLOCK, offsetMs: 50, source: 'sntp' as const, measuredAt: T0, confidenceMs: 10_000, calibratedTrueMs: T0, driftPpm: 0 }
     const d = describeClock(s, T0)
     expect(d.level).toBe('warn')
-    expect(d.message).toContain('邻位码')
+    expect(d.message).toContain('校准结果误差较大')
   })
 
   it('校准于 3 天前 → stale', () => {

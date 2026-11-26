@@ -47,20 +47,20 @@ describe('出厂空库', () => {
     expect(p.settings).toEqual(DEFAULT_SETTINGS)
   })
 
-  it('默认值符合拍板：60 秒自动锁、失焦锁、SNTP 开、剪贴板 15 秒清除', () => {
-    expect(DEFAULT_SETTINGS.autoLockSeconds).toBe(60)
-    expect(DEFAULT_SETTINGS.lockOnBlur).toBe(true)
+  it('新库默认不开自动上锁和验证码剪贴板清除，自动对表开启', () => {
+    expect(DEFAULT_SETTINGS.autoLockSeconds).toBe(0)
+    expect(DEFAULT_SETTINGS.lockOnBlur).toBe(false)
     expect(DEFAULT_SETTINGS.sntpEnabled).toBe(true)
-    expect(DEFAULT_SETTINGS.clipboardClearMs).toBe(15_000)
+    expect(DEFAULT_SETTINGS.clipboardClearMs).toBe(0)
     expect(DEFAULT_SETTINGS.sntpServers.length).toBeGreaterThan(0)
   })
 
   it('settings 是深拷贝：改一份不污染默认值', () => {
     const p = createEmptyPayload()
     p.settings.sntpServers.push('evil.example')
-    p.settings.autoLockSeconds = 0
+    p.settings.autoLockSeconds = 60
     expect(DEFAULT_SETTINGS.sntpServers).not.toContain('evil.example')
-    expect(createEmptyPayload().settings.autoLockSeconds).toBe(60)
+    expect(createEmptyPayload().settings.autoLockSeconds).toBe(0)
   })
 })
 
@@ -153,6 +153,8 @@ describe('validatePayload', () => {
     expect(r.ok).toBe(true)
     if (!r.ok) return
     expect(r.payload.settings.autoLockSeconds).toBe(60)
+    expect(r.payload.settings.lockOnBlur).toBe(true)
+    expect(r.payload.settings.clipboardClearMs).toBe(15_000)
     // 0.4.0 起：缺失/非法 theme 回落 light（出厂观感），显式 system/dark 才保留
     expect(r.payload.settings.theme).toBe('light')
     expect(r.payload.settings.sntpServers).toEqual(['a.example'])
@@ -421,9 +423,15 @@ describe('sortEntries / matchEntry', () => {
   const d = entry({ id: 'd', issuer: 'Amazon', accountName: 'x@y.z', lastUsedAt: 50, pinned: false, createdAt: 1 })
   const e = entry({ id: 'e', issuer: 'Amazon', accountName: 'x@y.z', lastUsedAt: 50, createdAt: 2 })
 
-  it('置顶 > 最近使用 > issuer 字典序（大小写不敏感） > 创建时间', () => {
-    // c 置顶；b 最近用过(900)；a/d/e 同为 50 → Amazon(d,e) 字典序在 Apple(a) 之前，d 早于 e
-    expect(sortEntries([a, b, c, d, e]).map((x) => x.id)).toEqual(['c', 'b', 'd', 'e', 'a'])
+  it('置顶优先，同组按名称与创建时间排序，复制历史不影响位置', () => {
+    expect(sortEntries([a, b, c, d, e]).map((x) => x.id)).toEqual(['c', 'd', 'e', 'a', 'b'])
+  })
+
+  it('仅有账号标识时按标识排序，未命名账号排在同组末尾', () => {
+    const accountOnly = entry({ id: 'account-only', issuer: '', accountName: 'BANANA' })
+    const unnamed = entry({ id: 'unnamed', issuer: ' ', accountName: '' })
+    expect(sortEntries([unnamed, b, accountOnly, a]).map((x) => x.id))
+      .toEqual(['a', 'b', 'account-only', 'unnamed'])
   })
 
   it('不改动入参数组', () => {
@@ -439,5 +447,26 @@ describe('sortEntries / matchEntry', () => {
     expect(matchEntry(withNote.entries[0]!, 'GITHUB 容器')).toBe(true)
     expect(matchEntry(withNote.entries[0]!, 'github 不存在的词')).toBe(false)
     expect(matchEntry(withNote.entries[0]!, '   ')).toBe(true)
+  })
+
+  it('无名账号编号在旧库读取时补齐，删除、改名和再保存后保持稳定', () => {
+    const original = createEmptyPayload()
+    original.entries = ['one', 'two', 'three'].map((id) => entry({ id, issuer: '', accountName: '' }))
+    const old = validatePayload(original)
+    expect(old.ok).toBe(true)
+    if (!old.ok) return
+    expect(old.payload.entries.map((e) => e.unnamedNumber)).toEqual([1, 2, 3])
+    expect(matchEntry(old.payload.entries[1]!, '未命名账号 2', '未命名账号 2')).toBe(true)
+    expect(matchEntry(old.payload.entries[2]!, '未命名账号 2', '未命名账号 3')).toBe(false)
+    const updated = validatePayload({
+      ...old.payload,
+      entries: [
+        { ...old.payload.entries[1]!, issuer: '编辑后' },
+        old.payload.entries[2]!,
+        entry({ id: 'four', issuer: '', accountName: '' }),
+      ],
+    })
+    expect(updated.ok).toBe(true)
+    if (updated.ok) expect(updated.payload.entries.map((e) => e.unnamedNumber)).toEqual([2, 3, 1])
   })
 })

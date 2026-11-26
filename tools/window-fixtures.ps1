@@ -1,4 +1,4 @@
-﻿# 真窗口脚本共用的临时库隔离与首次备份夹具。
+﻿# 真窗口脚本共用的临时库隔离与备份导出夹具。
 function New-WindowFixtureVault([string]$Path) {
   $tempPath = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $env:TEMP).ProviderPath)
   $absolute = [IO.Path]::GetFullPath($Path)
@@ -58,36 +58,19 @@ function Invoke-WindowFixtureButton([string]$Selector) {
   }
 }
 
-function Initialize-WindowFixtureGate([string]$Passphrase, [switch]$PasswordOnly) {
-  if (-not (Wait-WindowFixture "document.querySelector('#device-init-gate[open]')" 15)) { throw '首次备份闸门没有打开。' }
-  $route = if ($PasswordOnly) { '#device-gate-password' } else { '#device-gate-backup' }
-  Invoke-WindowFixtureButton $route
-  $value = $Passphrase | ConvertTo-Json -Compress
-  if (-not [bool](Eval "(()=>{const fields=document.querySelectorAll('#device-init-gate input[type=password]');if(fields.length!==2)return false;for(const input of fields){input.value=$value;input.dispatchEvent(new Event('input',{bubbles:true}));}return true})()")) {
-    throw '首次备份闸门没有显示两份口令输入。'
-  }
-  Invoke-WindowFixtureButton '#device-gate-prepare'
-  if ($PasswordOnly) {
-    if (-not (Wait-WindowFixture "!document.querySelector('#device-init-gate')" 90)) { throw '使用主口令的分支没有完成。' }
-  } elseif (-not (Wait-WindowFixture "document.querySelector('#first-backup-save:not([disabled])')" 90)) {
-    throw '首次备份没有进入独立的保存步骤。'
-  }
-}
-
-function Save-WindowFixtureBackup([string]$SnapshotPath, [switch]$Cancel) {
-  if (-not $Cancel -and (Test-Path -LiteralPath $SnapshotPath)) { throw '首次备份夹具文件已存在，拒绝覆盖。' }
-  $cancelLiteral = ([bool]$Cancel).ToString().ToLowerInvariant()
+function Save-WindowFixtureBackup([string]$SnapshotPath) {
+  if (Test-Path -LiteralPath $SnapshotPath) { throw '备份夹具文件已存在，拒绝覆盖。' }
+  $snapshotName = (Split-Path -Leaf $SnapshotPath) | ConvertTo-Json -Compress
   $shim = @'
 (() => {
   const before = window.showSaveFilePicker;
   const fixture = { calls: 0, pending: false, data: null, finish: null };
-  window.__fixtureFirstBackup = fixture;
+  window.__fixtureBackup = fixture;
   window.showSaveFilePicker = async function (opts) {
-    if (!opts?.suggestedName?.startsWith('localotp-first-backup-')) return before.call(window, opts);
+    if (!opts?.suggestedName?.startsWith('localotp-backup-')) return before?.call(window, opts);
     fixture.calls++;
-    if (__CANCEL__) throw new DOMException('cancelled in test', 'AbortError');
     return {
-      name: 'first-backup-fixture.lotp',
+      name: __SNAPSHOT_NAME__,
       createWritable: async () => ({
         write: async (blob) => { fixture.data = await new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -105,30 +88,25 @@ function Save-WindowFixtureBackup([string]$SnapshotPath, [switch]$Cancel) {
   fixture.restore = () => {
     if (before === undefined) delete window.showSaveFilePicker;
     else window.showSaveFilePicker = before;
-    delete window.__fixtureFirstBackup;
+    delete window.__fixtureBackup;
   };
   return true;
 })()
 '@
-  [void](Eval ($shim.Replace('__CANCEL__', $cancelLiteral)))
+  [void](Eval ($shim.Replace('__SNAPSHOT_NAME__', $snapshotName)))
   try {
-    Invoke-WindowFixtureButton '#first-backup-save'
-    if (-not $Cancel) {
-      if (-not (Wait-WindowFixture "window.__fixtureFirstBackup?.pending" 30)) { throw '首次备份没有写入测试保存句柄。' }
-      $stillPassword = [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.protection==='password')")
-      if (-not $stillPassword) { throw '首份快照确认写入前已经切换了库保护。' }
-      $bytes = [Convert]::FromBase64String([string](Eval 'window.__fixtureFirstBackup.data'))
-      if ($bytes.Length -lt 5 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 5) -ne 'LOTP1') { throw '首次备份没有产生 LOTP1 密文。' }
-      $file = [IO.File]::Open($SnapshotPath, [IO.FileMode]::CreateNew)
-      try { $file.Write($bytes); $file.Flush($true) } finally { $file.Dispose() }
-      [void](Eval 'window.__fixtureFirstBackup.finish(); true')
+    Invoke-WindowFixtureButton '#btn-export-snapshot'
+    if (-not (Wait-WindowFixture "window.__fixtureBackup?.pending" 30)) { throw '没有写入测试备份保存句柄。' }
+    $bytes = [Convert]::FromBase64String([string](Eval 'window.__fixtureBackup.data'))
+    if ($bytes.Length -lt 5 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 5) -ne 'LOTP1') { throw '没有导出 LOTP1 密文。' }
+    $file = [IO.File]::Open($SnapshotPath, [IO.FileMode]::CreateNew)
+    try { $file.Write($bytes); $file.Flush($true) } finally { $file.Dispose() }
+    [void](Eval 'window.__fixtureBackup.finish(); true')
+    if (-not (Wait-WindowFixture "document.getElementById('backup-status')?.textContent.includes('上次手动导出')" 30)) {
+      throw '应用没有报告备份已保存。'
     }
-    if ($Cancel -and (Wait-WindowFixture "document.querySelector('#first-backup-keep-password:not([disabled])')" 4)) {
-      Invoke-WindowFixtureButton '#first-backup-keep-password'
-    }
-    if (-not (Wait-WindowFixture "!document.querySelector('#device-init-gate')" 90)) { throw '首次备份闸门没有结束。' }
-    if (-not [bool](Eval 'window.__fixtureFirstBackup.calls === 1')) { throw '首次备份没有恰好调用一次保存句柄。' }
+    if (-not [bool](Eval 'window.__fixtureBackup.calls === 1')) { throw '备份没有恰好调用一次保存句柄。' }
   } finally {
-    [void](Eval 'window.__fixtureFirstBackup?.restore(); true')
+    [void](Eval 'window.__fixtureBackup?.restore(); true')
   }
 }

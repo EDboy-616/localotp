@@ -50,7 +50,6 @@ pub struct Header {
 
 /// 已解析、未解密的文件。
 pub struct Sealed {
-    pub version: u32,
     pub header: Header,
     aad: Vec<u8>,
     body: Vec<u8>,
@@ -121,8 +120,7 @@ pub fn seal(key: &[u8], header: &Header, plaintext: &[u8]) -> Result<Vec<u8>, St
     Ok(out)
 }
 
-/// 解析文件（不解密、不校验口令）。
-pub fn unseal(bytes: &[u8]) -> Result<Sealed, StoreError> {
+fn inspect_envelope(bytes: &[u8]) -> Result<(u32, Header, usize), StoreError> {
     if bytes.len() < PREFIX_LEN + 8 + TAG_LEN {
         return Err(StoreError::Corrupt("文件太短，不像是一个 .lotp 库".into()));
     }
@@ -175,11 +173,22 @@ pub fn unseal(bytes: &[u8]) -> Result<Sealed, StoreError> {
             bytes.len() - body_start
         )));
     }
+    Ok((version, header, aad_len))
+}
+
+/// 验证文件结构并读取头部，跳过密文字节的复制。
+pub fn inspect(bytes: &[u8]) -> Result<(u32, Header), StoreError> {
+    let (version, header, _) = inspect_envelope(bytes)?;
+    Ok((version, header))
+}
+
+/// 解析文件（不解密、不校验口令）。
+pub fn unseal(bytes: &[u8]) -> Result<Sealed, StoreError> {
+    let (_, header, aad_len) = inspect_envelope(bytes)?;
     Ok(Sealed {
-        version,
         header,
         aad: bytes[..aad_len].to_vec(),
-        body: bytes[body_start..].to_vec(),
+        body: bytes[aad_len + 8..].to_vec(),
     })
 }
 
@@ -228,7 +237,7 @@ mod tests {
     fn 加密解密往返一致() {
         let bytes = seal(&key(), &header(&[1u8; 16], &[2u8; 12]), PLAIN.as_bytes()).unwrap();
         let sealed = unseal(&bytes).unwrap();
-        assert_eq!(sealed.version, VERSION);
+        assert_eq!(inspect(&bytes).unwrap().0, VERSION);
         assert_eq!(&sealed.salt().unwrap(), &[1u8; 16]);
         let out = open(&key(), &sealed).unwrap();
         assert_eq!(out.as_slice(), PLAIN.as_bytes());

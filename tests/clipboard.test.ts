@@ -73,4 +73,30 @@ describe('copyOneTimeCode —— 清除分支', () => {
     expect(read).not.toHaveBeenCalled()
     expect(write.mock.calls).toEqual([[CODE]])
   })
+
+  it('再次复制相同验证码后，旧计时器不会提前清除', async () => {
+    const { write } = stubClipboard()
+    const timers: (() => void)[] = []
+    const wait = () => new Promise<void>((resolve) => timers.push(resolve))
+    await copyOneTimeCode(CODE, { wait })
+    await copyOneTimeCode(CODE, { wait })
+    timers[0]!()
+    await tick()
+    expect(write.mock.calls).toEqual([[CODE], [CODE]])
+    timers[1]!()
+    await tick()
+    expect(write.mock.calls).toEqual([[CODE], [CODE], ['']])
+  })
+
+  it('读取旧剪贴板状态期间成功复制时，旧计时器不会覆盖新内容', async () => {
+    let finishRead!: (value: string) => void
+    const read = vi.fn(() => new Promise<string>((resolve) => { finishRead = resolve }))
+    const { write } = stubClipboard(read)
+    await copyOneTimeCode(CODE, { wait: () => Promise.resolve() })
+    expect(read).toHaveBeenCalledOnce()
+    await copyOneTimeCode('654321', { clearAfterMs: 0 })
+    finishRead(CODE)
+    await tick()
+    expect(write.mock.calls).toEqual([[CODE], ['654321']])
+  })
 })
