@@ -4,7 +4,7 @@
 
 ## 一句话状态
 
-**当前 Windows x64 本地候选版为 0.7.0，GitHub Release 为 0.5.0。** 安装版 EXE（NSIS，当前用户安装）和免安装 EXE 共用应用标识和数据目录。0.7.0 把首存直接设备保护、应用锁可选、本机自动备份与账号管理简化转为正式版本。各版本验收和产物校验值记录在 [更新日志](CHANGELOG.md)。
+**Windows x64 0.7.0 已发布（GitHub Release v0.7.0）。** 安装版 EXE（NSIS，当前用户安装）和免安装 EXE 共用应用标识和数据目录。0.7.0 把首存直接设备保护、应用锁可选、本机自动备份与账号管理简化转为正式版本。各版本验收和产物校验值记录在 [更新日志](CHANGELOG.md)。
 
 接手本轮工作请先读 [2026-11-25 Windows 0.6.2 开发与交付记录](docs/handoffs/2026-11-25-windows-0.6.2.md)。其中列出了四次产品提交、草稿与恢复的实现入口、两份 EXE 的实测范围，以及后续推送所用的分支。0.7.0 的版本、构建产物与验收证据以 CHANGELOG [0.7.0] 为准。
 
@@ -13,7 +13,7 @@
 - Windows 首存直接走设备建库，手动启用应用锁才设置主口令。空库草稿在确认保存后才建库。已有库使用原保护方式，用户可主动切换。
 - `vault.recovery.lotp` 用于恢复最新成功备份。保管层负责发布、校验和回写，前端在确认前检查载荷。恢复时留存原主库。设备保护副本依赖原 Windows 账户，换机仍用手动导出的口令快照。
 - 首页在宽窗使用双列大码，窄窗或单个结果使用单列。裸密钥可直接保存并稍后补名，设置的常用偏好即时落盘。后台对表覆盖首次保存、冷启动、解锁、唤醒与网络恢复，显示与复制使用相同的校准时基。
-- 版本号在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 四处同步为 0.7.0。`pnpm verify` 退出码 0：前端 28 文件 / 466 条、Rust 92 条 + 1 条联网校时 ignored、泄密扫描 210 文件；`selftest` 28/28。真窗口 smoke / io-check / tray-check / ui-shots 全部通过。`pnpm tauri build` 产出 0.7.0 NSIS + 免安装；`release-check` 以 `-IsolatedProfile -SandboxRoot $env:APPDATA` 在真实 AppData 通过 31 项（默认 junction 模式在本机 Windows 11 26300 下 `MoveFile` 报 path not found，脚本头注已记录）。产物校验值见 CHANGELOG [0.7.0]。
+- 版本号在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 四处同步为 0.7.0。`pnpm verify` 退出码 0：前端 28 文件 / 466 条、Rust 92 条 + 1 条联网校时 ignored、泄密扫描 210 文件；`selftest` 28/28。真窗口 smoke / io-check / tray-check / ui-shots 全部通过。`pnpm tauri build` 产出 0.7.0 NSIS + 免安装；`release-check` 以 `-IsolatedProfile -SandboxRoot $env:APPDATA` 在真实 AppData 通过 31 项（默认 junction 模式在本机 Windows 11 26300 下 `MoveFile` 报 path not found，脚本头注已记录）。产物校验值见 CHANGELOG [0.7.0]。已发布 v0.7.0：tag + GitHub Release，资产为 NSIS / 免安装 / `SHA256SUMS.txt`；两份 EXE 均未签名。
 
 ### 0.6.3 候选版收口（历史）
 

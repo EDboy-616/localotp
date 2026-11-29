@@ -2,7 +2,7 @@
 
 **先读这一页，再读 [`HANDOFF.md`](./HANDOFF.md)**（状态、命令、踩坑表、验收对照）。`README.md` 是给用户看的能力与边界，`DESIGN.md` 是开工前的设计稿（已有两处被实现取代，别照它写代码）。
 
-Windows x64 本地候选版 **0.7.0** 提供 NSIS 与免安装 EXE，GitHub 已发布 **0.5.0**。首次保存直接由 Windows 账户保护，应用锁可选。保管层自动更新 `vault.recovery.lotp`，用于本机恢复。关闭应用锁时保留 `vault.escape.lotp`，它记录关锁时点。普通写入还轮换 `vault.lotp.bak`，用于写入回滚。验收和产物校验值见 [HANDOFF.md](HANDOFF.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+Windows x64 **0.7.0** 已发布，提供 NSIS 与免安装 EXE。首次保存直接由 Windows 账户保护，应用锁可选。保管层自动更新 `vault.recovery.lotp`，用于本机恢复。关闭应用锁时保留 `vault.escape.lotp`，它记录关锁时点。普通写入还轮换 `vault.lotp.bak`，用于写入回滚。验收和产物校验值见 [HANDOFF.md](HANDOFF.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 为什么这个仓库规矩多
 

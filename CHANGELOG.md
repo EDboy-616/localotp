@@ -24,7 +24,7 @@
 
 验证：`pnpm verify` 退出码 0（泄密扫描 210 个文件；`tsc --noEmit` 与 `vite build` 通过；前端 28 个测试文件 / 466 条通过；Rust 全工作区 92 条通过、1 条联网校时 ignored）。`node scripts/selftest.mjs` 28/28 一致。隔离库真窗口冒烟全部通过，覆盖首次保存、重启取码、应用锁、本机备份与主库损坏后恢复；`tools/io-check.ps1` 失败 0 项；`tools/tray-check.ps1` 的托盘/自启/热键检查全部通过；`tools/ui-shots.ps1` 的截图与布局断言通过。
 
-### Windows x64 0.7.0 本地候选版
+### Windows x64 0.7.0 发布版
 
 `pnpm tauri build` 生成 Windows x64 NSIS 安装版和免安装版，两份文件的产品版本均为 0.7.0，均未签名。`tools/release-check.ps1` 以 `-IsolatedProfile -SandboxRoot $env:APPDATA` 在真实 AppData（确认无现有库）通过 31 项；默认 junction 模式在本机 Windows 11 26300 下会把 `MoveFile` 报成 path not found，属验收环境限制，脚本头注与失败诊断已记录。
 
@@ -34,6 +34,8 @@
 | `LocalOTP_0.7.0_x64-portable.exe` | 4,028,928 | `64d917ad8ca0cb76eeff69c477cbebdff7f260f017574aae4f8c72abee7a309d` |
 
 本地交付目录：`LocalOTP-releases/0.7.0/`（含 `SHA256SUMS.txt`）。安装/卸载向导、覆盖升级、SmartScreen 与真人读屏仍待现场人工验收。
+
+**已于 2026-11-29 发布 v0.7.0：tag `v0.7.0` + GitHub Release，产物为 Windows x86_64 的 NSIS 安装版、免安装 EXE 与 `SHA256SUMS.txt`；两份 EXE 均未签名。**
 
 ## [0.6.3] — 2026-11-26（Windows x64 本地候选版）
 

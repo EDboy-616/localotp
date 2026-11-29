@@ -4,7 +4,7 @@ Windows 上的离线两步验证码器。在网站开启双重验证后，把设
 
 ## 安装 Windows 版
 
-Windows 本地候选版为 **0.7.0**，安装版和免安装版均适用于 Windows 10 / 11 x64。GitHub 上已发布的版本为 **0.5.0**，下载文件位于发布页的 **Assets**。[Windows 已发布版本](https://github.com/EDboy-616/localotp/releases/tag/v0.5.0)
+Windows 版为 **0.7.0**，安装版和免安装版均适用于 Windows 10 / 11 x64。GitHub Release 为 **0.7.0**，下载文件位于发布页的 **Assets**。[Windows 已发布版本](https://github.com/EDboy-616/localotp/releases/tag/v0.7.0)
 
 | 文件 | 用途 |
 | --- | --- |
