@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目定位
 
-LocalOTP：Windows 上的**离线** TOTP 出码器（RFC 6238），Tauri 2 + 原生 TypeScript + Rust。真实 2FA 种子存在用户本机。Windows x64 原候选版 **0.6.3** 提供 NSIS 与免安装 EXE；当前开发版在其后有未打包改动；GitHub Release 0.5.0（仅 Windows 三项产物）。
+LocalOTP：Windows 上的**离线** TOTP 出码器（RFC 6238），Tauri 2 + 原生 TypeScript + Rust。真实 2FA 种子存在用户本机。Windows x64 本地候选版 **0.7.0** 提供 NSIS 与免安装 EXE；GitHub Release 0.5.0（仅 Windows 三项产物，发布前）。
 
 风险排序（改动前先自问动的是第几层）：① 真种子进代码/测试/日志/截图/提交（不可逆）② 算法偏离 RFC ③ 加密/锁定契约被破坏（用户库打不开）④ UI/文案。
 
@@ -84,7 +84,7 @@ crates/lotp-aegis（Aegis v1 容器加解密，只收文本与口令）
 - **出码路径永不依赖网络**：校时失败只降级、只说实话，不弹阻塞框、不拒绝出码。联网只发生在 `src-tauri/src/clock.rs`（SNTP/UDP 123）。
 - 托盘/自启/热键：**决策住 vault payload（前端权威），Rust 只执行**；锁定态启动先按出厂默认跑，解锁后补推。
 
-### 首次建库与保护模式（当前开发版）
+### 首次建库与保护模式（0.7.0）
 
 无库时首启直接进空列表（不强制设口令、不放预置）。Windows 上空库的 `Status` 报 `protection: "device"`，所以第一次显式保存/确认导入由 `persistDetailed` 的 `createDevice` 分支直接 `initDevice` 建 DPAPI 设备库；应用锁默认关，可在设置里开启（`enableAppLock`；尚无库时走 `vault.init`），关闭应用锁会转回设备保护并留下 `vault.escape.lotp`。空库的自动草稿保存不会建库（`canSaveDraft` 要求 `vaultExists`），只有明确提交才建库。非 Windows 的空库走 `password` 分支，首次保存先经 `firstMaster` 面板设主口令。
 

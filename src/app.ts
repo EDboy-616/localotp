@@ -2470,7 +2470,7 @@ function sheetAppLock(enable: boolean): HTMLElement {
         if (enable && lockAfterEnable) { doLock(); return }
         teardownDialogImmediately()
         renderAll()
-        toast(enable ? '应用锁已开启' : '应用锁已关闭，下次打开可直接取码。', 'ok')
+        toast(enable ? '应用锁已开启' : '应用锁已关闭，下次打开可直接取码。已保留 vault.escape.lotp（关闭时点的口令副本，可用原主口令打开）。', 'ok')
       } catch (err) {
         if (current()) { msg.textContent = describeUnlockError(err); master.input.focus() }
       } finally {

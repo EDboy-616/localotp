@@ -4,17 +4,18 @@
 
 ## 一句话状态
 
-**当前 Windows x64 本地候选版为 0.6.3，GitHub Release 为 0.5.0。** 安装版 EXE（NSIS，当前用户安装）和免安装 EXE 共用应用标识和数据目录。0.6.3 改善首次备份、设备库失效提示和日常取码。各版本验收和产物校验值记录在 [更新日志](CHANGELOG.md)。
+**当前 Windows x64 本地候选版为 0.7.0，GitHub Release 为 0.5.0。** 安装版 EXE（NSIS，当前用户安装）和免安装 EXE 共用应用标识和数据目录。0.7.0 把首存直接设备保护、应用锁可选、本机自动备份与账号管理简化转为正式版本。各版本验收和产物校验值记录在 [更新日志](CHANGELOG.md)。
 
-接手本轮工作请先读 [2026-11-25 Windows 0.6.2 开发与交付记录](docs/handoffs/2026-11-25-windows-0.6.2.md)。其中列出了四次产品提交、草稿与恢复的实现入口、两份 EXE 的实测范围，以及后续推送所用的分支。
+接手本轮工作请先读 [2026-11-25 Windows 0.6.2 开发与交付记录](docs/handoffs/2026-11-25-windows-0.6.2.md)。其中列出了四次产品提交、草稿与恢复的实现入口、两份 EXE 的实测范围，以及后续推送所用的分支。0.7.0 的版本、构建产物与验收证据以 CHANGELOG [0.7.0] 为准。
 
-### 当前开发版瘦身
+### 0.7.0 收口：首存与账号管理瘦身
 
 - Windows 首存直接走设备建库，手动启用应用锁才设置主口令。空库草稿在确认保存后才建库。已有库使用原保护方式，用户可主动切换。
 - `vault.recovery.lotp` 用于恢复最新成功备份。保管层负责发布、校验和回写，前端在确认前检查载荷。恢复时留存原主库。设备保护副本依赖原 Windows 账户，换机仍用手动导出的口令快照。
 - 首页在宽窗使用双列大码，窄窗或单个结果使用单列。裸密钥可直接保存并稍后补名，设置的常用偏好即时落盘。后台对表覆盖首次保存、冷启动、解锁、唤醒与网络恢复，显示与复制使用相同的校准时基。
+- 版本号在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 四处同步为 0.7.0。`pnpm verify` 退出码 0：前端 28 文件 / 466 条、Rust 92 条 + 1 条联网校时 ignored、泄密扫描 210 文件；`selftest` 28/28。真窗口 smoke / io-check / tray-check / ui-shots 全部通过。`pnpm tauri build` 产出 0.7.0 NSIS + 免安装；`release-check` 以 `-IsolatedProfile -SandboxRoot $env:APPDATA` 在真实 AppData 通过 31 项（默认 junction 模式在本机 Windows 11 26300 下 `MoveFile` 报 path not found，脚本头注已记录）。产物校验值见 CHANGELOG [0.7.0]。
 
-### 0.6.3 候选版收口
+### 0.6.3 候选版收口（历史）
 
 - 首建口令库与生成快照后，由下一次点击打开保存框。切换到设备保护必须确认落盘。取消、下载兜底或发出切换请求前上锁，会保留口令库。切换 IPC 与上锁并发时以磁盘结果为准，此时备份已确认保存。用户已有可解的便携快照时，继续走空库恢复入口。
 - 保管层状态透传到前端。锁屏按检测结果提示口令副本，空库提示旧设备密钥隔离。README 记录完整保留原库后手工恢复的步骤。
@@ -23,7 +24,7 @@
 
 ### 2026-11-26 首批改动记录（版本号仍为 0.6.2，未单独打包）
 
-基线为 `9e7cf5e`，随后提交 `01bac88` 和 `58c2ae1`。逐条口径与当时的测试证据见 [更新日志](CHANGELOG.md)。下面保留首批交接时的范围和未完成项，当前进展见 0.6.3 小节。
+基线为 `9e7cf5e`，随后提交 `01bac88` 和 `58c2ae1`。逐条口径与当时的测试证据见 [更新日志](CHANGELOG.md)。下面保留首批交接时的范围和未完成项，当前进展见上方「0.7.0 收口」小节。
 
 1. **这台机器的第一个免口令库不再由任何一条普通写入静默建成。** 判据在 `src/device-init-gate.ts`（纯函数），编排在 `src/app.ts` 的 `runDeviceVaultInit`：先建口令库 → 读快照字节 → 落盘 `'saved'` 才算拿到逃生凭证 → 才 `disableAppLock` 切免口令。`persistDetailed` 在这种情况下只交回 `'needs-backup'`，**不动 model、不写盘、不弹框**（弹框是调用方的事：`openSheet` 里的 `clear(host)` 会吃掉调用方半张面板）。别把它当 `'busy'` 交给草稿写入器重试 —— 那会撞闸门撞出一条永不结束的假忙（`src/persist-busy.ts:56`）。
 2. **「忙」与「失败」从此是两件事，别合回去。** 旧的 `persist` 把"另有一条写在跑 / 在改密 / 在恢复"一起返回 false，草稿侧报成"保存失败"，而 `#draft-lock-pending` 模态能把三条上锁路一起变成 no-op、退出流程正 await 那条 flush —— 应用退不出去。`src/draft-writer.ts` 的两条 timer（输入防抖 vs 忙等待）**必须分家**，共用一条会 clearTimeout 吞掉睡眠、留下永不 settle 的 Promise。回归用例在 `tests/draft-writer.test.ts` 的「timer 分家」。

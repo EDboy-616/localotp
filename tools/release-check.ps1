@@ -17,6 +17,9 @@
   -ExePath 可指定免安装或从安装包提取的程序。
   要实际使用 Windows 保存框，指定 AppData 外的测试根目录，以 junction 模式运行：
     pwsh -NoProfile -File tools/release-check.ps1 -NativeBackup -SandboxRoot <测试目录>
+  本机 Windows 11 26300 实测：junction 下 MoveFile 会把 rename 报成 path not found
+  （vault.recovery.lotp 与切锁 rename）；此时在**没有现有 LocalOTP 库**的账户上改用
+  -IsolatedProfile -SandboxRoot $env:APPDATA 跑真实 AppData，脚本仍按 marker 校验所有权并在 finally 清理。
 #>
 param(
   [int]$Port = 9225,
@@ -425,9 +428,13 @@ try {
   Check '3.1 直接保存账号后返回列表，库由本机保护' ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.exists && s.protection==='device' && s.state==='unlocked')")) ''
   Check '3.2 隔离 APPDATA 中有加密库和设备保护文件' ((Test-Path -LiteralPath $vault) -and (Test-Path -LiteralPath (Join-Path $dir 'vault.device'))) ''
   $recoveryFile = Join-Path $dir 'vault.recovery.lotp'
-  Check '3.2a 首次保存自动生成与主库一致的本机恢复副本' ((Test-Path -LiteralPath $recoveryFile -PathType Leaf) -and
-    (Get-FileHash -LiteralPath $vault).Hash -eq (Get-FileHash -LiteralPath $recoveryFile).Hash -and
-    [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.local_backup_state==='current')")) ''
+  $vaultHash = if (Test-Path -LiteralPath $vault -PathType Leaf) { (Get-FileHash -LiteralPath $vault).Hash } else { 'MISSING' }
+  $recoveryHash = if (Test-Path -LiteralPath $recoveryFile -PathType Leaf) { (Get-FileHash -LiteralPath $recoveryFile).Hash } else { 'MISSING' }
+  $backupJson = [string](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>JSON.stringify(s))")
+  $ok32a = ($recoveryHash -ne 'MISSING') -and ($vaultHash -eq $recoveryHash) -and
+    [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.local_backup_state==='current')")
+  Check '3.2a 首次保存自动生成与主库一致的本机恢复副本' $ok32a ''
+  if (-not $ok32a) { Write-Host "   3.2a 诊断：vault=$vaultHash recovery=$recoveryHash status=$backupJson files=$((Get-ChildItem -LiteralPath $dir -Name) -join ',')" }
   Stop-ReleaseWindow
   Start-ReleaseWindow
   for ($i = 0; $i -lt 60; $i++) {
@@ -445,7 +452,14 @@ try {
     Start-Sleep -Milliseconds 500
     if ([bool](Eval "!document.getElementById('app-lock-form') && window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password')")) { break }
   }
-  Check '3.4 开启应用锁后仍保留账号并已切到口令保护' ([bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password' && document.querySelectorAll('article.entry').length===1)")) ''
+  $ok34 = [bool](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>s.protection==='password' && document.querySelectorAll('article.entry').length===1)")
+  Check '3.4 开启应用锁后仍保留账号并已切到口令保护' $ok34 ''
+  if (-not $ok34) {
+    $formMsg = [string](Eval "(document.getElementById('app-lock-form')?.querySelector('.msg')?.textContent??'no-form')")
+    $statusJson = [string](Eval "window.__TAURI_INTERNALS__.invoke('vault_status').then(s=>JSON.stringify(s))")
+    $draftText = [string](Eval "document.getElementById('account-draft-status')?.textContent??'none'")
+    Write-Host "   3.4 诊断：form=$formMsg status=$statusJson draft=$draftText"
+  }
   [void](Eval "document.querySelector('.dialog .dialog-head button')?.click(); 1")
   if (-not (Wait-WindowFixture "!document.querySelector('.scrim') && document.getElementById('view-locked')?.hidden===true" 30)) { throw '开启应用锁后设置层没有关闭。' }
   $bytes = [IO.File]::ReadAllBytes($vault)
@@ -456,8 +470,11 @@ try {
   Invoke-WindowFixtureButton '#btn-settings'
   if (-not (Wait-WindowFixture "document.getElementById('btn-settings-backup')" 15)) { throw '找不到备份与恢复入口。' }
   Invoke-WindowFixtureButton '#btn-settings-backup'
-  if (-not (Wait-WindowFixture "document.querySelector('#btn-export-snapshot')" 15)) { throw '找不到加密备份导出入口。' }
-  Check '3.7b 备份首屏只显示本机状态及两个常用动作' ([bool](Eval "document.querySelector('#local-backup-status')?.getClientRects().length>0 && document.querySelector('#btn-export-snapshot')?.textContent.trim()==='导出换机备份' && document.querySelector('#btn-restore-snapshot')?.textContent.trim()==='从备份恢复' && document.querySelector('#backup-more-options')?.open===false")) ''
+  if (-not (Wait-WindowFixture "!document.querySelector('.scrim') && document.getElementById('view-backup')?.hidden===false && document.querySelector('#btn-export-snapshot')?.getClientRects().length>0" 15)) { throw '找不到加密备份导出入口。' }
+  $backupDom = [string](Eval "JSON.stringify({status:document.querySelector('#local-backup-status')?.textContent??null,statusVisible:!!document.querySelector('#local-backup-status')?.getClientRects().length,exportText:document.querySelector('#btn-export-snapshot')?.textContent?.trim()??null,exportVisible:!!document.querySelector('#btn-export-snapshot')?.getClientRects().length,restoreText:document.querySelector('#btn-restore-snapshot')?.textContent?.trim()??null,moreOpen:document.querySelector('#backup-more-options')?.open??null,scrim:!!document.querySelector('.scrim'),locked:document.getElementById('view-locked')?.hidden===false,stageHidden:document.getElementById('stage')?.hidden===true,bodyTail:document.body.innerText.slice(-300)})")
+  $ok37b = [bool](Eval "document.querySelector('#local-backup-status')?.getClientRects().length>0 && document.querySelector('#btn-export-snapshot')?.textContent.trim()==='导出换机备份' && document.querySelector('#btn-restore-snapshot')?.textContent.trim()==='从备份恢复' && document.querySelector('#backup-more-options')?.open===false")
+  Check '3.7b 备份首屏只显示本机状态及两个常用动作' $ok37b ''
+  if (-not $ok37b) { Write-Host "   3.7b 诊断：$backupDom" }
   $snapshotFile = Join-Path $dir 'portable-backup-fixture.lotp'
   if ($NativeBackup) {
     Invoke-NativeBackupPicker '#btn-export-snapshot' $snapshotFile
@@ -549,7 +566,14 @@ try {
   [void](TypeNth '#app-lock-form input[type=password]' 0 $Master)
   [void](Eval "document.getElementById('app-lock-form').requestSubmit(); true")
   if (-not (Wait-WindowFixture "!document.querySelector('#app-lock-form') && !document.querySelector('.dialog')" 60)) { throw '关闭应用锁的操作未完成。' }
-  Check '6.1 关闭应用锁保存最新口令版本，应用明确提示已保留' ((Test-Path -LiteralPath $escapeFile) -and (Get-FileHash -LiteralPath $escapeFile).Hash -eq $previousPasswordHash -and [bool](Eval "document.body.innerText.includes('vault.escape.lotp')")) ''
+  $escapeHash = if (Test-Path -LiteralPath $escapeFile -PathType Leaf) { (Get-FileHash -LiteralPath $escapeFile).Hash } else { 'MISSING' }
+  $escapeNoticed = [bool](Eval "document.body.innerText.includes('vault.escape.lotp')")
+  $ok61 = ($escapeHash -ne 'MISSING') -and ($escapeHash -eq $previousPasswordHash) -and $escapeNoticed
+  Check '6.1 关闭应用锁保存最新口令版本，应用明确提示已保留' $ok61 ''
+  if (-not $ok61) {
+    $tail61 = [string](Eval "document.body.innerText.slice(-500)")
+    Write-Host "   6.1 诊断：escape=$escapeHash previous=$previousPasswordHash noticed=$escapeNoticed tail=$tail61"
+  }
   Stop-ReleaseWindow
   $sidecar = Join-Path $dir 'vault.device'
   $preservedSidecar = Join-Path $dir 'recovery-test-device.lotp'

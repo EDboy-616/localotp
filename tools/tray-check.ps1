@@ -328,6 +328,8 @@ function Set-ShellControls([bool]$tray, [bool]$closeTray, [bool]$autostart, [boo
     $script:lockBefore = [bool](Eval "document.getElementById('view-locked')?.hidden === false")
     [void](Eval "(()=>{const details=document.getElementById('settings-advanced'),button=document.getElementById('btn-save-shell-settings'); if(!details||!button||button.matches(':disabled')) throw Error('壳层保存按钮不可用'); details.open=true; button.click(); return 1})()")
     if (-not (Wait-Dom "!!document.getElementById('shell-settings-feedback')?.textContent && !document.querySelector('.settings-panel')?.disabled" 20)) {
+      $diag = [string](Eval "JSON.stringify({locked:document.getElementById('view-locked')?.hidden===false,stageHidden:document.getElementById('stage')?.hidden===true,scrim:!!document.querySelector('.scrim'),panel:!!document.querySelector('.settings-panel'),panelDisabled:document.querySelector('.settings-panel')?.disabled??null,feedback:(document.getElementById('shell-settings-feedback')?.textContent??null),feedbackConnected:!!document.getElementById('shell-settings-feedback'),saveBtn:!!document.getElementById('btn-save-shell-settings'),saveBtnDisabled:document.getElementById('btn-save-shell-settings')?.disabled??null,entries:document.querySelectorAll('article.entry').length,lockLog:(window.__lockLog??null)})")
+      Write-Host "   保存未结束诊断：$diag"
       throw '壳层设置保存未结束或缺少反馈'
     }
     $script:lastSaveMsg = [string](Eval "document.getElementById('shell-settings-feedback').textContent")
