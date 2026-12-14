@@ -47,7 +47,7 @@ pnpm verify           # 环境自检 + 泄密扫描 + tsc + vite build + 前端�
 
 ## 提交与分支
 
-- **远端为私有仓库 `EDboy-616/localotp`**（2026-11-24 用户批准推送），默认分支 `main`；旧分支 `zcode/demo1` 保留。协同仍优先同一个工作目录 / `git worktree` / `git bundle`，三条硬规矩与具体搬法见 `HANDOFF.md` 的「多 agent 协同」节。
+- **远端为私有仓库 `EDboy-616/localotp`**（2026-11-24 用户批准推送），默认分支 `main`；`next` 作预发布分支。旧分支 `zcode/demo1` 已于 2026-12-14 按用户要求删除（其尖端 `18a09ca` 当时已是 `main` 祖先、无独有提交，删除未丢任何工作；要恢复只需 `git push origin 18a09ca:refs/heads/zcode/demo1`）。协同仍优先同一个工作目录 / `git worktree` / `git bundle`，三条硬规矩与具体搬法见 `HANDOFF.md` 的「多 agent 协同」节。
 - 直推 `main` 可以（单人项目）；要并行就开短命分支 + worktree，一个功能一个。
 - 提交信息写清**为什么**，不写"update code"。修掉自己写的 bug 时，把它归到 CHANGELOG 的「修复」段 —— 这个仓库的 CHANGELOG 是诚实清单，不是营销稿。
 - 版本号在 `package.json` + `src-tauri/tauri.conf.json` + `Cargo.toml` + `Cargo.lock` **四处**，发版时一起改；自动同步校验尚未实现，当前靠人工比对（见 `CHANGELOG.md` [0.5.0] 验证节）。

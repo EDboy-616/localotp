@@ -173,7 +173,7 @@ git worktree add ..\2FA-feat-import -b feat/import-export
 git bundle create ..\localotp.bundle --all      # 对方：git clone localotp.bundle 2FA
 ```
 
-2026-11-24 已按用户批准推送到私有仓库 `EDboy-616/localotp`，默认分支已切为 `main`，旧分支 `zcode/demo1` 保留。推送前执行了 `pnpm check:secrets` 全仓扫描。`.github/workflows/ci.yml` 已随首次推送触发（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；测试条数随版本走，不写死在文档与 workflow 名里）；CI 状态以 GitHub Actions 运行记录为准，本地 verify 仍是提交前硬闸门。
+2026-11-24 已按用户批准推送到私有仓库 `EDboy-616/localotp`，默认分支已切为 `main`，旧分支 `zcode/demo1` 保留（**更正**：该分支已于 2026-12-14 按用户要求删除，尖端 `18a09ca` 当时已是 `main` 祖先、无独有提交；本条其余内容仍准确）。推送前执行了 `pnpm check:secrets` 全仓扫描。`.github/workflows/ci.yml` 已随首次推送触发（windows 跑 Rust 测试、ubuntu 跑前端测试 + 泄密扫描；测试条数随版本走，不写死在文档与 workflow 名里）；CI 状态以 GitHub Actions 运行记录为准，本地 verify 仍是提交前硬闸门。
 
 **`gh` CLI 其实已登录，但 `gh auth status` 会报 "You are not logged into any GitHub hosts"** —— 这是 **PATH 造成的假象**：gh 是 scoop 装的（`%USERPROFILE%\scoop\apps\gh\current\bin\gh.exe`），scoop shims 在用户 PATH 里，但某些子进程（agent 沙箱子进程）继承不到 ⇒ 看起来像没装。用**绝对路径**调 gh 即可（`gh run list --repo EDboy-616/localotp` 能查 CI 绿灯、能开 PR）。凭据在 git 里也可用：`git ls-remote --heads origin` 通即证连通。
 
