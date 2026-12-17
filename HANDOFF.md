@@ -14,6 +14,7 @@
 - **精简（行为不变）**：生产源码 542,357 → 378,062 字节（−30.29%），含 `index.html` 为 547,819 → 382,352（−30.20%）。手段：TS/Rust 注释剔除（TS 逐文件 `ts.createPrinter` 比对 AST 一致）、4 个内联 Rust 测试模块搬到 `unit-tests/` 并以 `#[cfg(test)] #[path]` 挂载、`styles.css` esbuild 压缩为单行（`pnpm minify:css`）、多行 import 合并与 `app.ts` `setMsg()` 去重、`index.html` 去注释缩进；18 个核心文件顶部各留 1 行不变量注释，详细依据见 git 历史。
 - **规范**：新增 `CONTRIBUTING.md` 与 `scripts/minify-css.mjs`；README / AGENTS / CLAUDE / HANDOFF 同步 0.7.1，去掉源码行号引用，补「代码风格与体积约定」。
 - **验收**：版本号四处均为 0.7.1。`pnpm verify` 退出码 0：前端 28 文件 / 467 条、Rust 92 条 + 1 条联网校时 ignored、泄密扫描 214 文件；`selftest` 28/28。`pnpm tauri build` 产出 0.7.1 NSIS + 免安装；`tools/release-check.ps1 -IsolatedProfile -SandboxRoot $env:APPDATA` 在真实 AppData 通过 31 项。本轮未重跑 smoke / io-check / tray-check / ui-shots（界面未改）。产物校验值见 CHANGELOG [0.7.1]。
+- **已发布**：2026-12-17 推送 `next` 与快进后的 `main`（`923a246`），打 annotated tag `v0.7.1` 并创建 GitHub Release v0.7.1（Latest）；资产为 NSIS / 免安装 EXE / `SHA256SUMS.txt`（摘要与 CHANGELOG 一致），两份 EXE 均未签名。
 
 ### 0.7.0 收口：首存与账号管理瘦身
 

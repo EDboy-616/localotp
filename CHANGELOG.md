@@ -35,6 +35,8 @@
 
 本地交付目录：`LocalOTP-releases/0.7.1/`（含 `SHA256SUMS.txt`）。安装/卸载向导、覆盖升级、SmartScreen 与真人读屏仍待现场人工验收。
 
+**已于 2026-12-17 发布 v0.7.1：tag `v0.7.1` + GitHub Release，产物为 Windows x86_64 的 NSIS 安装版、免安装 EXE 与 `SHA256SUMS.txt`；两份 EXE 均未签名。**
+
 ## [0.7.0] — 2026-11-29
 
 本版把 0.6.3 之后的首存与账号管理瘦身转为正式版本：首次保存直接由 Windows 账户保护，应用锁按需开启，本机自动备份随库更新。版本号在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 四处同步为 `0.7.0`；`.lotp` 格式、`VAULT_VERSION=1`、scrypt / AES-GCM 参数与普通写入语义未改。
