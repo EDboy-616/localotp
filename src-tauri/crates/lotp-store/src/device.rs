@@ -1,4 +1,4 @@
-//! Windows 当前用户的 DPAPI。仅在 Rust 内处理设备口令，不向 WebView 返回密钥。
+// 设备密钥绑定（Windows DPAPI）；缺失/损坏回落为需恢复口令。
 use crate::StoreError;
 use zeroize::Zeroizing;
 
@@ -28,7 +28,7 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>, StoreError> 
         pbData: input.as_ptr().cast_mut(),
     };
     let mut out = CRYPT_INTEGER_BLOB::default();
-    // DPAPI 在本次调用中只读 data。仅使用当前用户范围，禁止弹 UI；成功的 out 由 LocalFree 释放。
+
     let ok = unsafe {
         if protect {
             CryptProtectData(
@@ -65,7 +65,7 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>, StoreError> 
     if out.pbData.is_null() {
         return Err(StoreError::Invalid("Windows 返回的设备密钥为空。".into()));
     }
-    // SAFETY: 成功时缓冲区由 DPAPI 分配，长度是其返回值；复制后擦除 API 持有的明文。
+
     unsafe {
         let raw = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
         let result = Zeroizing::new(raw.to_vec());
@@ -86,8 +86,6 @@ pub fn unprotect(input: &[u8]) -> Result<Zeroizing<Vec<u8>>, StoreError> {
     protect(input)
 }
 
-/// 任何会替换主文件的 Windows 写者须持有同一个 mutex，直至所有文件发布完毕。
-/// 进程崩溃时 Windows 释放所有权，无需删除持久化锁文件。
 #[cfg(windows)]
 pub struct Writer(windows_sys::Win32::Foundation::HANDLE);
 
@@ -101,7 +99,7 @@ impl Writer {
             context: "定位保管库写入目录".into(),
             source,
         })?;
-        // 稳定的 FNV-1a 名称：大小写别名使用同一个锁。哈希碰撞仅会串行化两个库。
+
         let path = path.to_string_lossy().to_lowercase();
         let hash = std::ffi::OsStr::new(&path)
             .encode_wide()
@@ -113,7 +111,7 @@ impl Writer {
             .encode_utf16()
             .chain(Some(0))
             .collect();
-        // SAFETY: name 是本次调用内有效的零结尾 UTF-16 字符串。只有拿到所有权才返回 Writer。
+
         unsafe {
             let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
             if handle.is_null() {
@@ -139,7 +137,7 @@ impl Writer {
 #[cfg(windows)]
 impl Drop for Writer {
     fn drop(&mut self) {
-        // SAFETY: Writer 只在获取它的同步线程内使用，每个成功的 acquire 对应一次释放。
+
         unsafe {
             windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
             windows_sys::Win32::Foundation::CloseHandle(self.0);

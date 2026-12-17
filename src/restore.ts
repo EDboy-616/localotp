@@ -1,7 +1,6 @@
 import { createEmptyPayload, type VaultPayload } from './core/schema.js'
 import type { VaultStatus } from './core/vault.js'
 
-/** 条目取自快照；新库接回快照里的草稿，已有库保留自己的草稿和设置。 */
 export function prepareSnapshotRestore(
   snapshot: VaultPayload,
   destination: VaultPayload | null,

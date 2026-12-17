@@ -1,16 +1,4 @@
-/**
- * HOTP（RFC 4226）—— TOTP 的底层原语。
- *
- * 关键口径（写成这样是为了和整个生态逐字节一致，任何一处改动都会导致对不上码）：
- * 1. 计数器 C 必须是 **8 字节大端**消息（RFC 4226 §5.2「hashed high-order byte first」，
- *    RFC 6238 附录 A 参考实现亦为 8 字节）。有些库用 4 字节，互不兼容。
- * 2. 动态截断取 HMAC 结果**最后一字节**的低 4 位作为 offset（对 SHA-256/512 同样成立：
- *    RFC 6238 的伪代码写作 offset = HS[19] & 0xf 是因为它只举了 SHA-1；
- *    通用写法是 offset = HS[len-1] & 0xf，RFC 4231/6238 生态实现均如此）。
- * 3. 首字节 & 0x7f 去掉符号位 → 31 位无符号大端整数 → mod 10^Digit → **左侧补零**。
- * 4. digits 上限 8：31 位上界为 2147483647，9 位会溢出并引入偏差（DESIGN.md 原写 ≤9，此处收紧）。
- */
-
+// RFC 4226/6238 HOTP/TOTP 核心：HMAC 动态截断；断言 digits 6–8。
 export type HotpAlgo = 'SHA1' | 'SHA256' | 'SHA512'
 
 export const HOTP_ALGOS: readonly HotpAlgo[] = ['SHA1', 'SHA256', 'SHA512']
@@ -24,7 +12,6 @@ const WEBCRYPTO_HASH: Record<HotpAlgo, string> = {
 export const MIN_DIGITS = 6
 export const MAX_DIGITS = 8
 
-/** 归一化算法名：接受 sha1 / SHA-256 / SHA512 等常见写法；未知则抛错（不静默回退 SHA1）。 */
 export function normalizeAlgo(raw: string | undefined | null): HotpAlgo {
   if (raw === undefined || raw === null || raw === '') return 'SHA1'
   const compact = String(raw).toUpperCase().replace(/[-_\s]/g, '')
@@ -49,7 +36,6 @@ export function assertDigits(digits: number): void {
   }
 }
 
-/** 8 字节大端计数器（RFC 4226 的 C）。用 BigInt 以支持 2038 年之后的 T 值。 */
 export function counterToBytes(counter: bigint): Uint8Array {
   if (counter < 0n) throw new RangeError('counter 不能为负')
   if (counter >> 64n !== 0n) throw new RangeError('counter 超出 64 位')
@@ -62,7 +48,6 @@ export function counterToBytes(counter: bigint): Uint8Array {
   return buf
 }
 
-/** 动态截断 + 取模 + 补零。纯函数，便于单测；输入为完整 HMAC 结果。 */
 export function truncate(hmac: Uint8Array, digits: number): string {
   assertDigits(digits)
   const offset = (hmac[hmac.length - 1] as number) & 0x0f
@@ -74,11 +59,6 @@ export function truncate(hmac: Uint8Array, digits: number): string {
   return String(binCode % 10 ** digits).padStart(digits, '0')
 }
 
-/**
- * HOTP(K, C)。
- * @param key 共享密钥（Base32 解码后的原始字节）
- * @param counter 移动因子，8 字节大端编码后参与 HMAC
- */
 export async function hotp(
   key: Uint8Array,
   counter: bigint,
@@ -99,7 +79,6 @@ export async function hotp(
     ['sign'],
   )
   const signature = new Uint8Array(await subtle.sign('HMAC', material, counterToBytes(counter) as unknown as BufferSource))
-  // 注意：CryptoKey 无法被显式清零（WebCrypto 限制），故密钥只在解锁后的内存中存在，
-  // 锁定时由调用方丢弃引用；README 会如实声明这一边界。
+
   return truncate(signature, digits)
 }

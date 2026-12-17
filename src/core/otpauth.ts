@@ -1,29 +1,17 @@
-/**
- * Key Uri Format（`otpauth://`）解析与生成 —— Google Authenticator 事实标准。
- *
- *   otpauth://totp/ACME%20Co:john.doe@example.com?secret=JBSWY3DPEHPK3PXP&issuer=ACME+Co&algorithm=SHA1&digits=6&period=30
- *
- * 规则（与本项目的取舍）：
- * - label 形如 `[issuer:]accountName`；**查询参数里的 issuer 优先**于 label 前缀（两者冲突时
- *   以参数为准，并在 warnings 里记一笔，UI 会提示用户）。
- * - v1 只实现 `totp`。遇到 `hotp` / `steam` 直接返回明确错误，不猜语义（推迟到 v1.1）。
- * - 缺省：algorithm=SHA1、digits=6、period=30、epoch=0。
- * - `period<=0`、`digits` 越界、算法非 SHA1/256/512 → 拒绝（不静默改成默认值）。
- */
-
+// otpauth:// 与裸 Base32 统一解析及配置链接生成。
 import { decodeTotpSecret, encodeBase32 } from './base32.js'
 import { assertDigits, normalizeAlgo, type HotpAlgo } from './hotp.js'
 import { DEFAULT_DIGITS, DEFAULT_EPOCH, DEFAULT_PERIOD } from './totp.js'
 
 export interface ParsedTotpUri {
   type: 'totp'
-  /** 服务方名字，可能缺省。 */
+
   issuer: string | undefined
-  /** 账号标识（邮箱 / 用户名）。 */
+
   accountName: string
-  /** 列表标题：issuer 与 accountName 的组合结果。 */
+
   displayName: string
-  /** 规范化后的 Base32 密钥（大写、无填充）—— 落库用这个。 */
+
   secretBase32: string
   secret: Uint8Array
   algo: HotpAlgo
@@ -75,7 +63,6 @@ export function parseOtpauthUri(input: string): ParseResult {
 
   const warnings: string[] = []
 
-  // label：去掉开头的 '/'，多段路径（个别站点会写成 /issuer/account）用 '/' 拼回后按 ':' 切。
   const label = safeDecode(url.pathname.replace(/^\/+/, '').replace(/\//g, ':'))
   let issuerFromLabel: string | undefined
   let accountName = label
@@ -133,10 +120,6 @@ export function parseOtpauthUri(input: string): ParseResult {
   }
 }
 
-/**
- * 输入框智能识别：`otpauth://…` 走 URI 解析；否则按「纯 Base32 密钥」处理。
- * 返回的 warnings 会显示在表单里（含 0/1/8/9 混淆纠错提示）。
- */
 export function parseCredentialInput(
   input: string,
   fallback: { issuer?: string; accountName?: string } = {},
@@ -155,7 +138,6 @@ export function parseCredentialInput(
     return result
   }
 
-  // 多行/多枚粘贴：只接受单枚，避免用户误把一批种子一次塞进一条。
   const lines = trimmed.split(/[\r\n]+/).filter((l) => l.trim() !== '')
   if (lines.length > 1) {
     return { ok: false, error: `一次只能录入一枚密钥（检测到 ${lines.length} 行）` }
@@ -184,7 +166,6 @@ export function parseCredentialInput(
   }
 }
 
-/** 由条目生成 `otpauth://`（v1.1 的导出/迁移功能复用；先保证往返一致可测）。 */
 export function buildOtpauthUri(entry: {
   issuer?: string | undefined
   accountName: string

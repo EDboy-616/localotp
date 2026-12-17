@@ -1,63 +1,15 @@
-/**
- * 界面层 —— 方向C「大码双栏」。
- *   纸白底、透明分隔双栏、大码与秒数同排、更多菜单收纳次要操作；
- *   条目详情独立模态，备份入口收进设置。
- *
- * 所有算码逻辑都在 `src/core/`，所有落盘与加密都在 `src-tauri/`。这个文件里出现 `secret`
- * 变量的地方只有「解析用户刚输入的内容」与「算码」两处，不做任何持久化。
- *
- * 自动锁的三条触发路径（少一条就是假安全）：空闲超时、窗口失焦、页面被切到后台。
- */
-
+// UI 编排：只持视图状态，不存明文密钥；落盘/加解密一律经 platform.ts。
 import brandMark from '../src-tauri/icons/128x128.png'
 import { copyOneTimeCode, type CopyResult } from './core/clipboard.js'
-import {
-  EMPTY_CLOCK,
-  STALE_AFTER_HOURS,
-  adjustManual,
-  applyProbe,
-  describeClock,
-  formatCalibratedAgo,
-  formatSkew,
-  trustedNowMs,
-  type ClockState,
-} from './core/clock.js'
+import { EMPTY_CLOCK, STALE_AFTER_HOURS, adjustManual, applyProbe, describeClock, formatCalibratedAgo, formatSkew, trustedNowMs, type ClockState, } from './core/clock.js'
 import { HOTP_ALGOS, MAX_DIGITS, MIN_DIGITS, type HotpAlgo } from './core/hotp.js'
 import { buildOtpauthUri, parseCredentialInput } from './core/otpauth.js'
-import {
-  DEFAULT_SETTINGS,
-  DEFAULT_HOTKEY_ACCELERATOR,
-  createEmptyPayload,
-  hasMultipleUnnamed,
-  makeEntry,
-  matchEntry,
-  normalizeRecoveryCodes,
-  numberUnnamedEntries,
-  recoveryCodeCount,
-  sortEntries,
-  validatePayload,
-  type AccountDraft,
-  type TotpEntry,
-  type VaultPayload,
-  type VaultSettings,
-} from './core/schema.js'
+import { DEFAULT_SETTINGS, DEFAULT_HOTKEY_ACCELERATOR, createEmptyPayload, hasMultipleUnnamed, makeEntry, matchEntry, normalizeRecoveryCodes, numberUnnamedEntries, recoveryCodeCount, sortEntries, validatePayload, type AccountDraft, type TotpEntry, type VaultPayload, type VaultSettings, } from './core/schema.js'
 import { groupCode, periodProgress, secondsRemaining, timeStep, totpAtStep } from './core/totp.js'
 import type { VaultStatus } from './core/vault.js'
 import { decodeTotpSecret } from './core/base32.js'
-import {
-  buildAegisDbJson,
-  buildAegisPlainFile,
-  classifyAegis,
-  parseAegisEntries,
-  type AegisDbBuild,
-  type ImportCandidate,
-} from './core/aegis.js'
-import {
-  decodeMigrationData,
-  decodeMigrationUri,
-  encodeMigrationUri,
-  type MigrationRawEntry,
-} from './core/migration.js'
+import { buildAegisDbJson, buildAegisPlainFile, classifyAegis, parseAegisEntries, type AegisDbBuild, type ImportCandidate, } from './core/aegis.js'
+import { decodeMigrationData, decodeMigrationUri, encodeMigrationUri, type MigrationRawEntry, } from './core/migration.js'
 import { migrationCandidates, planImport, type ImportRow } from './core/import.js'
 import { needsRecoveryHint, RECOVERY_HINT_TEXT } from './core/recoveryhint.js'
 import { candidatesFromQrTexts } from './core/qrimport.js'
@@ -72,30 +24,12 @@ import { createDraftWriter, type DraftWriteResult } from './draft-writer.js'
 import { persistBlockReason, persistBlockResult } from './persist-busy.js'
 import { MASKED_CODE_TEXT, scrubCodeCells } from './lock-scrub.js'
 import { takeLoadNotices } from './load-notices.js'
-import {
-  saveBinaryFile as saveBinaryFileCore,
-  saveOutcomeText,
-  saveTextFile as saveTextFileCore,
-  type SaveFileHandle,
-  type SaveResult,
-  type SavePayload,
-  type SavePickerOptions,
-  type SavePorts,
-  type SaveWritable,
-} from './save.js'
+import { saveBinaryFile as saveBinaryFileCore, saveOutcomeText, saveTextFile as saveTextFileCore, type SaveFileHandle, type SaveResult, type SavePayload, type SavePickerOptions, type SavePorts, type SaveWritable, } from './save.js'
 
 const platform: Platform = detectPlatform()
 
-/** 「主口令只用于派生密钥（…）」的括号内容，boot() 里向后端取；前端不许写死参数。 */
 let kdfText = 'scrypt'
 
-// ------------------------------------------------ issuer 显示归一化（仅显示层）
-
-/**
- * 常见 issuer 变体 → 统一显示名（取材自真实站点 QR 抓包口径：Google LLC / github.com /
- * 自托管 GitLab 域名 / 中文云品牌名等）。只作用于「条目卡显示名 + 徽章着色键」，
- * 不写回库、不参与排序与搜索 —— 存储与排序口径仍在 src/core/schema.ts，.lotp 格式不动。
- */
 const ISSUER_ALIASES: Record<string, string> = {
   'google llc': 'Google',
   'google inc': 'Google',
@@ -165,7 +99,7 @@ let changedMasterWhileLocked = false
 let lockAfterEnable = false
 let exportingSnapshot = false
 let restoringLocal = false
-// 快照替换要等已经发出的普通保存完成；恢复期间也不能再提交旧条目。
+
 let writesInFlight = 0
 
 interface CodeCache {
@@ -179,7 +113,7 @@ interface CodeCache {
 interface Model {
   view: View
   tab: Tab
-  /** 加密保管是否已启用（vault.lotp 存在）。未启用 = 未设防会话：条目只存在内存。 */
+
   vaultExists: boolean
   protection: 'device' | 'password'
   deviceAvailable: boolean
@@ -221,13 +155,10 @@ const model: Model = {
   unlockError: null,
 }
 
-/** 单调会话代次：锁定立即使所有在途异步结果失效。 */
 let sessionEpoch = 0
 function sessionIsCurrent(epoch: number): boolean {
   return epoch === sessionEpoch && model.view === 'app'
 }
-
-// ---------------------------------------------------------------- DOM 小工具
 
 function el(tag: string, attrs: Record<string, unknown> = {}, ...kids: unknown[]): HTMLElement {
   const node = document.createElement(tag)
@@ -268,12 +199,6 @@ function clear(node: HTMLElement): void {
 
 const $ = (id: string): HTMLElement | null => document.getElementById(id)
 
-// ---------------------------------------------------------------- 静态壳
-
-/**
- * 顶栏 + 舞台 + 锁定 gate。结构只搭一次，
- * 之后 renderAll() 填动态内容，refreshCodes() 只碰会随秒变的字。
- */
 function buildShell(): void {
   const root = document.getElementById('app') ?? document.createElement('div')
   clear(root)
@@ -302,7 +227,7 @@ function buildShell(): void {
   const stage = el(
     'main',
     { class: 'stage', id: 'stage' },
-    // —— 主列表 ——
+
     el(
       'div',
       { class: 'col animate', id: 'view-main', role: 'region', 'aria-labelledby': 'main-title' },
@@ -319,11 +244,10 @@ function buildShell(): void {
       el('div', { class: 'entries', id: 'entries', 'aria-label': '条目列表' }),
       el('div', { class: 'copy-announcement', id: 'copy-announcement', role: 'status' }),
     ),
-    // —— 备份中心（只从设置进入）——
+
     el('div', { class: 'col', id: 'view-backup', role: 'region', 'aria-labelledby': 'backup-title', hidden: true }),
   )
 
-  // —— 锁定 gate ——
   const lockedGate = el(
     'section',
     { class: 'gate', id: 'view-locked', hidden: true, 'aria-label': '锁定屏' },
@@ -357,9 +281,7 @@ function buildShell(): void {
                 model.payload = model.protection === 'device'
                   ? await platform.vault.unlockDevice()
                   : await platform.vault.unlock(pw.value)
-                // 解锁成功本身就是「库存在」的证据：boot 兜底路径（vault.status 等任一 IPC 抛错）
-                // 落到锁定屏时 vaultExists 还是 false，不在这里补设会把整个会话按「未设防」运转
-                // —— 编辑只进内存、关窗即丢，连手动上锁都不可用。
+
                 model.vaultExists = true
                 pw.value = ''
                 model.unlockError = null
@@ -368,9 +290,9 @@ function buildShell(): void {
                 renderAll()
                 resumeAccountDraft()
                 requestAutomaticCalibration()
-                // 库里的壳层设置此刻才可读：锁定态启动时托盘/热键先按出厂默认跑，解锁后补推
+
                 pushShellSettingsLoud()
-                // 读库时的便利字段降级必须让用户看见 —— 解锁是这条 notice 的第一个出口
+
                 reportLoadNotices()
               } catch (err) {
                 model.unlockError = model.protection === 'device'
@@ -389,8 +311,7 @@ function buildShell(): void {
         'div',
         { class: 'gate-foot' },
         el('div', { id: 'lock-recovery', hidden: true }),
-        // 库文件绝对路径收进可折叠诊断行：锁屏是给别人也看得见的屏，默认不铺路径
-        //（截图/演示不露用户名，vault.lotp 也不会在这里断行）；要排查时一键展开。
+
         el(
           'details',
           { class: 'diag' },
@@ -401,7 +322,6 @@ function buildShell(): void {
     ),
   )
 
-  // —— boot gate ——
   const bootGate = el(
     'section',
     { class: 'gate', id: 'view-boot', 'aria-label': '启动中' },
@@ -440,8 +360,6 @@ function applyVaultProtectionStatus(status: VaultStatus): void {
   model.localRecoveryRequired = status.state === 'recovery'
 }
 
-// ---------------------------------------------------------------- 视图与标签
-
 function showView(v: View): void {
   model.view = v
   const inApp = v === 'app'
@@ -472,7 +390,7 @@ function showPage(tab: Tab): void {
   if (main) main.hidden = tab !== 'entries'
   if (backup) backup.hidden = tab !== 'backup'
   renderVaultState()
-  // 先让标题可见再聚焦：隐藏的触发按钮不会把焦点丢到 body。
+
   $(tab === 'backup' ? 'backup-title' : 'main-title')?.focus()
 }
 
@@ -492,8 +410,6 @@ function renderVaultState(): void {
   if (search) search.hidden = !onEntries || (model.payload?.entries.length ?? 0) === 0
   if (add) add.hidden = !onEntries
 }
-
-// ---------------------------------------------------------------- 时基（主界面只报异常，操作在设置）
 
 function renderClockState(): void {
   renderTimebase()
@@ -665,8 +581,6 @@ async function calibrate(reason: 'auto' | 'manual'): Promise<void> {
     if (retry) requestAutomaticCalibration()
   }
 }
-
-// ---------------------------------------------------------------- 条目列表
 
 function visibleEntries(
   entries: readonly TotpEntry[] = model.payload?.entries ?? [],
@@ -861,14 +775,11 @@ function closeEntryMenus(restore: HTMLElement | null = null): void {
   if (restore?.isConnected) restore.focus()
 }
 
-// ---------------------------------------------------------------- 出码循环
-
 function cachedEntryCode(entry: TotpEntry): CodeCache | undefined {
   const cached = model.codes.get(entry.id)
   return cached?.entry === entry ? cached : undefined
 }
 
-/** 只在「格子变了」时重算；每格每条两次 HMAC（当前格 + 下一格）。 */
 async function refreshCodes(force = false): Promise<void> {
   if (model.view !== 'app' || model.tab !== 'entries' || !model.payload) return
   const epoch = sessionEpoch
@@ -880,7 +791,7 @@ async function refreshCodes(force = false): Promise<void> {
 
   for (const e of list) {
     const step = String(timeStep(now, e.period, e.epoch))
-    // remain 在本帧内对每条目只算一次：三个分支都要它，原实现每分支各算一遍
+
     const remain = secondsRemaining(now, e.period, e.epoch)
     const cached = cachedEntryCode(e)
     if (!force && cached && cached.step === step) {
@@ -912,7 +823,7 @@ async function refreshCodes(force = false): Promise<void> {
   }
 
   if (!stillCurrent()) return
-  // 只碰会随秒变的字，不重建卡片
+
   for (const e of list) {
     const cached = cachedEntryCode(e)
     if (!cached) continue
@@ -941,8 +852,6 @@ async function refreshCodes(force = false): Promise<void> {
     }
   }
 }
-
-// ---------------------------------------------------------------- 复制
 
 function clipboardClearMs(): number {
   return model.payload?.settings.clipboardClearMs ?? DEFAULT_SETTINGS.clipboardClearMs
@@ -1055,8 +964,6 @@ async function copyOtpauth(e: TotpEntry): Promise<void> {
   copiedToast('otpauth:// 链接', res, SENSITIVE_CLIPBOARD_CLEAR_MS)
 }
 
-// ---------------------------------------------------------------- 保管层写入
-
 async function commitCandidate(next: VaultPayload, resumePreview?: () => void): Promise<boolean> {
   if (!model.vaultExists && platform.kind === 'tauri' && model.protection === 'password') {
     if (pendingDraft) return false
@@ -1096,26 +1003,18 @@ function resumeFirstDraft(): void {
 
 type PersistOpts = { silent?: boolean; rerender?: boolean; createDevice?: boolean }
 
-/**
- * 把一份负载交给保管层，并区分「忙」与「失败」。
- *
- * 旧的 `persist` 把三件事一起返回 false：没有会话负载（真失败）、已有一次写在跑（忙）、
- * 在改密/在恢复（忙）。忙被说成失败之后，`src/draft-writer.ts` 只会 notify('failed') 并留一个
- * 手动重试按钮，而 `#draft-lock-pending` 模态因此能把三条上锁路长期卡住。分类判定外提到
- * `src/persist-busy.ts`（纯函数、可在 node 环境单测），两条早退的**顺序与提示口径逐字保留**。
- */
 async function persistDetailed(next: VaultPayload, opts: PersistOpts = {}): Promise<DraftWriteResult> {
   const restoring = model.sheet?.kind === 'restoreSnapshot' && model.sheet.busy
   const blocked = persistBlockReason({
     hasPayload: !!model.payload,
-    // 与 sessionIsCurrent 同一判据：不在列表视图就没有该写的会话
+
     viewApp: model.view === 'app',
     changingProtection: !!changingProtection,
     restoring,
     writesInFlight: writesInFlight > 0,
   })
   if (blocked) {
-    // 只有「已有一次保存在途」才提醒；改密 / 恢复 / 无负载在旧实现里是静默早退，保持不打扰
+
     if (blocked === 'in-flight' && !opts.silent) toast('正在保存，请稍后重试。', 'warn')
     return persistBlockResult(blocked)
   }
@@ -1133,12 +1032,11 @@ async function persistDetailed(next: VaultPayload, opts: PersistOpts = {}): Prom
       model.escapeAvailable = false
       model.orphanDeviceKey = false
     } else {
-      // 未设防会话（含浏览器模式）：只写内存，但仍走一遍与真库相同的校验，坏数据进不了会话
+
       const checked = validatePayload(withStamp)
       if (!checked.ok) throw new Error(checked.errors.join('；'))
     }
-    // 会话已换 / 负载已被更新的保存取代：这条结果作废。报 'failed' 而不是 'saved' ——
-    // 盘上确实写了一次，但内存里不是这一份，草稿仍须留在待存状态（旧实现同义：返回 false）。
+
     if (!sessionIsCurrent(epoch) || model.payload !== before) return 'failed'
     model.payload = withStamp
     if (opts.rerender !== false) renderAll()
@@ -1157,29 +1055,12 @@ async function persist(next: VaultPayload, opts: PersistOpts = {}): Promise<bool
   return (await persistDetailed(next, opts)) === 'saved'
 }
 
-// ---------------------------------------------------------------- 壳层设置（托盘 / 关窗到托盘 / 全局热键）
-
-/**
- * 最近一次成功推给桌面壳的壳层设置。payload 会随上锁清空（doLock 置 null），但壳层此刻
- * 仍按这份缓存执行 —— 缓存不清，解锁/回到列表时靠它判断要不要重推。autostart 不在这条
- * 通道里：注册表只在用户明确保存设置时写一次，不随解锁反复落笔。
- */
 let shellPrefsApplied: ShellPrefsView | null = null
 let shellApplyQueue: Promise<void> = Promise.resolve()
 let savingSettings = false
 
-/**
- * 「开机自启」上一次朝哪个目标写过 OS 且**没成功**（null = 没有待补的尝试）。
- *
- * 与库里的 `settings.autostartEnabled` 是两件事：后者是**期望值**（权威、进 .lotp），
- * 前者是本会话对「注册表真写成什么样」的记账。混用就会说谎：`persist()` 先把新期望写进
- * 库，紧跟其后的 `setAutostart` IPC 失败，用户重开面板再保存时 `next === 库内旧值` →
- * 按库值判「没变化」→ 静默跳过注册表 → 面板照样报「已保存。」，而启动项从未落地。
- * 分开记账之后，只要还挂着一次失败的尝试，下一次保存就必须重试补写。
- * 判定内核与回归用例：`src/autostart.ts` / `tests/autostart.test.ts`。
- */
 let autostartPending: boolean | null = null
-// 只记本会话成功落到 OS 的值。初次恢复不能根据快照或未成功的自启请求修改注册表。
+
 let autostartApplied: boolean | null = null
 
 async function setLocalAutostart(stored: boolean, desired: boolean): Promise<string> {
@@ -1209,21 +1090,10 @@ function currentShellPrefs(): ShellPrefsView | null {
 
 type ShellPushResult = { status: 'applied' | 'same' | 'no-payload' } | { status: 'failed'; error: string }
 
-/**
- * 把库设置里的壳层部分推给桌面壳。与缓存一致就不重复推；失败（热键串非法或被占用、
- * 托盘不可用等）如实返回错误 —— 壳层只让失败的那个子项保持原状态，绝不假装注册成功。
- * 调用方负责把错误展示给人看：设置保存路径用面板内联文案，启动/解锁路径一律
- * pushShellSettingsLoud()（toast）—— 面板与壳层的现实不许长期失语。
- *
- * prefsOverride：设置保存路径必须传刚构造的 next。保存是 async，await persist 期间
- * 失焦锁可能触发（doLock 置 payload=null）——不传 override 就会走 'no-payload' 静默
- * 短路，壳层停在旧状态而面板报「已保存」，伪装成功（tray-check I 段实证过这条链）。
- * 启动/解锁路径不传：那时没有 payload 是正常场景（锁定态启动），返回 'no-payload' 即可。
- */
 async function pushShellSettings(prefsOverride?: ShellPrefsView): Promise<ShellPushResult> {
   const prefs = prefsOverride ?? currentShellPrefs()
   if (!prefs) return { status: 'no-payload' }
-  // 启动、保存、恢复和解锁可能紧邻；按请求顺序比较缓存并应用最后一次偏好。
+
   const result = shellApplyQueue.then(() => applyShellPrefs(prefs))
   shellApplyQueue = result.then(() => {})
   return result
@@ -1244,13 +1114,12 @@ async function applyShellPrefs(prefs: ShellPrefsView): Promise<ShellPushResult> 
     shellPrefsApplied = prefs
     return { status: 'applied' }
   } catch (err) {
-    // 托盘可能已切换，热键才失败；此时旧缓存也不能再证明 OS 仍用原配置。
+
     shellPrefsApplied = null
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
   }
 }
 
-/** 只在首次快照建库成功后执行。本机未成功改过自启时，重置期望即可。 */
 async function applyNewVaultDefaults(settings: VaultSettings): Promise<string[]> {
   savingSettings = true
   try {
@@ -1269,19 +1138,11 @@ async function applyNewVaultDefaults(settings: VaultSettings): Promise<string[]>
   }
 }
 
-/**
- * 启动/解锁路径的重推：失败用 toast 说出来。没有这一层，设置面板保存时报过一次错、
- * 之后每次重启/解锁的重试都静默失败，面板会长期显示「热键已开」而壳层从未注册
- * —— 面板与现实失语，违背「不许假装注册成功」。toast-host 常驻，锁定屏外这些
- * 调用点都在 showView('app') 之后，必然可见。
- */
 function pushShellSettingsLoud(): void {
   void pushShellSettings().then((r) => {
     if (r.status === 'failed') toast(`壳层设置未能生效：${r.error}`, 'err')
   })
 }
-
-// ---------------------------------------------------------------- 遮码
 
 function toggleMask(): void {
   model.mask = !model.mask
@@ -1300,8 +1161,6 @@ function applyMaskButton(): void {
   btn.appendChild(el('span', { id: 'btn-mask-label' }, model.mask ? '显示验证码' : '遮住验证码'))
 }
 
-// ---------------------------------------------------------------- 通知
-
 let toastTimer: number | null = null
 
 function toast(text: string, kind: 'ok' | 'err' | 'warn' = 'ok'): void {
@@ -1313,27 +1172,15 @@ function toast(text: string, kind: 'ok' | 'err' | 'warn' = 'ok'): void {
   toastTimer = window.setTimeout(() => clear(host), 4000)
 }
 
-/**
- * 读库时被降级的便利字段（目前唯一来源是没填完的录入草稿，见 src/core/schema.ts 的两级口径）
- * —— 取走攒下的提示。文案不含值/长度/字段名（铁律②），只说实话：东西被丢了，其余照常打开。
- */
 function loadNoticesText(): string | null {
   const n = takeLoadNotices()
   return n.length > 0 ? n.join('；') : null
 }
 
-/**
- * 把降级提示送到用户眼前。**只走非阻塞 toast**（`#toast-host` 是 role=status aria-live=polite）：
- * 铁律③ 不许在出码路径上弹阻塞框，一条「上次那段草稿没保住」更不值得挡路。
- * 注意 toast 是单条替换式的（上面 clear），所以调用点放在 renderAll 之后、
- * 且同一时刻只让一条消息占位。
- */
 function reportLoadNotices(): void {
   const text = loadNoticesText()
   if (text) toast(text, 'warn')
 }
-
-// ---------------------------------------------------------------- 上锁
 
 function requestAppLock(): void {
   if (model.view !== 'app') return
@@ -1361,10 +1208,7 @@ function doLock(): void {
     if ($('draft-lock-pending')) return
     const status = el('p', { role: 'status' }, '正在保存草稿并上锁…')
     const retry = el('button', { class: 'btn primary', type: 'button', hidden: true }, '重试保存并上锁')
-    // 常驻逃生口。没有它，写盘持续失败时这张模态会把空闲锁、失焦/后台锁、托盘与 Ctrl+L 三条路
-    // 全变成上面那个 `if ($('draft-lock-pending')) return` 的 no-op —— 想锁都锁不上。
-    // 它只做**本地放弃**（清待存 + 打断在等的重试），随后走的还是下面同一条 doLock 同步清理序列，
-    // 锁语义一点不放松：丢的是这份没填完的输入，不是锁。
+
     const discardLock = el('button', { class: 'btn', type: 'button' }, '丢弃草稿并立即上锁')
     const cover = el('dialog', { class: 'draft-lock-cover', id: 'draft-lock-pending', 'aria-label': '保存草稿并上锁',
       oncancel: (ev: Event) => ev.preventDefault() }, status, el('div', { class: 'actions' }, retry, discardLock)) as HTMLDialogElement
@@ -1381,7 +1225,7 @@ function doLock(): void {
         dismiss()
         doLock()
       } else {
-        // 状态行只说实话：这次没能写入，两条出口（重试 / 丢弃并立即上锁）都在这里
+
         status.textContent = '草稿没能写入。可以重试，或直接丢弃这份还没落盘的输入立即上锁。'
         retry.hidden = false
         retry.focus()
@@ -1396,7 +1240,7 @@ function doLock(): void {
     void saveAndLock()
     return
   }
-  // 先废掉在途异步结果并同步清空前端敏感状态；后端锁 IPC 允许 pending 或失败。
+
   sessionEpoch += 1
   pendingDraft = null
   firstMasterBusy = false
@@ -1406,10 +1250,7 @@ function doLock(): void {
   const search = $('search') as HTMLInputElement | null
   if (search) search.value = ''
   teardownDialogImmediately()
-  // 隐藏的 #entries 里还留着上一帧渲染出去的验证码文字：showView 只把 #stage 置 hidden、不重绘，
-  // refreshCodes 在非 app 视图又直接早退（src/app.ts 的函数头），所以不就地擦掉就有一个**仍然有效**
-  // 的码留在隐藏 DOM 里 —— 肉眼看不见不等于拿不到。详情码与表单预览都在 dialog-host 内，
-  // 上面那行已经清掉，不重复处理；解锁走 renderAll → renderEntries 重建，擦除对后续显示零副作用。
+
   scrubCodeCells(document.querySelectorAll<HTMLElement>('#entries [data-code]'))
   clearCodeCopyFeedback()
   model.unlockError = null
@@ -1420,14 +1261,12 @@ function doLock(): void {
     if (password.type === 'text') password.closest('.pw-wrap')?.querySelector<HTMLButtonElement>('.pw-eye')?.click()
   }
   showView('locked')
-  // 已经遮住并清空前端；改密结束后再释放后端密钥，避免晚完成的改密重新打开会话。
+
   if (changingProtection === 'rekey') return
   void platform.vault.lock().catch(() => {
-    /* 已经锁了或后端不可用：前端保持已锁，不回填 payload */
+
   })
 }
-
-// ---------------------------------------------------------------- 对话框
 
 let previewTimer: number | null = null
 
@@ -1438,7 +1277,6 @@ function stopPreviewTimer(): void {
   }
 }
 
-/** 锁定前的同步清理；顺序是承重约束，不能改成延迟回收。 */
 function teardownDialogImmediately(): void {
   stopPreviewTimer()
   const host = $('dialog-host')
@@ -1449,10 +1287,6 @@ function teardownDialogImmediately(): void {
   closeEntryMenus()
 }
 
-// —— 对话框焦点管理 ——
-// 打开：把触发元素记进栈、背景 inert、焦点移入对话框（优先表单控件）；
-// Tab/Shift+Tab 在对话框内循环；关闭：焦点归还触发元素（触发元素已被移除时
-// 沿栈回退到仍连着文档的那一个 —— 设置→换主口令 的嵌套链不丢焦）。
 type DialogFocusRecord = { trigger: HTMLElement | null }
 const dialogFocusStack: DialogFocusRecord[] = []
 
@@ -1474,7 +1308,7 @@ function focusDialog(scrim: HTMLElement): void {
   const dialog = scrim.querySelector<HTMLElement>('.dialog')
   if (!dialog) return
   const all = focusablesWithin(dialog)
-  // 首选表单控件（口令/名称框），其次内容区第一个可聚焦元素；都没有就让对话框本体接住焦点
+
   const target = all.find((n) => n.matches('input, textarea, select')) ?? all.find((n) => n.closest('.dialog-head') === null)
   ;(target ?? dialog).focus()
 }
@@ -1579,12 +1413,12 @@ function closeDialog(): void {
   const closing = scrim
   const focusRecord = dialogFocusStack.pop() ?? null
   window.setTimeout(() => {
-    // 只清理「正在收起」的这一层：若 150ms 内已开新对话框（如 设置→换主口令），别把它误删
+
     if ($('dialog-host')?.firstElementChild === closing) {
       clear(host)
       model.sheet = null
       setModalInert(false)
-      // 焦点归还触发元素；触发元素已随旧对话框移除时沿栈回退（嵌套链不丢焦）
+
       let rec = focusRecord
       let restored = false
       while (rec) {
@@ -1596,20 +1430,12 @@ function closeDialog(): void {
         }
         rec = dialogFocusStack.pop() ?? null
       }
-      // 详情置顶会重绘背景列表，原触发器已断开；回退到当前页面标题而不是 body。
+
       if (!restored) $(model.tab === 'backup' ? 'backup-title' : 'main-title')?.focus()
     }
   }, 150)
 }
 
-/**
- * 对话框骨架：head 与底栏固定，内容进 .dialog-body 内滚。
- *
- * 为什么把顶层 .actions 抽出来当 footer：720×760 下设置面板的「保存设置」连同错误槽
- * 全被顶出首屏（视觉评审实锤：截图 y=760 正切在「开机自启」行），minHeight=560 更甚。
- * 主行动按钮不该是"先滚一段才能看见"的东西 —— 底栏固定后，标题、表单区、保存区各就各位。
- * 只认**内容最末一个顶层** .actions；嵌在 form/field-block 里的动作行留在原处。
- */
 function dialogShell(title: string, sub: string, ...content: unknown[]): HTMLElement {
   const items = content.filter((c) => c instanceof Node) as Node[]
   let foot: HTMLElement | null = null
@@ -1637,14 +1463,17 @@ function dialogShell(title: string, sub: string, ...content: unknown[]): HTMLEle
 
 type Field = { node: HTMLElement; input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement }
 
-/** 表单控件唯一 id 的发号器：label[for] 与控件程序化关联（可访问名称）用。 */
 let fieldSeq = 0
 function fieldId(prefix: string): string {
   fieldSeq += 1
   return `${prefix}-${fieldSeq}`
 }
 
-/** 对话框/表单的消息槽位：常驻一行高，role=alert 让错误被读屏立刻播报。 */
+function setMsg(msg: HTMLElement, kind: 'err' | 'warn' | 'ok' | '', text: string): void {
+  msg.className = kind ? 'msg ' + kind : 'msg'
+  msg.textContent = text
+}
+
 function msgSlot(): HTMLElement {
   return el('p', { class: 'msg', role: 'alert' })
 }
@@ -1655,7 +1484,7 @@ function field(label: string, value: string, attrs: Record<string, unknown> = {}
 }
 
 function area(label: string, value: string, attrs: Record<string, unknown> = {}): Field {
-  // textarea 的初值必须走 value/defaultValue；setAttribute('value', …) 不会填充编辑框。
+
   const input = el('textarea', { id: fieldId('f'), ...attrs }) as HTMLTextAreaElement
   input.value = value
   input.defaultValue = value
@@ -1683,15 +1512,6 @@ function num(f: Field, fallback: number): number {
   return Number.isFinite(n) ? Math.trunc(n) : NaN
 }
 
-/**
- * 口令输入行（本轮可访问性收口）：
- *  · label[for] 程序化关联 —— 点标签能聚焦、读屏有名字，不再靠 placeholder 充当可访问名称；
- *  · 「显示/遮住」切换按钮补 aria-pressed —— 全 App 六处口令框从此同一口径（原先只有
- *    Aegis 导出一处有，等于对「口令该不该让人看一眼」给了两种答案）；
- *  · Caps Lock 提示：这个 App 没有忘记密码找回，caps lock 开着静默输错是最疼的坑。
- * id 可由调用方钉死（锁定屏要 #lk-pw，脚本与 showView 都认它）。
- */
-/** HTML 标准的 autocomplete 取值（WHATWG 定义的字面量，给密码管理器看的提示，不是任何凭据）。 */
 const AUTOCOMPLETE_NEW = 'new-password'
 const AUTOCOMPLETE_CURRENT = 'current-password'
 
@@ -1737,8 +1557,6 @@ function passwordField(
   return { node, input }
 }
 
-// —— 添加 / 编辑 ——
-/** 已存值仅在查看时放入只读框；替换框只接收本次输入，留空会沿用原值。 */
 function storedField(
   replacement: Field, kind: 'secret' | 'recovery', label: string, saved: string, status: string,
   clearOnSave?: HTMLInputElement,
@@ -1795,8 +1613,7 @@ const accountDraftWriter = createDraftWriter(async (draft) => {
 }, (state) => {
   const status = $('account-draft-status')
   if (status) {
-    // 'retrying' 是**忙**的口径：本机另有一条写在跑 / 在改密 / 在恢复，稍后会自动重试，
-    // 不许再把它写成「保存失败」并只留一个手动重试按钮。
+
     status.textContent = state === 'saved' ? '草稿已保存在本机'
       : state === 'saving' ? '正在保存草稿…'
       : state === 'retrying' ? '这台机器正忙（有保存在跑），草稿会自动重试…'
@@ -1827,7 +1644,7 @@ async function finishPendingWork(): Promise<boolean> {
 }
 
 function sheetAdd(entry: TotpEntry | null): HTMLElement {
-  // 已有保管库才自动保存草稿。新库在明确提交后建立。
+
   const canSaveDraft = !entry && platform.kind === 'tauri' && model.vaultExists
   const draft = canSaveDraft ? model.payload?.accountDraft : undefined
   const showAccount = Boolean(entry?.accountName.trim())
@@ -1894,11 +1711,6 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
   const preview = el('div', { class: 'pv', hidden: true }, previewCode, previewCaption)
   let previewRevision = 0
 
-  // 恢复码缺口提醒（v1.1 第 4 项）：非阻塞一行提示，渲染在 issuer 字段正下方，
-  // 可点「知道了，不再提醒」关闭 —— 不挡表单、不禁用保存、不进 toast/横幅/抽屉。
-  // 匹配源 = issuer 输入框值 ∪ otpauth 链接解析出的 issuer（判定内核 src/core/recoveryhint.ts）。
-  // 已 ack 的条目不再显示；保存时点过「知道了」才写 recoveryHintAckedAt，未点保持 null ——
-  // 提示只会在用户主动打开的编辑表单里复现，轰炸面被结构性限定。
   let hintAcked = (entry?.recoveryHintAckedAt ?? null) !== null
   let hintClicked = false
   const hintRow = el(
@@ -1924,7 +1736,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
       hintRow.hidden = true
       return
     }
-    // 与 updatePreview 同款 editingKeep 口径：编辑态密钥留空 = 用库内密钥解析（issuer 走 fallback）
+
     const raw = f.secret.input.value
     const editingKeep = entry !== null && raw.trim() === ''
     const parsed = parseCredentialInput(editingKeep ? (entry?.secretBase32 ?? '') : raw, {
@@ -1947,8 +1759,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
     const epochValue = num(f.epoch, entry?.epoch ?? 0)
     const block = f.secret.node
     block.classList.remove('invalid')
-    msg.className = 'msg'
-    msg.textContent = ''
+    setMsg(msg, '', '')
     if (entry && editingKeep && algoValue === entry.algo && digitsValue === entry.digits &&
         periodValue === entry.period && epochValue === entry.epoch) {
       preview.hidden = true
@@ -2015,15 +1826,13 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
         ev.preventDefault()
         const secretRaw = f.secret.input.value.trim()
         if (!entry && !secretRaw) {
-          msg.className = 'msg err'
-          msg.textContent = '请粘贴设置密钥或验证器链接'
+          setMsg(msg, 'err', '请粘贴设置密钥或验证器链接')
           return
         }
-        // 编辑时可以沿用已有密钥，链接附带的参数优先于草稿里的手填值。
+
         const parsed = secretRaw ? parseCredentialInput(secretRaw) : null
         if (parsed && !parsed.ok) {
-          msg.className = 'msg err'
-          msg.textContent = parsed.error + (parsed.hint ? `\n${parsed.hint}` : '')
+          setMsg(msg, 'err', parsed.error + (parsed.hint ? `\n${parsed.hint}` : ''))
           return
         }
         const uri = parsed?.ok && /^otpauth:\/\//i.test(secretRaw) ? parsed.uri : null
@@ -2033,9 +1842,16 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
         const epoch = uri?.epoch ?? num(f.epoch, entry?.epoch ?? 0)
         const base32 = parsed?.ok ? parsed.uri.secretBase32 : entry?.secretBase32
         if (base32 === undefined) return
-        if (!Number.isFinite(digits) || !Number.isFinite(period) || period <= 0) {
-          msg.className = 'msg err'
-          msg.textContent = '位数与周期都必须是有效数字。'
+        if (!Number.isInteger(digits) || digits < MIN_DIGITS || digits > MAX_DIGITS) {
+          setMsg(msg, 'err', '位数必须是 6–8 的整数。')
+          return
+        }
+        if (!Number.isInteger(period) || period <= 0) {
+          setMsg(msg, 'err', '周期必须是正整数秒。')
+          return
+        }
+        if (!Number.isFinite(epoch)) {
+          setMsg(msg, 'err', '起点 T0 必须是有效数字。')
           return
         }
         void (async () => {
@@ -2059,11 +1875,12 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
                 epoch,
                 note: f.note.input.value.trim(),
                 pinned: pinned.checked(),
-                // 恢复码提醒 ack：本次点了「知道了」写当前时刻；没点则保留原值（含 null）
+
                 recoveryHintAckedAt: hintClicked ? now : entry.recoveryHintAckedAt,
                 recoveryCodes: clearRecovery.checked ? '' : f.recovery.input.value.trim() === '' ? entry.recoveryCodes : normalizeRecoveryCodes(f.recovery.input.value),
                 updatedAt: now,
               }
+              if (clearRecovery.checked) delete updated.recoveryCodes
               const ok = await commitCandidate({ ...model.payload, entries: model.payload.entries.map((x) => (x.id === entry.id ? updated : x)) }, updatePreview)
               if (ok) {
                 closeDialog()
@@ -2080,7 +1897,7 @@ function sheetAdd(entry: TotpEntry | null): HTMLElement {
                   period,
                   epoch,
                   note: '',
-                  // 录入路径：只有点过「知道了」才视为已送达；否则 null，重开编辑表单时复现
+
                   recoveryHintAckedAt: hintClicked ? now : null,
                   recoveryCodes: normalizeRecoveryCodes(f.recovery.input.value),
                 },
@@ -2158,7 +1975,6 @@ function sheetEdit(id: string): HTMLElement {
   return sheetAdd(entry)
 }
 
-// —— 删除 ——
 function sheetDelete(id: string): HTMLElement {
   const entries = model.payload?.entries ?? []
   const entry = entries.find((e) => e.id === id)
@@ -2193,7 +2009,6 @@ function sheetDelete(id: string): HTMLElement {
   )
 }
 
-// —— 设置 ——
 function sheetSettings(): HTMLElement {
   const s = model.payload?.settings ?? DEFAULT_SETTINGS
   const panel = el('fieldset', { class: 'settings-panel', 'aria-label': '设置' }) as HTMLFieldSetElement
@@ -2390,7 +2205,7 @@ function sheetSettings(): HTMLElement {
             } catch (err) {
               faults.push(err instanceof Error ? err.message : String(err))
             }
-            // 两项都已经存为用户的期望，OS 侧失败的那项下次点击保存再重试。
+
             if (faults.length) report(shellFeedback, '设置已写入保管库。' + faults.join('。') + '。再次保存可重试。', 'err')
             else report(shellFeedback, '已保存。' + autostartNote, 'ok')
           })
@@ -2485,7 +2300,6 @@ function sheetAppLock(enable: boolean): HTMLElement {
     form, el('div', { class: 'actions' }, cancel, submit))
 }
 
-// —— 换主口令 ——
 function sheetMaster(): HTMLElement {
   const oldF = passwordField('当前口令', '当前口令', { autocomplete: 'current-password' })
   const newF = passwordField('新口令', '至少 8 位')
@@ -2497,18 +2311,15 @@ function sheetMaster(): HTMLElement {
     void (async () => {
       if (changingProtection || btn.disabled || !btn.isConnected || btn.closest('.closing')) return
       if (newF.input.value.length < 8) {
-        msg.className = 'msg err'
-        msg.textContent = '新口令太短。'
+        setMsg(msg, 'err', '新口令太短。')
         return
       }
       if (newF.input.value !== confirmF.input.value) {
-        msg.className = 'msg err'
-        msg.textContent = '两次新口令不一致。'
+        setMsg(msg, 'err', '两次新口令不一致。')
         return
       }
       if (writesInFlight || savingSettings || exportingSnapshot) {
-        msg.className = 'msg err'
-        msg.textContent = '请在当前保存结束后重试。'
+        setMsg(msg, 'err', '请在当前保存结束后重试。')
         return
       }
       changingProtection = 'rekey'
@@ -2522,14 +2333,12 @@ function sheetMaster(): HTMLElement {
         confirmF.input.value = ''
         if (model.view === 'locked') changedMasterWhileLocked = true
         else {
-          msg.className = 'msg ok'
-          msg.textContent = '已换，旧库留在 vault.lotp.bak。'
+          setMsg(msg, 'ok', '已换，旧库留在 vault.lotp.bak。')
         }
       } catch (err) {
         if (model.view === 'locked') model.unlockError = `未能更换主口令：${describeUnlockError(err)}`
         else {
-          msg.className = 'msg err'
-          msg.textContent = describeUnlockError(err)
+          setMsg(msg, 'err', describeUnlockError(err))
         }
       } finally {
         if (model.view === 'locked') {
@@ -2559,7 +2368,6 @@ function sheetMaster(): HTMLElement {
   )
 }
 
-// —— 桌面首次保存：候选负载 + 极简主口令对话框 ——
 function sheetFirstMaster(): HTMLElement {
   const master = passwordField('主口令', '至少 8 位')
   const confirm = passwordField('确认主口令', '再输一遍')
@@ -2571,13 +2379,11 @@ function sheetFirstMaster(): HTMLElement {
     onsubmit: (ev: Event) => {
       ev.preventDefault()
       if (firstMasterBusy) return
-      msg.className = 'msg'
-      msg.textContent = ''
+      setMsg(msg, '', '')
       const bad = master.input.value.length < 8 ? '主口令至少 8 位。'
         : master.input.value !== confirm.input.value ? '两次主口令不一致。' : null
       if (bad) {
-        msg.className = 'msg err'
-        msg.textContent = bad
+        setMsg(msg, 'err', bad)
         return
       }
       const draft = pendingDraft
@@ -2590,7 +2396,7 @@ function sheetFirstMaster(): HTMLElement {
       void (async () => {
         let failure: unknown = null
         try {
-          // status 只决定能否重试，不是防覆盖保证；真正的保证在后端 init。
+
           const status = await platform.vault.status()
           if (!sessionIsCurrent(epoch) || pendingDraft !== draft) return
           if (!status.exists && status.state === 'absent') {
@@ -2609,11 +2415,10 @@ function sheetFirstMaster(): HTMLElement {
           submit.disabled = false
           cancel.disabled = false
           submit.textContent = '加密保存'
-          msg.className = 'msg err'
-          msg.textContent = `${failure instanceof Error ? failure.message : String(failure)}；表单草稿已保留。`
+          setMsg(msg, 'err', `${failure instanceof Error ? failure.message : String(failure)}；表单草稿已保留。`)
           return
         }
-        // 后端建库即已解锁；直接采用候选 payload，不额外 unlock、不落内存终态。
+
         model.payload = draft.payload
         model.vaultExists = true
         pendingDraft = null
@@ -2633,15 +2438,6 @@ function sheetFirstMaster(): HTMLElement {
   )
 }
 
-// ---------------------------------------------------------------- 备份中心
-
-/**
- * 备份中心：导出/导入两区对**未设防会话同样可见可用**（条目在内存，persist 已支持内存写）。
- * 「库文件快照」与设主口令提醒按 vaultExists 条件渲染。导出排除的条目逐条点名，
- * 保存/复制必须勾选知悉才放行 —— 绝不静默丢参数。
- */
-
-/** app 层注入点：core 内核零随机（铁律④），batch_id 与 uuid 都在这层生成。 */
 function newBatchId(): number {
   const buf = new Int32Array(1)
   crypto.getRandomValues(buf)
@@ -2658,30 +2454,19 @@ function todayStamp(): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
-/**
- * 系统级模态框（原生保存框 / 文件选择框）期间的失焦锁闸门。判定内核在
- * `src/system-modal.ts`（纯函数、有单测），这里只持有那一枚实例。
- */
 const modalGate = createModalLockGate()
 
-/**
- * 在闸门里跑一段会打开系统对话框的流程：期间窗口被 OS 对话框抢走焦点不算「用户切走」，
- * 不触发失焦锁；无论正常结束、取消还是抛异常都必然撤销抑制（finally），所以用户真的
- * 开着 lockOnBlur 时它一直有效 —— 这条路径绝不顺手改设置。
- */
 async function withModalGate<T>(run: () => Promise<T>): Promise<T> {
   modalGate.enter()
   try {
     return await run()
   } finally {
     modalGate.exit()
-    // 在对话框里翻文件夹是真实活动：空闲锁从这一刻重新计时，不把对话框耗掉的时间
-    // 算成「用户发呆」而立刻锁屏（那等于用另一种方式踢用户出去）
+
     model.lastActivity = Date.now()
   }
 }
 
-/** 原生保存框的真实签名（lib.dom 没有这段类型，按用到的一层声明）。 */
 type FsWritableLike = { write: (data: Blob) => Promise<void>; close: () => Promise<void> }
 type FsHandleLike = { readonly name?: string; createWritable: () => Promise<FsWritableLike> }
 type FsPickerLike = (options: SavePickerOptions) => Promise<FsHandleLike>
@@ -2689,15 +2474,12 @@ type FsPickerLike = (options: SavePickerOptions) => Promise<FsHandleLike>
 function nativeSavePicker(): FsPickerLike | null {
   const w = window as unknown as { showSaveFilePicker?: FsPickerLike }
   if (typeof w.showSaveFilePicker !== 'function') return null
-  // bind(window)：Web API 绑定在 Window 上，裸调用（旧实现就是裸调）可能直接
-  // "Illegal invocation" —— 那会被上层 catch 当成"picker 坏了"悄悄落到下载兜底，
-  // 真机可用性（HANDOFF 遗留 1）就永远验不出来。绑上 this 才给它公平的运行机会。
+
   return w.showSaveFilePicker.bind(w)
 }
 
-/** 兜底下载通道：Blob + a[download]。指定不了目录，也感知不到取消 —— 所以只算「已触发」。 */
 function downloadViaAnchor(name: string, mime: string, data: string | Uint8Array): void {
-  // Uint8Array 先复制成独立 ArrayBuffer 再交给 Blob，避免 byteOffset 把密文错位。
+
   const body: BlobPart = typeof data === 'string' ? data : (Uint8Array.from(data).buffer as ArrayBuffer)
   const url = URL.createObjectURL(new Blob([body], { type: mime }))
   const a = el('a', { href: url, download: name })
@@ -2707,7 +2489,6 @@ function downloadViaAnchor(name: string, mime: string, data: string | Uint8Array
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
-/** 文本与二进制共用同一份 picker 适配：三态判定在 src/save.ts，这里只接真实 DOM。 */
 function savePorts(): SavePorts {
   const picker = nativeSavePicker()
   return {
@@ -2737,28 +2518,14 @@ function savePorts(): SavePorts {
   }
 }
 
-/**
- * 文本落盘（三态判定在 `src/save.ts`，这里是平台适配层）：showSaveFilePicker 优先
- * （WebView2 = Chromium 内核 + 安全上下文，支持 File System Access API），Blob + a[download]
- * 兜底。返回值只在 picker 走完 close() 时才是 'saved'；兜底路径是 'requested'，
- * 调用方必须按 `saveOutcomeText` 的文案说人话，不许把「已触发下载」讲成「已保存」。
- */
 async function saveTextFile(name: string, mime: string, text: string): Promise<SaveResult> {
   return await withModalGate(() => saveTextFileCore(name, mime, text, savePorts()))
 }
 
-/** 完整 .lotp 密文快照落盘：与文本同一套三态，只有 'saved' 才算真的备份成功。 */
 async function saveBinaryFileUI(name: string, mime: string, bytes: Uint8Array): Promise<SaveResult> {
   return await withModalGate(() => saveBinaryFileCore(name, mime, bytes, savePorts()))
 }
 
-// —— 导入并排 ——（查重键 / planImport / migrationCandidates 的实现在 src/core/import.ts；
-// 本文件只留 UI 调用层：把候选清单并排渲染、勾选、并库。）
-// —— 备份中心页面 ——
-
-// —— 完整 .lotp 快照：一键导出 / 从快照恢复 / 备份状态 ——
-
-/** 备份状态只住本机（经 platform 层），清掉浏览器数据会丢；文案不冒充权威状态。 */
 function backupStatusText(): string {
   const never = '尚未手动导出备份。'
   const raw = platform.backupStamp()
@@ -2825,7 +2592,7 @@ async function exportSnapshot(master?: string): Promise<void> {
     if (!sessionIsCurrent(epoch)) return
     const copy = saveOutcomeText(result)
     if (copy) toast(copy, result.outcome === 'saved' ? 'ok' : 'warn')
-    // 只有 picker 真正 close() 成功才记时间戳；下载兜底确认不了落盘，绝不谎报「已备份」。
+
     if (result.outcome === 'saved') {
       platform.markBackup()
       const line = $('backup-status')
@@ -2887,18 +2654,15 @@ function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>
       ev.preventDefault()
       if (sheet.busy || model.sheet !== sheet || !model.payload || submit.closest('.closing')) return
       if (model.payload !== confirmedDestination || model.vaultExists !== existing) {
-        msg.className = 'msg err'
-        msg.textContent = '本机条目或设置已改变，请取消后重新打开快照，确认当前库再恢复。'
+        setMsg(msg, 'err', '本机条目或设置已改变，请取消后重新打开快照，确认当前库再恢复。')
         return
       }
       if (master.input.value.length === 0) {
-        msg.className = 'msg err'
-        msg.textContent = '请输入创建这份快照时所用的口令。'
+        setMsg(msg, 'err', '请输入创建这份快照时所用的口令。')
         return
       }
       if (writesInFlight > 0 || savingSettings || changingProtection || exportingSnapshot || accountDraftWriter.dirty()) {
-        msg.className = 'msg err'
-        msg.textContent = '正在保存本机更改，请稍后再点恢复。'
+        setMsg(msg, 'err', '正在保存本机更改，请稍后再点恢复。')
         return
       }
       const epoch = sessionEpoch
@@ -2909,8 +2673,7 @@ function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>
       sheet.busy = true
       master.input.disabled = cancel.disabled = submit.disabled = true
       submit.textContent = '正在校验快照…'
-      msg.className = 'msg'
-      msg.textContent = ''
+      setMsg(msg, '', '')
       void (async () => {
         try {
           const snapshot = await platform.restoreSnapshot(sheet.bytes, passphrase)
@@ -2919,12 +2682,12 @@ function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>
           if (!current()) return
           if ((status.protection ?? 'password') !== protection) throw new Error('本机应用锁状态已改变，请重新打开程序后再恢复。')
           const payload = prepareSnapshotRestore(snapshot, destination, status)
-          // 以用户确认时的目标决定写入方式；init 原子拒绝并发建库，不能改走覆盖。
+
           if (existing) await platform.vault.write(payload)
           else if (protection === 'device') await platform.vault.initDevice(payload)
           else await platform.vault.init(passphrase, payload)
           if (!current()) return
-          // 同 id 的条目也可能换了种子。在途算码、旧缓存与显示状态到此失效。
+
           sessionEpoch++
           model.codes.clear()
           model.query = ''
@@ -2944,7 +2707,7 @@ function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>
             shellFaults = await applyNewVaultDefaults(payload.settings).catch((err: unknown) => [String(err)])
           }
           if (!sessionIsCurrent(restoredEpoch) || model.sheet !== sheet) {
-            // 同步期间用户已上锁，保留锁屏；通知中只需说明如何重试。
+
             if (shellFaults.length && model.view === 'locked') {
               toast('快照已恢复。本机设置待重试，请解锁后在设置的「更多设置」中重新保存托盘与热键。', 'warn')
             }
@@ -2954,8 +2717,7 @@ function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>
           showPage('entries')
           renderAll()
           requestAutomaticCalibration()
-          // 快照里那段格式不对的草稿同样会被就地丢弃并留下一条 notice。toast 是单条替换式的
-          // （上面 clear(host)），所以把它并进同一句 —— 另起一条会把「已恢复」顶掉，反过来也一样。
+
           const loadNotice = loadNoticesText()
           const tail = loadNotice ? `（${loadNotice}）` : ''
           if (shellFaults.length) {
@@ -2970,8 +2732,7 @@ function sheetRestoreSnapshot(sheet: Extract<Sheet, { kind: 'restoreSnapshot' }>
           sheet.busy = false
           master.input.disabled = cancel.disabled = submit.disabled = false
           submit.textContent = action
-          msg.className = 'msg err'
-          msg.textContent = `恢复失败：${err instanceof Error ? err.message : String(err)}`
+          setMsg(msg, 'err', `恢复失败：${err instanceof Error ? err.message : String(err)}`)
           master.input.focus()
         }
       })()
@@ -3093,8 +2854,6 @@ function exportOpt(iconName: string, title: string, desc: string, go: () => void
   )
 }
 
-// —— 导入对话框：选文件或粘贴链接 → 预览 → 确认并入 ——
-
 function sheetImport(): HTMLElement {
   const stage = el('div', {})
   const dialog = dialogShell(
@@ -3154,7 +2913,7 @@ async function runFileImport(stage: HTMLElement, trigger: HTMLButtonElement): Pr
   try {
     const picked = await pickFilesNative(modalGate, IMPORT_FILE_ACCEPT, true)
     if (!current()) return
-    // 系统选择框里的操作也算活动，关闭选择框后再开始计算空闲时间。
+
     model.lastActivity = Date.now()
     if (!picked.ok) {
       if (picked.error) showImportFileError(stage, '无法选择文件', picked.error)
@@ -3213,11 +2972,6 @@ async function runFileImport(stage: HTMLElement, trigger: HTMLButtonElement): Pr
   }
 }
 
-/**
- * 二维码图片识别路径：选图 → 本地 wasm 解码（src/qrdecode.ts）→ 文本路由（src/core/qrimport.ts）
- * → 与 Aegis / 迁移路径共享预览（查重、逐条拒绝、知悉语义全复用）。
- * 识别出的链接原文不回显 —— 预览只出现 label 与计数，与迁移粘贴路径同一纪律。
- */
 async function runQrImport(
   stage: HTMLElement,
   images: readonly { name: string; bytes: ArrayBuffer }[],
@@ -3228,7 +2982,7 @@ async function runQrImport(
   try {
     outcomes = await decodeQrImages(images)
   } catch (err) {
-    // 通道级失败（wasm 资源加载 / 校验不过）：整批报错，不假装成功
+
     if (current()) showImportFileError(stage, '二维码图片', err instanceof Error ? err.message : String(err))
     return
   }
@@ -3257,7 +3011,7 @@ function runAegisImport(stage: HTMLElement, name: string, text: string): void {
     return
   }
   if (cls.kind === 'plain') {
-    // 明文备份：内层 db 就是 JSON 对象，重新序列化成文本喂给与加密路径相同的解析器
+
     let dbText: string
     try {
       const root = JSON.parse(text) as { db: unknown }
@@ -3276,7 +3030,7 @@ function showAegisPassStage(stage: HTMLElement, fileText: string): void {
   clear(stage)
   const epoch = sessionEpoch
   const sheet = model.sheet
-  // 收编进 passwordField：label[for]、显示/遮住、Caps Lock 与其余口令框同口径
+
   const passF = passwordField('备份口令', '这份备份文件的口令', { autocomplete: 'off' })
   const pass = passF.input
   const msg = msgSlot()
@@ -3298,8 +3052,7 @@ function showAegisPassStage(stage: HTMLElement, fileText: string): void {
             finishImportFileParse(stage, 'Aegis 备份文件', parseAegisEntries(dbText, { newUuid }))
           } catch (err) {
             if (!current()) return
-            msg.className = 'msg err'
-            msg.textContent = err instanceof Error ? err.message : String(err)
+            setMsg(msg, 'err', err instanceof Error ? err.message : String(err))
             btn.disabled = false
             btn.textContent = '解密并读取'
           }
@@ -3367,8 +3120,7 @@ function showMigrationInput(stage: HTMLElement): void {
   const runParse = (): void => {
     const parsed = parseMigrationText(ta.value)
     if (parsed.candidates.length === 0) {
-      msg.className = 'msg err'
-      msg.textContent = parsed.notes.join('\n') || '没有可导入的账号。'
+      setMsg(msg, 'err', parsed.notes.join('\n') || '没有可导入的账号。')
       return
     }
     showImportPreview(stage, parsed)
@@ -3398,7 +3150,7 @@ function showMigrationInput(stage: HTMLElement): void {
 
 function finishImportFileParse(stage: HTMLElement, title: string, parsed: ParsedImport): void {
   if (parsed.candidates.length === 0) {
-    // 文件级失败：core 的签名把这类失败放进 notes（「【无法导入】…」前缀），当错误展示
+
     showImportFileError(stage, title, parsed.notes.join('\n') || '没有可导入的账号。')
     return
   }
@@ -3462,8 +3214,7 @@ function showImportPreview(stage: HTMLElement, parsed: ParsedImport): void {
             { class: 'desc' },
             `${row.entry.algo} · ${row.entry.digits} 位 · ${row.entry.period} 秒`,
             row.duplicateOf !== null ? ` · 疑似与「${row.duplicateOf}」重复（默认不勾）` : '',
-            // 恢复码提醒（v1.1 第 4 项）：命中行尾追加一句，非阻塞、无新勾选项 ——
-            // ack 已由 planImport 预写（预览即送达，并入后录入表单不再重复）
+
             needsRecoveryHint(row.entry.issuer) ? ` · ${RECOVERY_HINT_TEXT}` : '',
           ),
         ),
@@ -3474,8 +3225,7 @@ function showImportPreview(stage: HTMLElement, parsed: ParsedImport): void {
 
   const notesBox = el('div', { class: 'd-card', style: 'margin-top:10px' }, el('span', { class: 'caps' }, '注记'))
   if (parsed.notes.length > 0) notesBox.appendChild(el('p', {}, parsed.notes.join('；')))
-  // 恢复码提醒汇总（v1.1 第 4 项）：命中行逐行已带提示，这里再给一句总量口径。
-  // 讲事实不吓人、无新勾选项、无闸门；不命中（如未知 issuer）时此行整个不出现。
+
   const hintCount = rows.filter((r) => r.entry !== null && needsRecoveryHint(r.entry.issuer)).length
   if (hintCount > 0) {
     notesBox.appendChild(
@@ -3525,7 +3275,7 @@ function showImportPreview(stage: HTMLElement, parsed: ParsedImport): void {
           }
         } finally {
           if (savingImport === sheet) savingImport = null
-          // 首次设置口令时，这一组按钮会随草稿暂时离开页面，返回预览后仍可操作。
+
           setSaving(false)
           if (current() && document.activeElement === document.body) confirmBtn.focus()
         }
@@ -3546,8 +3296,6 @@ function showImportPreview(stage: HTMLElement, parsed: ParsedImport): void {
   syncConfirm()
   caps.focus()
 }
-
-// —— 导出对话框 ——（排除清单 + 显式知悉勾选共用一套；绝不静默丢参数）
 
 type Exclusion = { label: string; reason: string }
 
@@ -3612,19 +3360,16 @@ function showAegisPassForm(stage: HTMLElement): void {
       onsubmit: (ev: Event) => {
         ev.preventDefault()
         if (pass.value.length < 8) {
-          msg.className = 'msg err'
-          msg.textContent = '口令至少 8 位。忘了它，这份备份谁也解不开（包括本应用）。'
+          setMsg(msg, 'err', '口令至少 8 位。忘了它，这份备份谁也解不开（包括本应用）。')
           return
         }
         if (pass.value !== confirm.value) {
-          msg.className = 'msg err'
-          msg.textContent = '两次不一致。'
+          setMsg(msg, 'err', '两次不一致。')
           return
         }
         const build = buildAegisDbJson(entries, { newUuid })
         if (!build.ok) {
-          msg.className = 'msg err'
-          msg.textContent = build.error
+          setMsg(msg, 'err', build.error)
           return
         }
         showAegisConfirm(stage, build, entries, pass.value)
@@ -3695,20 +3440,17 @@ function showAegisConfirm(stage: HTMLElement, build: Extract<AegisDbBuild, { ok:
           const result = await saveTextFile(name, 'application/json', container)
           if (!ownsStage()) return
           const copy = saveOutcomeText(result)
-          // 取消 = 静默回到可重试；兜底下载 = 只说「已触发」，两者都不算备份完成、
-          // 都不关对话框（关了就等于告诉用户"事情办完了"）
+
           if (copy === null) return
           if (result.outcome !== 'saved') {
-            msg.className = 'msg warn'
-            msg.textContent = copy
+            setMsg(msg, 'warn', copy)
             return
           }
           closeDialog()
           toast(`${copy} —— 建议立刻用「导入」回读这份文件验证一次`, 'ok')
         } catch (err) {
           if (ownsStage()) {
-            msg.className = 'msg err'
-            msg.textContent = err instanceof Error ? err.message : String(err)
+            setMsg(msg, 'err', err instanceof Error ? err.message : String(err))
           }
         } finally {
           busy = false
@@ -3761,8 +3503,6 @@ function sheetExportMigration(): HTMLElement {
   const copyBtn = el('button', { class: 'btn primary', type: 'button' }, '复制链接') as HTMLButtonElement
   const saveBtn = el('button', { class: 'btn', type: 'button' }, '保存 .txt…') as HTMLButtonElement
 
-  // 屏上出码：内容就是未加密种子本体 —— 知悉项勾选前按钮锁死，绝不静默渲染；
-  // 遮住时把 dataURL 从 DOM 里撤掉，与链接文本的「显示/遮住」同一套交互。
   const qrBtn = el('button', {
     class: 'btn small',
     type: 'button',
@@ -3783,7 +3523,7 @@ function sheetExportMigration(): HTMLElement {
   const qrMsg = el('p', { class: 'msg err', role: 'alert', hidden: true })
   let qrShown = false
   const hideQr = (): void => {
-    qrImg.removeAttribute('src') // 从 DOM 撤掉 dataURL：里面就是种子本体
+    qrImg.removeAttribute('src')
     qrBox.hidden = true
     qrMsg.hidden = true
     qrBtn.textContent = '显示二维码'
@@ -3816,7 +3556,7 @@ function sheetExportMigration(): HTMLElement {
       copyBtn.disabled = gate()
       saveBtn.disabled = gate()
       qrBtn.disabled = gate()
-      if (qrShown && gate()) hideQr() // 撤销知悉 → 立即收回二维码
+      if (qrShown && gate()) hideQr()
     })
   }
 
@@ -3862,7 +3602,7 @@ function sheetExportMigration(): HTMLElement {
         const name = `otpauth-migration-${todayStamp()}.txt`
         const result = await saveTextFile(name, 'text/plain', `${res.uri}\n`)
         const copy = saveOutcomeText(result)
-        // 取消就静默留在对话框里；兜底下载只报「已触发」，措辞跟着判定走，不冒充落盘确认
+
         if (copy === null) return
         toast(`${copy} —— 内容是未加密种子，按口令同等级对待`, result.outcome === 'saved' ? 'ok' : 'warn')
       })(),
@@ -3932,8 +3672,7 @@ function sheetExportPlain(): HTMLElement {
           return
         }
         if (result.outcome !== 'saved') {
-          msg.className = 'msg warn'
-          msg.textContent = copy
+          setMsg(msg, 'warn', copy)
           retry()
           return
         }
@@ -3944,8 +3683,6 @@ function sheetExportPlain(): HTMLElement {
   return dialog
 }
 
-// ---------------------------------------------------------------- 锁定 / 首启屏的动态字
-
 function localRecoveryForm(protection: 'device' | 'password'): HTMLFormElement {
   const password = protection === 'password' ? passwordField('备份所用的主口令', '主口令',
     { id: 'lock-recovery-password', autocomplete: AUTOCOMPLETE_CURRENT }) : null
@@ -3953,7 +3690,7 @@ function localRecoveryForm(protection: 'device' | 'password'): HTMLFormElement {
   const submit = el('button', { class: 'btn primary', id: 'btn-recover-local', type: 'submit' }, '检查本机备份') as HTMLButtonElement
   const cancel = el('button', { class: 'btn', type: 'button', hidden: true }, '取消') as HTMLButtonElement
   let revision: string | null = null
-  // 提交绑定这次检查通过的副本，Rust 在写锁内复查副本和主库。
+
   const reset = (): void => {
     revision = null
     submit.textContent = '检查本机备份'
@@ -3970,8 +3707,7 @@ function localRecoveryForm(protection: 'device' | 'password'): HTMLFormElement {
     if (restoringLocal || changingProtection || model.view !== 'locked' || ($('lk-btn') as HTMLButtonElement | null)?.disabled) return
     const master = password?.input.value
     if (password && !master) {
-      msg.className = 'msg err'
-      msg.textContent = '请输入备份所用的主口令。'
+      setMsg(msg, 'err', '请输入备份所用的主口令。')
       password.input.focus()
       return
     }
@@ -3985,8 +3721,7 @@ function localRecoveryForm(protection: 'device' | 'password'): HTMLFormElement {
           const checked = await platform.vault.previewLocalRecovery(master)
           if (!current()) return
           revision = checked.revision
-          msg.className = 'msg'
-          msg.textContent = `可恢复 ${checked.payload.entries.length} 个账号。确认后会保留现有库文件。`
+          setMsg(msg, '', `可恢复 ${checked.payload.entries.length} 个账号。确认后会保留现有库文件。`)
           submit.textContent = '确认恢复'
           cancel.hidden = false
           return
@@ -4015,8 +3750,7 @@ function localRecoveryForm(protection: 'device' | 'password'): HTMLFormElement {
         if (!current()) return
         if (password) password.input.value = ''
         reset()
-        msg.className = 'msg err'
-        msg.textContent = describeUnlockError(err)
+        setMsg(msg, 'err', describeUnlockError(err))
       } finally {
         restoringLocal = submit.disabled = cancel.disabled = false
         if (password) password.input.disabled = false
@@ -4041,7 +3775,7 @@ function renderLocked(): void {
     : device ? '请使用建立保管库时的 Windows 账户重试。'
     : changedMasterWhileLocked ? '主口令已更换，请使用新主口令解锁。' : '主口令只在本机用于解开保管库，不会上传，也不会保存到任何文件。'
   const err = $('lk-err')
-  // 错误槽位常驻占位（CSS min-height）：报错不把「解锁」按钮顶下去；空文本不进 innerText
+
   if (err) err.textContent = model.unlockError ?? ''
   const btn = $('lk-btn') as HTMLButtonElement | null
   if (btn) {
@@ -4082,23 +3816,17 @@ function renderLocked(): void {
 }
 
 function applyTheme(): void {
-  // 主题三态：light（出厂/兜底）、dark、system（跟系统）。首帧由 index.html 的
-  // data-theme="light" 钉住 —— 库没解锁读不到设置时一律浅色兜底，解锁后按库值应用；
-  // 显式选了 system/dark 的用户解锁前会短暂浅色，这是「不新增 localStorage 偏好层」
-  // 的既定取舍（那层会跟加密库状态分叉）。system 不再删属性而是显式标记，
-  // CSS 只在 data-theme=system|dark 下走深色 —— 首帧预绘制不可能再是暗底。
+
   const theme = model.payload?.settings.theme ?? 'light'
   document.documentElement.setAttribute('data-theme', theme)
 }
-
-// ---------------------------------------------------------------- 循环与事件
 
 function lockWhenBackgrounded(): void {
   if (model.payload?.settings.lockOnBlur && modalGate.shouldLockOnBlur()) doLock()
 }
 
 function startLoops(): void {
-  // iOS 键盘会缩小 visualViewport，布局视口可能保持原高。让表单操作栏跟随可见区域。
+
   const viewport = window.visualViewport
   if (viewport) {
     const syncViewport = () => {
@@ -4115,9 +3843,9 @@ function startLoops(): void {
     viewport.addEventListener('scroll', syncViewport)
     syncViewport()
   }
-  // 出码与时间轨：200ms 一次，够平滑也不空转
+
   window.setInterval(() => void tick(), 200)
-  // 自动上锁检查（未设防会话没有可锁的东西，跳过）
+
   window.setInterval(() => {
     if (model.view !== 'app' || !model.vaultExists || !model.payload) return
     const secs = model.payload.settings.autoLockSeconds
@@ -4137,15 +3865,13 @@ function startLoops(): void {
     if (!(ev.target instanceof Element) || !ev.target.closest('.more')) closeEntryMenus()
   })
 
-  // 系统对话框（原生保存框 / 文件选择框）抢焦点不是「用户切走」：modalGate 期间抑制失焦锁，
-  // 对话框一关（含取消与异常）就撤销 —— 用户真开着的 lockOnBlur 一点没被动过。
   window.addEventListener('blur', lockWhenBackgrounded)
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       lockWhenBackgrounded()
     } else {
-      // 从睡眠/切回来：墙钟可能已经飘了一个量级，立刻重新对表
+
       mark()
       requestAutomaticCalibration()
     }
@@ -4169,7 +3895,6 @@ function startLoops(): void {
 
   window.addEventListener('online', () => requestAutomaticCalibration(true))
 
-  // 休眠时两个时钟一起前进；只有系统时间跳变时，旧偏移才会被重复叠加。
   let previousWall = Date.now()
   let previousTick = performance.now()
   window.setInterval(() => {
@@ -4192,8 +3917,6 @@ async function tick(): Promise<void> {
   renderTimebase()
 }
 
-// ---------------------------------------------------------------- 启动
-
 async function boot(): Promise<void> {
   buildShell()
   showView('boot')
@@ -4208,8 +3931,7 @@ async function boot(): Promise<void> {
     model.unlockError = null
     const state = status.state ?? (status.exists ? 'locked' : 'absent')
     if (state === 'absent' && !status.exists) {
-      // 空会话：不强制启动设口令、不放预置。桌面端首次实际保存才建库；
-      // 浏览器模式可内存演示，但不会冒充持久化。
+
       model.vaultExists = false
       model.payload = createEmptyPayload()
       showView('app')
@@ -4228,8 +3950,7 @@ async function boot(): Promise<void> {
       pushShellSettingsLoud()
       reportLoadNotices()
     } else {
-      // 锁定态启动：库里的壳层设置还读不到，托盘/热键按出厂默认跑，
-      // 解锁成功后再补推（pushShellSettings 在解锁路径上）。这是如实降级，不是静默。
+
       model.vaultExists = true
       showView('locked')
     }

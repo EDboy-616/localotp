@@ -139,6 +139,15 @@ describe('migrationCandidates —— 前缀剥离与逐条点名', () => {
     expect(built.notes.some((n) => n.includes('已剥掉与 issuer 重复的部分'))).toBe(true)
   })
 
+  it('issuer 在场、name 全等于 issuer（无账号名的条目）：不把 issuer 副本留作账号名', () => {
+    const built = migrationCandidates([raw({ issuer: 'GitHub', name: 'GitHub' })])
+    const c = expectOk(built.candidates[0])
+    expect(c.draft.issuer).toBe('GitHub')
+    expect(c.draft.accountName).toBe('')
+    expect(c.label).toBe('GitHub')
+    expect(built.notes.some((n) => n.includes('已剥掉与 issuer 重复的部分'))).toBe(true)
+  })
+
   it('前缀不等于 issuer：是自由标签，原样保留、不剥不推断', () => {
     const built = migrationCandidates([raw({ issuer: 'GitHub', name: 'Backup:EDboy-616' })])
     const c = expectOk(built.candidates[0])

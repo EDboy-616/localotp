@@ -1,28 +1,4 @@
-/**
- * otpauth-migration:// —— Google Authenticator 迁移导出（QR 内容）的解码与生成内核。
- *
- * 分层（qistoph/otp_export README「Encapsulation」）：
- *   QR → `otpauth-migration://offline?data=<base64>` → percent-decode → Base64（RFC 4648 §4 标准字母表）
- *      → Protocol Buffers（MigrationPayload）
- *
- * 字段号出处 —— 四份互相独立、字段号完全一致的社区逆向资料（官方
- * google-authenticator-android 仓库经查不含该 proto：仓库 2020-06 归档，导出功能是
- * 之后才上的闭源更新；qistoph ① 自述基于 GA 5.10 反编译）：
- *   ① https://raw.githubusercontent.com/qistoph/otp_export/master/OtpMigration.proto
- *   ② https://raw.githubusercontent.com/dim13/otpauth/master/migration/migration.proto （proto3，含较新的字段 8 unique_id）
- *   ③ https://raw.githubusercontent.com/scito/extract_otp_secrets/master/src/google_auth.proto （Aegis 转抄；digits 声明为 int32 而非枚举，数值一致）
- *   ④ https://alexbakker.me/post/parsing-google-auth-export-qr-code.html （Aegis 作者分析博文）
- * 每个字段注释标明编号与出处；GA 的 wire 写法形态另经 6 条公开向量逐字节对拍实证，
- * 向量与断言见 tests/migration.test.ts（出处逐条标注）。
- *
- * 边界纪律：
- * - 纯内核：零外部依赖、零平台 API（连 percent/UTF-8 都手写）、零随机数、零时钟；
- *   batchId 由调用方注入（app 层用 crypto.getRandomValues 生成，测试注入向量自带值）。
- * - 解码报错只报位置与原因，**不回显输入内容**（data 参数里就是种子）。
- * - 向后兼容：version > 1 照常解析并告警，未知字段按 wire 类型跳过，未知枚举值逐条
- *   点名跳过 —— 绝不静默读错。
- */
-
+// GA otpauth-migration：protobuf 手写编解码；严格校验 varint/UTF-8/batch 完整性。
 import { decodeBase32 } from './base32.js'
 import { decodeBase64Standard, encodeBase64Standard } from './base64.js'
 import type { HotpAlgo } from './hotp.js'
@@ -33,44 +9,29 @@ const SCHEME = 'otpauth-migration://'
 const INT32_MIN = -2147483648
 const INT32_MAX = 2147483647
 
-// —— 解码侧 ————————————————————————————————————————————————
-
-/** 迁移 payload 里的一条原始条目：字段原样带出，受不受收由 import 层逐条点名决定。 */
 export interface MigrationRawEntry {
-  /** 字段 2 name：账号标签（string/UTF-8）。GA 习惯写 "Issuer:account"，也可能是裸账号名。 */
+
   name: string
-  /** 字段 3 issuer：为空时 wire 上整个字段省略，此处以 '' 表示。 */
+
   issuer: string
-  /** 字段 1 secret：原始密钥字节（**不是** Base32）。 */
+
   secret: Uint8Array
-  /**
-   * 字段 4 algorithm：enum。0/缺省 → 'SHA1'（proto3 零值=未指定=RFC 4226/6238 缺省，
-   * dim13 Hash() 的 default 分支同口径）；1→SHA1、2→SHA256、3→SHA512、4→MD5。
-   * ≥5 的未知枚举值无法在已知枚举里表达：该条跳过并逐条点名（见 warnings），不静默当 SHA1。
-   */
+
   algo: 'SHA1' | 'SHA256' | 'SHA512' | 'MD5'
-  /**
-   * 字段 5 digits：enum DigitCount。0/缺省 → 6、1 → 6、2 → 8（dim13 Count() default → 6）；
-   * 其它数值原样带出，由 import 层拒收（digits ∉ {6,7,8}）。
-   */
+
   digits: number
-  /**
-   * 字段 6 type：enum OtpType。0=UNSPECIFIED、1=HOTP、2=TOTP。GA 实测 10/10 条目恒显式写出；
-   * 0/缺省 → null（非法条目）：不按 dim13 的 default 回退 TOTP 静默猜，由 import 层逐条点名拒收。
-   * ≥3 未知枚举值：该条跳过并逐条点名。
-   */
+
   type: 'HOTP' | 'TOTP' | null
-  /** 字段 7 counter：int64（dim13 ② 声明 uint64，wire 兼容），仅 HOTP 有值；缺省 → null。 */
+
   counter: bigint | null
 }
 
-/** 外层 batch 三标量（字段 3/4/5）。roundtrip 重编码需要原 batch_id，UI 也可用它显示「第 x/y 张」。 */
 export interface MigrationBatchInfo {
-  /** 字段 3 batch_size：本批 QR 总数（int32）。 */
+
   size: number
-  /** 字段 4 batch_index：本批序号，0 起（int32）。 */
+
   index: number
-  /** 字段 5 batch_id：导出会话随机标识（int32，实测可为负）。 */
+
   id: number
 }
 
@@ -78,7 +39,6 @@ export type MigrationDecode =
   | { ok: true; entries: MigrationRawEntry[]; version: number; batch: MigrationBatchInfo; warnings: string[] }
   | { ok: false; error: string }
 
-/** 内部解析错误：只含位置与原因，不含输入内容。 */
 class ParseError extends Error {}
 
 function fail(message: string): never {
@@ -94,7 +54,6 @@ function guard(run: () => MigrationDecode): MigrationDecode {
   }
 }
 
-/** 手写 varint（wire type 0）读取：最多 10 字节，第 10 字节不得溢出 64 位。 */
 function readVarint(buf: Uint8Array, pos: number, end: number): { value: bigint; next: number } {
   let value = 0n
   for (let i = 0; i < 10; i++) {
@@ -114,11 +73,6 @@ function readVarint(buf: Uint8Array, pos: number, end: number): { value: bigint;
 type FieldValue = bigint | Uint8Array
 type FieldHandler = (field: number, wire: number, value: FieldValue) => void
 
-/**
- * 手写 protobuf wire 遍历：tag = varint（field = tag>>3，wire = tag&7），按 wire 类型读值。
- * 未知字段按 wire 类型跳过（0=varint、1=fixed64le、2=LEN、5=fixed32le）；wire 3/4（group，已废弃）
- * 与 6/7（非法）报错拒绝；一切读取带边界检查，悬空 tag（有 tag 无值）报错。
- */
 function walkMessage(buf: Uint8Array, start: number, end: number, onField: FieldHandler): void {
   let pos = start
   while (pos < end) {
@@ -180,7 +134,6 @@ function asVarint(field: number, wire: number, value: FieldValue, ctx: string): 
 
 const asInt32 = (v: bigint): number => Number(BigInt.asIntN(32, v))
 
-/** 手写严格 UTF-8 解码：拒绝非法前导字节、坏延续字节、超长、代理区、> U+10FFFF。 */
 function utf8Decode(bytes: Uint8Array, ctx: string): string {
   let out = ''
   let i = 0
@@ -223,14 +176,6 @@ function utf8Decode(bytes: Uint8Array, ctx: string): string {
   return out
 }
 
-/**
- * 手写 percent-decode（URI 层）：
- * - `+` **保持原义**（不转空格）—— 野外有两种形态：%2B 大写十六进制（scito example_export.txt）
- *   与裸 + / =（scito tests/data/test_plus_problem_export.txt）；标准 query 解析器会把裸 +
- *   变成空格毁掉 Base64（scito extract_otp_secrets.py:208-213 专门回归此坑）。
- * - 只接受 %XX（十六进制大小写均可）；非法转义按位置报错。
- * - 输出必须全 ASCII：data 参数是 Base64，> 0x7F 说明这不是 data 的合法形态。
- */
 function percentDecode(s: string): string {
   const hexVal = (c: string): number | null => {
     const code = c.charCodeAt(0)
@@ -259,11 +204,6 @@ function percentDecode(s: string): string {
   return out
 }
 
-/**
- * 解析完整迁移链接。scheme/host 大小写不敏感（RFC 3986 §3.1/3.2.2），fragment 按规范剥离；
- * query 手写解析（不用 URLSearchParams：它会把裸 + 解成空格，正是 plus-problem）；
- * 只接受唯一参数 data，出现重复或未知参数一律报错。
- */
 export function decodeMigrationUri(uri: string): MigrationDecode {
   return guard(() => {
     const trimmed = uri.trim()
@@ -292,7 +232,6 @@ export function decodeMigrationUri(uri: string): MigrationDecode {
   })
 }
 
-/** 解码裸 Base64 的 data 参数（UI 层从 .txt/粘贴框拿到已剥离 URL 外壳的内容时用）。 */
 export function decodeMigrationData(dataB64: string): MigrationDecode {
   return guard(() => {
     const decoded = decodeBase64Standard(dataB64.trim())
@@ -301,25 +240,12 @@ export function decodeMigrationData(dataB64: string): MigrationDecode {
   })
 }
 
-/**
- * MigrationPayload（外层）字段号与出处：
- *   1 otp_parameters —— repeated OtpParameters（LEN），可重复出现、按出现序追加（①②③）
- *   2 version        —— int32，实测恒为 1（①②③ + 6 条公开向量）
- *   3 batch_size     —— int32，本批 QR 总数（①②③；向量二 4 条目单张 payload 实测仍为 1）
- *   4 batch_index    —— int32，本批序号 0 起（①②③；实测单码导出 0 也显式上 wire）
- *   5 batch_id       —— int32，导出会话随机标识（④ Bakker："batch_id is a unique identifier
- *                       for the export attempt"）；**负值按 10 字节符号扩展 varint 编码**（6 条
- *                       向量的 batch_id 全为负；按 uint64 直读会得到假值，这里用 asIntN(32) 还原）
- *   6+               —— 未见（含未来版本新增）：按 wire 类型跳过
- * version 缺省/0（proto3 零值=未指定）按已知唯一版本 1 解释；>1 照常解析并告警（向后兼容）。
- * 0 条目判为错误而非静默成功（GA 自身不产生空导出；若有条目因未知枚举被跳过，把点名原因带进报错）。
- */
 function decodeMigrationBytes(bytes: Uint8Array): MigrationDecode {
   const warnings: string[] = []
   const entries: MigrationRawEntry[] = []
   let version = 1
   let versionSeen = false
-  let parsedCount = 0 // wire 上第几条 otp_parameters（含被跳过的）—— 点名序号按 wire 位置计
+  let parsedCount = 0
   const batch: MigrationBatchInfo = { size: 1, index: 0, id: 0 }
   try {
     walkMessage(bytes, 0, bytes.length, (field, wire, value) => {
@@ -344,7 +270,7 @@ function decodeMigrationBytes(bytes: Uint8Array): MigrationDecode {
         }
         return
       }
-      // 字段 ≥ 6：未知字段，按 wire 类型跳过（值丢弃，不报错）
+
     })
   } catch (err) {
     if (err instanceof ParseError) return { ok: false, error: err.message }
@@ -367,17 +293,6 @@ function decodeMigrationBytes(bytes: Uint8Array): MigrationDecode {
   return { ok: true, entries, version, batch, warnings }
 }
 
-/**
- * OtpParameters（内层）字段号与出处（①②③ 四份资料一致；wire 事实见公开向量）：
- *   1 secret    —— bytes，原始密钥字节（非 Base32）
- *   2 name      —— string（UTF-8），账号标签
- *   3 issuer    —— string，空串时整个字段不上 wire（以 '' 表示）
- *   4 algorithm —— enum Algorithm：0=UNSPECIFIED、1=SHA1、2=SHA256、3=SHA512、4=MD5
- *   5 digits    —— enum DigitCount：0=UNSPECIFIED、1=SIX(6)、2=EIGHT(8)（③声明为 int32，数值一致）
- *   6 type      —— enum OtpType：0=UNSPECIFIED、1=HOTP、2=TOTP
- *   7 counter   —— int64（②声明 uint64，wire 兼容），仅 HOTP 有值，TOTP 省略
- *   8 unique_id —— string，仅 dim13 ② 记录的较新版 GA 字段，旧导出没有：按未知字段跳过
- */
 function parseOtpParameters(buf: Uint8Array, index: number, warnings: string[]): MigrationRawEntry | null {
   const ctx = `otp_parameters[${index}]`
   let secret: Uint8Array | null = null
@@ -410,13 +325,10 @@ function parseOtpParameters(buf: Uint8Array, index: number, warnings: string[]):
       counter = asVarint(field, wire, value, ctx)
       return
     }
-    // 字段 ≥ 8：未知字段（含 unique_id），按 wire 类型跳过
+
   })
 
-  // algorithm：0/缺省 → SHA1（未指定即 RFC 缺省，dim13 Hash() default 分支同口径）；4 → MD5 原样带出由
-  // import 层点名拒收（core 的 HOTP_ALGOS 收 SHA1/SHA256/SHA512）。≥5 未知枚举值无法表达也绝不静默当
-  // SHA1 读 —— 该条跳过并逐条点名（警告含条目序号与枚举值），其余条目照常解析。
-  const algoRaw: number = algoNum ?? 0 // 显式注 number：闭包内赋值会让 CFA 把右侧窄成字面量 0
+  const algoRaw: number = algoNum ?? 0
   let algo: MigrationRawEntry['algo']
   if (algoRaw === 0 || algoRaw === 1) algo = 'SHA1'
   else if (algoRaw === 2) algo = 'SHA256'
@@ -427,12 +339,9 @@ function parseOtpParameters(buf: Uint8Array, index: number, warnings: string[]):
     return null
   }
 
-  // digits：0/缺省/1 → 6，2 → 8；其它数值原样带出由 import 层拒收（digits ∉ {6,7,8}）。
   const digitsRaw: number = digitsNum ?? 0
   const digits = digitsRaw === 0 || digitsRaw === 1 ? 6 : digitsRaw === 2 ? 8 : digitsRaw
 
-  // type：0/缺省 → null（非法条目，交 import 层逐条点名拒收 —— 不按 dim13 的 default 静默回退 TOTP）。
-  // ≥3 未知枚举值：同 algorithm，跳过并点名。
   const typeRaw: number = typeNum ?? 0
   let type: MigrationRawEntry['type']
   if (typeRaw === 1) type = 'HOTP'
@@ -446,7 +355,7 @@ function parseOtpParameters(buf: Uint8Array, index: number, warnings: string[]):
   return {
     name,
     issuer,
-    secret: secret ?? new Uint8Array(0), // 字段 1 缺省 = proto3 空字节；import 层按空密钥拒收
+    secret: secret ?? new Uint8Array(0),
     algo,
     digits,
     type,
@@ -454,10 +363,8 @@ function parseOtpParameters(buf: Uint8Array, index: number, warnings: string[]):
   }
 }
 
-// —— 编码侧 ————————————————————————————————————————————————
-
 export interface MigrationExclusion {
-  /** 条目显示名，惯例与 otpauth.ts 的 displayName 一致：`issuer (account)`。 */
+
   label: string
   reason: string
 }
@@ -466,20 +373,6 @@ export type MigrationEncodeResult =
   | { ok: true; uri: string; dataB64: string; excluded: readonly MigrationExclusion[] }
   | { ok: false; error: string }
 
-/**
- * 由库内 TOTP 条目生成迁移链接（GA-style 编码器）。
- *
- * GA 的 wire 形态不是规范 proto3：外层标量 version/batch_size/batch_index/batch_id 恒显式写出
- * （batch_index=0 也在 wire 上，6 条向量实测），条目内零值/空串按 proto3 省略 —— 要和 GA 输出
- * 字节一致必须照此写（规范 proto3 重编码语义等价但非字节一致）。字段顺序按编号升序（实践形态）。
- *
- * Blocker-1 口径：目标格式表达不了的参数（epoch≠0、period≠30、digits∉{6,8}）**不进 payload**，
- * 逐条进 excluded（label+reason）点名 —— 绝不静默丢参数；条目在本 App 内仍正常出码，但备份里
- * 没有它们，UI 必须在用户显式勾选知悉后才放行保存/复制。
- *
- * batchId 必传注入（app 层用 crypto.getRandomValues(new Int32Array(1)) 生成，可为负；
- * int32 越界或非整数报错）。本函数一次只产出一张 payload（单码）：batch_size=1、batch_index=0。
- */
 export function encodeMigrationUri(entries: readonly TotpEntry[], opts: { batchId: number }): MigrationEncodeResult {
   const batchId = opts.batchId
   if (!Number.isInteger(batchId) || batchId < INT32_MIN || batchId > INT32_MAX) {
@@ -513,8 +406,6 @@ export function encodeMigrationUri(entries: readonly TotpEntry[], opts: { batchI
     }
     const secretBytes = decodedSecret.ok ? decodedSecret.bytes : new Uint8Array(0)
 
-    // name 惯例与 buildOtpauthUri（otpauth.ts 的 label 惯例）一致：issuer+account → "Issuer:account"，
-    // 否则单边；两边皆空 → 省略字段 2。
     const name = issuer !== '' && account !== '' ? `${issuer}:${account}` : account !== '' ? account : issuer
     let nameBytes: Uint8Array
     let issuerBytes: Uint8Array | null
@@ -534,12 +425,11 @@ export function encodeMigrationUri(entries: readonly TotpEntry[], opts: { batchI
 
   const payload = buildOuterMessage(entryMsgs, batchId)
   const dataB64 = encodeBase64Standard(payload)
-  // percent 形态与野外导出一致：+ → %2B、/ → %2F、= → %3D（大写十六进制，scito example_export.txt 同款）
+
   const dataEncoded = dataB64.replaceAll('+', '%2B').replaceAll('/', '%2F').replaceAll('=', '%3D')
   return { ok: true, uri: `${SCHEME}offline?data=${dataEncoded}`, dataB64, excluded }
 }
 
-/** 手写严格 UTF-8 编码：拒绝孤立代理项（非法 Unicode 标量值）。 */
 function utf8Encode(s: string, ctx: string): Uint8Array {
   const out: number[] = []
   for (const ch of s) {
@@ -589,18 +479,6 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out
 }
 
-/**
- * OtpParameters（内层）编码。字段号与出处：
- *   1 secret    —— bytes（①②③）
- *   2 name      —— string（①②③）；空串省略（proto3 零值）
- *   3 issuer    —— string（①②③）；空串省略（6 条向量实测 issuer 缺省的条目无字段 3）
- *   4 algorithm —— enum：SHA1→1、SHA256→2、SHA512→3（①②③）。MD5 不可能到达这里：
- *                  TotpEntry.algo 类型上就是 HotpAlgo（core 不支持 MD5）
- *   5 digits    —— enum DigitCount：6→1(SIX)、8→2(EIGHT)（①②③；7 已在上层被排除点名）
- *   6 type      —— enum OtpType：恒 2=TOTP（①②③）。HOTP=1 在导出侧不存在：TotpEntry.kind 固定 'totp'，
- *                  本 App 不保管计数器型条目（导入侧收到 HOTP 由 import 层点名拒收）
- *   7 counter   —— 省略：仅 HOTP 有值（①②③）
- */
 function buildOtpParametersMessage(
   secret: Uint8Array,
   name: Uint8Array,
@@ -618,15 +496,6 @@ function buildOtpParametersMessage(
   return concat(parts)
 }
 
-/**
- * MigrationPayload（外层）编码 —— 外层标量恒显式写出（GA wire 形态，见 encodeMigrationUri 注释）。
- * 字段号与出处：
- *   1 otp_parameters —— repeated（LEN），按输入序逐条写出（①②③）
- *   2 version        —— int32，恒 1（①②③ + 向量实测）
- *   3 batch_size     —— int32，本批 QR 总数：本函数一次只产出一张 payload（单码）→ 恒 1（向量二 4 条目仍为 1）
- *   4 batch_index    —— int32，0 起：单码 → 恒 0，且 0 也显式上 wire（向量实测）
- *   5 batch_id       —— int32（④）：负值按 10 字节符号扩展 varint（6 条向量 batch_id 全为负）
- */
 function buildOuterMessage(entryMsgs: Uint8Array[], batchId: number): Uint8Array {
   const parts: Uint8Array[] = []
   for (const m of entryMsgs) parts.push(lenField(1, m))
