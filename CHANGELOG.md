@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 仓库与流程
+
+- 移除 `.github/workflows/ci.yml`：仓库策略只允许 `EDboy-616` 本人名下的 actions，原工作流引用的 `actions/checkout`、`pnpm/action-setup`、`actions/setup-node`、`dtolnay/rust-toolchain`、`Swatinem/rust-cache` 被一律拒绝，2026-12-17 的两次 push 因此产生失败工作流运行与通知（失败运行记录已删除、未读通知已清零）；仓库 Actions 已关闭，提交前闸门以本地 `pnpm verify` 与 `pnpm selftest` 为准，`CLAUDE.md` / `HANDOFF.md` 同步更新。
+
 ## [0.7.1] — 2026-12-17
 
 本版是代码审查修复与源码精简体，界面、交互、`.lotp` 格式、`VAULT_VERSION=1`、scrypt / AES-GCM 参数与普通写入语义均未改；版本号在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 四处同步为 `0.7.1`。

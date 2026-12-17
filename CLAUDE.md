@@ -63,7 +63,7 @@ pwsh -NoProfile -File tools/release-check.ps1  # 正式产物体检；需先 pnp
 $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $p),[ref]$null,[ref]$errs); $errs
 ```
 
-CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：Ubuntu 跑前端测试与泄密扫描；Windows + macOS 跑 Clippy 与 `pnpm verify`；macOS 对六个移动 target 跑 `cargo check -p lotp-store -p lotp-aegis`。本地 `pnpm verify` 仍是提交前硬闸门；测试条数随版本走，别在文档里写死。
+CI（`.github/workflows/ci.yml`）已移除：仓库策略只允许 `EDboy-616` 本人名下的 actions，原工作流引用的外部 actions 会被直接拒绝，2026-12-17 的两次 push 因此产生失败运行与通知；仓库 Actions 也已关闭。提交前硬闸门以本地 `pnpm verify` + `pnpm selftest` 为准；测试条数随版本走，别在文档里写死。
 
 ## 架构大图
 
