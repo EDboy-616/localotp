@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目定位
 
-LocalOTP：Windows 上的**离线** TOTP 出码器（RFC 6238），Tauri 2 + 原生 TypeScript + Rust。真实 2FA 种子存在用户本机。Windows x64 **0.7.0** 已发布（GitHub Release v0.7.0），提供 NSIS 与免安装 EXE。
+LocalOTP：Windows 上的**离线** TOTP 出码器（RFC 6238），Tauri 2 + 原生 TypeScript + Rust。真实 2FA 种子存在用户本机。Windows x64 **0.7.1** 已发布（GitHub Release v0.7.1），提供 NSIS 与免安装 EXE。
 
 风险排序（改动前先自问动的是第几层）：① 真种子进代码/测试/日志/截图/提交（不可逆）② 算法偏离 RFC ③ 加密/锁定契约被破坏（用户库打不开）④ UI/文案。
 
@@ -35,6 +35,7 @@ pnpm check:secrets           # 全仓泄密/不可移植路径扫描（pre-commi
 pnpm check:env               # 工具链、当前平台 target、Tauri CLI 自检
 node scripts/selftest.mjs    # 独立第二套实现，28 组公开 RFC 向量对拍
 node scripts/selftest.mjs <BASE32>  # 额外打印该种子 T−1/T/T+1 对码表，可与手机比
+pnpm minify:css              # 改完 src/styles.css 后恢复单行压缩形态
 ```
 
 开发与构建：
@@ -81,14 +82,15 @@ crates/lotp-aegis（Aegis v1 容器加解密，只收文本与口令）
 - **Rust 完全不懂条目语义**：IPC 收发的 payload 就是一个 JSON 字符串，schema 的权威定义只有 `src/core/schema.ts` 一处。别在 Rust 里加字段校验，否则两边口径打架。
 - **加密只在 Rust**：前端只交明文 payload / 收明文 payload；主口令与派生密钥不过 IPC 边界（设备凭据与派生只在 Rust 内使用）。浏览器 dev 用 `createMemoryBackend`，刷新即失。
 - **`src/app.ts` 集中 UI 与编排**；依赖 DOM 的判定要抽成纯函数 + 注入端口，例：`save.ts`（导出三态）、`system-modal.ts`（系统对话框期间抑制失焦锁）、`autostart.ts`（期望值/已应用值分离）、`persist-busy.ts`（忙 vs 失败）、`draft-writer.ts`（草稿写入）、`load-notices.ts`（core 与 UI 唯一 notice 接缝）、`filepick.ts`（文件选择闸门，实例必须由 app.ts 注入，模块里别自建）。
+- **生产源码保持紧凑（0.7.1 起）**：核心文件只在顶部保留 1 行不变量说明，详细依据写进 CHANGELOG / HANDOFF / 测试名；Rust 单元测试放 `src-tauri/unit-tests/` 与 `src-tauri/crates/lotp-store/unit-tests/`（`#[cfg(test)] #[path]` 挂载）；`src/styles.css` 是压缩单行，改完跑 `pnpm minify:css`。协作与发版细见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 - **出码路径永不依赖网络**：校时失败只降级、只说实话，不弹阻塞框、不拒绝出码。联网只发生在 `src-tauri/src/clock.rs`（SNTP/UDP 123）。
 - 托盘/自启/热键：**决策住 vault payload（前端权威），Rust 只执行**；锁定态启动先按出厂默认跑，解锁后补推。
 
-### 首次建库与保护模式（0.7.0）
+### 首次建库与保护模式（0.7.x）
 
 无库时首启直接进空列表（不强制设口令、不放预置）。Windows 上空库的 `Status` 报 `protection: "device"`，所以第一次显式保存/确认导入由 `persistDetailed` 的 `createDevice` 分支直接 `initDevice` 建 DPAPI 设备库；应用锁默认关，可在设置里开启（`enableAppLock`；尚无库时走 `vault.init`），关闭应用锁会转回设备保护并留下 `vault.escape.lotp`。空库的自动草稿保存不会建库（`canSaveDraft` 要求 `vaultExists`），只有明确提交才建库。非 Windows 的空库走 `password` 分支，首次保存先经 `firstMaster` 面板设主口令。
 
-注意：HANDOFF 的「0.6.3 候选版收口」与「2026-11-26 首批改动记录」描述的是**已交付的 0.6.3 产物**与旧强制备份闸门；当前 HEAD（`7dbabb0`）已删除 `src/device-init-gate.ts` 与对应测试，别再按那两节恢复旧流程。README 也明确区分“已发布 0.5.0 和原 0.6.3 产物”的首次保存流程。
+注意：HANDOFF 的「0.6.3 候选版收口」与「2026-11-26 首批改动记录」描述的是**已交付的 0.6.3 产物**与旧强制备份闸门；0.7.0 起已删除 `src/device-init-gate.ts` 与对应测试，别再按那两节恢复旧流程。README 也明确区分“已发布 0.5.0 和原 0.6.3 产物”的首次保存流程。
 
 ### 磁盘上的东西（都住 Tauri `app_data_dir()`，Windows 为 `%APPDATA%\dev.localotp.desktop\`）
 
@@ -111,6 +113,7 @@ crates/lotp-aegis（Aegis v1 容器加解密，只收文本与口令）
 - 保管层契约有两份且语义一一对应：`tests/vault.test.ts`（内存后端）与 `src-tauri/crates/lotp-store/tests/store_contract.rs`（真文件）。换后端或改状态映射必须两份都绿。
 - `scripts/selftest.mjs` 是独立第二套算法实现（node:crypto + 自带 Base32），故意不 import 生产代码；`tests/parity-io.test.ts` + `tests/aegis-node-port.mjs` 是导入导出的第二实现。改算法只动一边，对拍立刻红——别把它们改成生产代码的镜像。
 - 前端测试跑在 node 环境（见 `vite.config.ts`），不许 import `app.ts`；需要 DOM 的判定逻辑应抽成纯模块。
+- Rust 单元测试分离在 `src-tauri/unit-tests/`（clock_tests / shell_rules_tests）与 `src-tauri/crates/lotp-store/unit-tests/`（envelope_tests / kdf_tests），由生产文件 `#[cfg(test)] #[path = "..."] mod tests;` 挂载；Rust 集成契约测试放 `crates/*/tests/`。
 - 测试与冒烟只用公开常量：RFC 6238 附录 B 表 1、RFC 4226 附录 D；RFC 覆盖不到的格式可用公开仓库的公开演示向量（如 scito/extract_otp_secrets 的 `example_export.txt` 一族），出处逐条注明在测试文件头。
 
 ## 安全红线（违反即不可逆）

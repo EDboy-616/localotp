@@ -4,9 +4,16 @@
 
 ## 一句话状态
 
-**Windows x64 0.7.0 已发布（GitHub Release v0.7.0）。** 安装版 EXE（NSIS，当前用户安装）和免安装 EXE 共用应用标识和数据目录。0.7.0 把首存直接设备保护、应用锁可选、本机自动备份与账号管理简化转为正式版本。各版本验收和产物校验值记录在 [更新日志](CHANGELOG.md)。
+**Windows x64 0.7.1 已发布（GitHub Release v0.7.1）。** 安装版 EXE（NSIS，当前用户安装）和免安装 EXE 共用应用标识和数据目录。0.7.1 是代码审查修复与源码精简体（修复 3 处缺陷，生产源码 −30%），界面与行为不变；0.7.0 把首存直接设备保护、应用锁可选、本机自动备份与账号管理简化转为正式版本。各版本验收和产物校验值记录在 [更新日志](CHANGELOG.md)。
 
-接手本轮工作请先读 [2026-11-25 Windows 0.6.2 开发与交付记录](docs/handoffs/2026-11-25-windows-0.6.2.md)。其中列出了四次产品提交、草稿与恢复的实现入口、两份 EXE 的实测范围，以及后续推送所用的分支。0.7.0 的版本、构建产物与验收证据以 CHANGELOG [0.7.0] 为准。
+接手本轮工作请先读 [2026-11-25 Windows 0.6.2 开发与交付记录](docs/handoffs/2026-11-25-windows-0.6.2.md)。其中列出了四次产品提交、草稿与恢复的实现入口、两份 EXE 的实测范围，以及后续推送所用的分支。0.7.1 的版本、构建产物与验收证据以 CHANGELOG [0.7.1] 为准。
+
+### 0.7.1 收口：审查修复与源码精简
+
+- **修复**：迁移候选仅 issuer 无账号名时不再把 issuer 重复写成账号名；录入/编辑校验 `digits` 6–8 整数、`period` 正整数秒、`epoch` 有限数；编辑勾选「清除已存恢复码」在提交前 `delete` 该键，不再写空串。Rust：aegis `random_uuid_v4` 改 O(n) 拼接、清未用变量、`hex_to_bytes` 用切片；`lotp-store` 新增 `StoreError::io()` 合并 13 处重复构造。
+- **精简（行为不变）**：生产源码 542,357 → 378,062 字节（−30.29%），含 `index.html` 为 547,819 → 382,352（−30.20%）。手段：TS/Rust 注释剔除（TS 逐文件 `ts.createPrinter` 比对 AST 一致）、4 个内联 Rust 测试模块搬到 `unit-tests/` 并以 `#[cfg(test)] #[path]` 挂载、`styles.css` esbuild 压缩为单行（`pnpm minify:css`）、多行 import 合并与 `app.ts` `setMsg()` 去重、`index.html` 去注释缩进；18 个核心文件顶部各留 1 行不变量注释，详细依据见 git 历史。
+- **规范**：新增 `CONTRIBUTING.md` 与 `scripts/minify-css.mjs`；README / AGENTS / CLAUDE / HANDOFF 同步 0.7.1，去掉源码行号引用，补「代码风格与体积约定」。
+- **验收**：版本号四处均为 0.7.1。`pnpm verify` 退出码 0：前端 28 文件 / 467 条、Rust 92 条 + 1 条联网校时 ignored、泄密扫描 214 文件；`selftest` 28/28。`pnpm tauri build` 产出 0.7.1 NSIS + 免安装；`tools/release-check.ps1 -IsolatedProfile -SandboxRoot $env:APPDATA` 在真实 AppData 通过 31 项。本轮未重跑 smoke / io-check / tray-check / ui-shots（界面未改）。产物校验值见 CHANGELOG [0.7.1]。
 
 ### 0.7.0 收口：首存与账号管理瘦身
 
@@ -28,7 +35,7 @@
 
 1. **这台机器的第一个免口令库不再由任何一条普通写入静默建成。** 判据在 `src/device-init-gate.ts`（纯函数），编排在 `src/app.ts` 的 `runDeviceVaultInit`：先建口令库 → 读快照字节 → 落盘 `'saved'` 才算拿到逃生凭证 → 才 `disableAppLock` 切免口令。`persistDetailed` 在这种情况下只交回 `'needs-backup'`，**不动 model、不写盘、不弹框**（弹框是调用方的事：`openSheet` 里的 `clear(host)` 会吃掉调用方半张面板）。别把它当 `'busy'` 交给草稿写入器重试 —— 那会撞闸门撞出一条永不结束的假忙（`src/persist-busy.ts:56`）。
 2. **「忙」与「失败」从此是两件事，别合回去。** 旧的 `persist` 把"另有一条写在跑 / 在改密 / 在恢复"一起返回 false，草稿侧报成"保存失败"，而 `#draft-lock-pending` 模态能把三条上锁路一起变成 no-op、退出流程正 await 那条 flush —— 应用退不出去。`src/draft-writer.ts` 的两条 timer（输入防抖 vs 忙等待）**必须分家**，共用一条会 clearTimeout 吞掉睡眠、留下永不 settle 的 Promise。回归用例在 `tests/draft-writer.test.ts` 的「timer 分家」。
-3. **schema 从此有「两级口径」，别把它收成一级。** 条目坏 → 整库拒绝（宁可让用户手工回滚 `.bak`，也不静默丢种子）；便利字段坏 → 就地丢弃 + 一条固定 notice（`src/core/schema.ts:207-215` 的注释写了为什么 UI 没有"跳过坏条目继续打开"这种能力）。notice 文案不含字段名 / 值 / 长度，草稿里可能就是凭据本体。core 与 UI 之间唯一的接缝是 `src/load-notices.ts`（append + 取走即清），只在读盘路径采集。
+3. **schema 从此有「两级口径」，别把它收成一级。** 条目坏 → 整库拒绝（宁可让用户手工回滚 `.bak`，也不静默丢种子）；便利字段坏 → 就地丢弃 + 一条固定 notice（`src/core/schema.ts` 的 validatePayload 口径与 `tests/schema.test.ts` 钉住；原文曾有一段注释说明为什么 UI 没有"跳过坏条目继续打开"这种能力，0.7.1 精简后见 git 历史）。notice 文案不含字段名 / 值 / 长度，草稿里可能就是凭据本体。core 与 UI 之间唯一的接缝是 `src/load-notices.ts`（append + 取走即清），只在读盘路径采集。
 4. **首批只实现保管层状态。** Rust 当时已报告 `Status.escape_available` 与 `Status.orphan_device_key`，前端适配仍未读取。`58c2ae1` 记录了副本来源，设置提示与用户手工恢复步骤留给了 0.6.3。在接入状态时同步更新 `tests/vault.test.ts` 和 `store_contract.rs`，内存后端无对应磁盘文件，因此没有可用的副本或孤儿密钥。
 5. **本轮实跑**：`pnpm verify` 退出码 0（泄密扫描 202 文件、前端 29 文件 / 487 条、Rust 全工作区 85 通过 + 1 ignored，其中 `store_contract.rs` 39 条）、`node scripts/selftest.mjs` 28/28、`git check-ignore -v` 与 `check-no-secret.mjs:188` 的 S3 正则逐名实测（新名字带 `.lotp` 结尾两道都命中，去掉后缀两道都看不见）。
 6. **真窗口脚本与本轮首启改动已知冲突（这是预判，本轮没跑过它们，也没跑 `pnpm tauri build`）**：五套脚本会在"还没有库"的状态点〔加入保管库〕（`smoke.ps1:373`、`io-check.ps1:525`、`tray-check.ps1:487`、`ui-shots.ps1:296`、`release-check.ps1:178`），这条路现在必先弹强制备份闸门；那张模态是 body-append 的 `<dialog class="device-gate-cover">`，**不带 `.dialog` 类**，脚本现有选择器取不到它。`smoke.ps1:355-359` 的 2.1–2.3 段还依赖"空库时敲第一个字就自动存草稿"，而 `canSaveDraft` 现在要求库里已有 `vaultExists`。`grep -c -E "draft-lock-pending|draft-lock-cover|device-gate-cover|device-init-gate" tools/*.ps1` 对 11 个脚本全是 0 命中 —— 也就是说现有真窗口脚本对新行为零覆盖，重跑前要先同步断言。
@@ -103,7 +110,7 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 - **`scripts/selftest.mjs` 是第二套实现**（Node `crypto` + 自带 Base32），不是被测代码的镜像。改算法时如果只动一边，对拍立刻红 —— 这是刻意的。
 - **`base32.ts` 把"纯解码"和"TOTP 密钥策略"分开**：`decodeBase32()` 不限长度（官方向量里就有 1 字节的 `MY`），`decodeTotpSecret()` 才管 10/20 字节门槛。别把它们合回去。
 - **对表失败只降级、不挡路**：出码永远不依赖网络。`clock.rs` 里 DNS 解析也带截止时间，因为解析挂死会把"对表"按钮变成未知死活。
-- **`vault.lotp.bak` 与 `vault.escape.lotp` 是两个角色，不许合并**（2026-11-26）：`.bak` 是每次写入都轮换的断电回滚件，活不过第一次成功写入；逃生件只在「关闭应用锁」这条路径上刷新，`write_atomic` 永不触碰它。谁"顺手"让普通写入也更新逃生件，它就退化成另一份 `.bak`，DPAPI 失效时最后那道凭证会被后续写入覆盖掉。分工写进 `store.rs:22-35` 的注释，行为由 `store_contract.rs` 的 `escape_copy_survives_later_writes_…` 钉（同一批写入里 `.bak` 变了而逃生件没变）。
+- **`vault.lotp.bak` 与 `vault.escape.lotp` 是两个角色，不许合并**（2026-11-26）：`.bak` 是每次写入都轮换的断电回滚件，活不过第一次成功写入；逃生件只在「关闭应用锁」这条路径上刷新，`write_atomic` 永不触碰它。谁"顺手"让普通写入也更新逃生件，它就退化成另一份 `.bak`，DPAPI 失效时最后那道凭证会被后续写入覆盖掉。这条分工原本写在 `store.rs` 的长注释里，0.7.1 精简体后长注释只保留在 git 历史（`git show v0.7.0:src-tauri/crates/lotp-store/src/store.rs`），行为仍由 `store_contract.rs` 的 `escape_copy_survives_later_writes_…` 钉（同一批写入里 `.bak` 变了而逃生件没变）。
 - **`Status` 里"结构完整"与"解得开"不许混着说**：`escape_available` 只做了头部解析与长度自洽，GCM 标签要到 open 才校验，解开它还依赖关闭应用锁那一刻的主口令 —— 所以 true 不等于"可以恢复"。契约测试同时钉了正反两面（改标签/改 salt 仍是 true，改 version/blen 才 false），就是为了拦住"把这个字段拿去承诺用户"的下一次改动。
 
 ## 踩过的坑（都在近期，别再花时间重新发现）
@@ -132,6 +139,8 @@ $errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Re
 | PowerShell 函数体里写 JS 语法（`let x`、裸变量名）写的时候没报错 | `let` 在 PowerShell 不是语句，解析器不拦，跑到调用点才抛 `CommandNotFoundException` —— release-check 的 `TypeNth` 带病存活了 0.2/0.3 两个发版（体检闸一直是坏的）。改完 `.ps1` 先跑上面的 Parser::ParseFile 语法体检，这类错当场现形 |
 | 想给 `vault.device` 加个 `.orphan-*` 后缀，用 `Path::with_extension` 一行搞定 | 它会把这个 Path 最后一段（`vault.device`）的**整段扩展名**替换掉，产出 `vault.orphan-*` —— 名字里既没有 `vault.device` 也没有 `.lotp`，两道泄密闸门当场瞎掉：`.gitignore` 里 `vault.device` 是精确名匹配、S3 正则 `vault\.device$` 锚在行尾。本轮实测（`git check-ignore -v` + 按 `scripts/check-no-secret.mjs:188` 那条正则逐名跑 node）：`vault.escape.lotp` 与 `vault.device.orphan-1-2-aa.lotp` 两道都命中，去掉 `.lotp` 后缀的 `vault.device.orphan-1-2-aa` 两道都看不见。隔离件里是 DPAPI 密文，掉出闸门视野就是往"顺手 commit"的方向开门 —— 改法只许**字符串拼接**，`store_contract.rs::orphan_copies()` 把前缀与后缀一起钉死 |
 | 把「忙」当「失败」报给用户，代价不只是文案 | 草稿写入器拿到 false 就 `notify('failed')` 并只留一个手动重试按钮，而 `#draft-lock-pending` 那张模态还在 —— 空闲锁、失焦锁、托盘、`Ctrl+L` 全被开头那句 `if ($('draft-lock-pending')) return` 变成 no-op；退出流程又正 await 同一条 flush，Rust 侧退出闸门没有超时（只在 JS 显式 finish/cancel 才推进）⇒ 应用退不出去。所以 `persist` 拆成三态（`src/persist-busy.ts`），忙自动短延迟重试、模态另配常驻「丢弃草稿并立即上锁」。同一个坑的姊妹条：防抖 timer 与忙等待 timer 若共用一个变量，忙睡途中一次按键的 `clearTimeout` 会让那条 Promise **永不 settle**，之后所有 flush 复用同一具死 Promise（`tests/draft-writer.test.ts`「timer 分家」钉住） |
+| 在 `src-tauri/src/*.rs` 里找不到内联测试模块 / 想新增 Rust 单测 | 0.7.1 起单元测试搬到 `src-tauri/unit-tests/`（壳与 SNTP）和 `src-tauri/crates/lotp-store/unit-tests/`（信封与 KDF），生产文件只用 `#[cfg(test)] #[path = "..."] mod tests;` 挂载；新单测放对应 `unit-tests/` 目录，集成契约测试放 `crates/*/tests/`。别改回内联（会把生产文件体积涨回去） |
+| 改 `src/styles.css` 时整个文件只有一行、无从下手 | 0.7.1 起样式以 esbuild 压缩后的单行形态入库。改前先格式化展开，改完跑 `pnpm minify:css`（`scripts/minify-css.mjs`）恢复紧凑形态，再 `pnpm build` |
 
 ## 验收对照（m00086 批准的计划里那 5 条）
 

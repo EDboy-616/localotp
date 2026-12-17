@@ -10,14 +10,14 @@
 
 <br/>
 
-[![Latest release](https://img.shields.io/badge/latest%20release-v0.7.0-0F766E?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/EDboy-616/localotp/releases/tag/v0.7.0)
-[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/EDboy-616/localotp/releases/tag/v0.7.0)
+[![Latest release](https://img.shields.io/badge/latest%20release-v0.7.1-0F766E?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/EDboy-616/localotp/releases/tag/v0.7.1)
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/EDboy-616/localotp/releases/tag/v0.7.1)
 [![RFC 6238](https://img.shields.io/badge/RFC-6238-0F766E?style=for-the-badge)](https://www.rfc-editor.org/rfc/rfc6238)
 [![License](https://img.shields.io/badge/license-MIT-111111?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](LICENSE)
 
 <br/>
 
-[下载 Windows 版](https://github.com/EDboy-616/localotp/releases/tag/v0.7.0) · [更新日志](CHANGELOG.md) · [安全说明](SECURITY.md)
+[下载 Windows 版](https://github.com/EDboy-616/localotp/releases/tag/v0.7.1) · [更新日志](CHANGELOG.md) · [安全说明](SECURITY.md)
 
 </div>
 
@@ -31,7 +31,7 @@ LocalOTP 把 RFC 6238 的一次性验证码放在本机加密库里。添加网�
 
 | 平台 | 状态 |
 |---|---|
-| **Windows 10 / 11 x64** | **当前唯一正式发布平台**；安装版（NSIS，当前用户安装）与免安装版均可在 [Releases](https://github.com/EDboy-616/localotp/releases/tag/v0.7.0) 下载 |
+| **Windows 10 / 11 x64** | **当前唯一正式发布平台**；安装版（NSIS，当前用户安装）与免安装版均可在 [Releases](https://github.com/EDboy-616/localotp/releases/tag/v0.7.1) 下载 |
 | Android / iOS | 尚未交付；计划复用同一套 `src/core/` 出码内核 |
 | macOS | 尚未交付 |
 
@@ -147,20 +147,20 @@ LocalOTP 把 RFC 6238 的一次性验证码放在本机加密库里。添加网�
 
 ### 直接下载
 
-从 [Releases](https://github.com/EDboy-616/localotp/releases/tag/v0.7.0) 下载：
+从 [Releases](https://github.com/EDboy-616/localotp/releases/tag/v0.7.1) 下载：
 
 | 文件 | 用途 |
 |---|---|
-| `LocalOTP_0.7.0_x64-setup.exe` | 安装版。按向导安装，之后从开始菜单打开 |
-| `LocalOTP_0.7.0_x64-portable.exe` | 免安装版。放到自己的文件夹，双击运行 |
+| `LocalOTP_0.7.1_x64-setup.exe` | 安装版。按向导安装，之后从开始菜单打开 |
+| `LocalOTP_0.7.1_x64-portable.exe` | 免安装版。放到自己的文件夹，双击运行 |
 
 两种 EXE 共用同一个应用标识和数据目录，都需要 Microsoft Edge WebView2 Runtime。核对 SHA-256：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\LocalOTP_0.7.0_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\LocalOTP_0.7.1_x64-setup.exe
 ```
 
-校验值在 [CHANGELOG.md](CHANGELOG.md) 的 0.7.0 产物节。
+校验值在 [CHANGELOG.md](CHANGELOG.md) 的 0.7.1 产物节。
 
 ### 第一次使用
 
@@ -168,7 +168,7 @@ Get-FileHash -Algorithm SHA256 .\LocalOTP_0.7.0_x64-setup.exe
 2. 在 LocalOTP 点「添加账号」，粘贴设置密钥或配置链接，再点「保存账号」。名称可稍后补填，带账号信息的链接会自动填入名称和出码参数。
 3. 网站要求验证码时，点对应账号的验证码复制，粘贴到登录页面。账号按名称排列，可通过编辑将常用账号置顶。
 
-0.7.0 首次保存或确认导入时，由当前 Windows 账户自动保护本机保管库。保存后即可取码，重新打开也是如此。需要额外口令时，可在设置中开启应用锁。原有口令库可在验证主口令后关闭应用锁。建库后，未确认的录入可作为加密草稿继续填写。
+0.7.1 首次保存或确认导入时，由当前 Windows 账户自动保护本机保管库。保存后即可取码，重新打开也是如此。需要额外口令时，可在设置中开启应用锁。原有口令库可在验证主口令后关闭应用锁。建库后，未确认的录入可作为加密草稿继续填写。
 
 已有加密备份时，可从空库首页直接恢复。已发布的 0.5.0 和原 0.6.3 候选版使用各自的旧首次保存流程。
 
@@ -199,12 +199,13 @@ pnpm tauri build
 - **`src/platform.ts` 是唯一平台适配层**：`@tauri-apps/*` 与 `localStorage` 只在这里出现。
 - **Rust 侧不懂条目语义**：IPC 只传 JSON 字符串；schema 的权威定义只有 `src/core/schema.ts`。加密只在 Rust：`lotp-store` 负责 scrypt→AES-256-GCM 信封、原子写、DPAPI 设备凭据与错口令限速；`lotp-aegis` 负责 Aegis v1 容器。
 - **出码路径永不依赖网络**：唯一主动联网的代码是 `src-tauri/src/clock.rs` 的 SNTP 客户端；校时失败只降级。
+- **Rust 单元测试放在独立目录**：`src-tauri/unit-tests/`（壳与 SNTP）与 `src-tauri/crates/lotp-store/unit-tests/`（信封与 KDF），由生产文件以 `#[cfg(test)] #[path = "..."] mod tests;` 挂载；集成契约测试仍在各 crate 的 `tests/`。
 
 ```
 src/core/       平台无关算法、schema、导入导出、时钟数学
 src/app.ts      UI 与编排
 src/platform.ts Tauri IPC 适配
-src-tauri/      桌面壳、lotp-store、lotp-aegis、SNTP
+src-tauri/      桌面壳、lotp-store、lotp-aegis、SNTP；unit-tests/ 为内联测试迁出后的归档
 tools/          真窗口验收脚本与开发脚手架
 tests/          前端单测与第二套实现对拍
 ```
@@ -218,7 +219,7 @@ pnpm verify                # 环境 + 泄密扫描 + tsc/vite build + 前端测�
 node scripts/selftest.mjs  # 独立第二套实现，28 组公开 RFC 向量对拍
 ```
 
-0.7.0 的记录：`pnpm verify` 前端 28 文件 / 466 条、Rust 92 条 + 1 条联网校时 ignored、泄密扫描 210 文件；`selftest` 28/28；真窗口 smoke / io-check / tray-check / ui-shots 全部通过；正式构建体检 31 项通过。条数随版本变化，以实际输出为准。
+0.7.1 的记录：`pnpm verify` 前端 28 文件 / 467 条、Rust 92 条 + 1 条联网校时 ignored、泄密扫描 211 文件；`selftest` 28/28。0.7.0 还跑过真窗口 smoke / io-check / tray-check / ui-shots 与正式构建体检 31 项；条数随版本变化，以实际输出为准。
 
 ## 📚 文档
 
@@ -226,6 +227,7 @@ node scripts/selftest.mjs  # 独立第二套实现，28 组公开 RFC 向量对�
 |---|---|
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更、产物校验值、验收记录 |
 | [SECURITY.md](SECURITY.md) | 安全问题反馈方式 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境、提交与发版流程、代码风格约定 |
 | [AGENTS.md](AGENTS.md) | 仓库铁律、结构不变量、提交与协同 |
 | [HANDOFF.md](HANDOFF.md) | 当前状态、常用命令、踩坑表、验收对照 |
 | [CLAUDE.md](CLAUDE.md) | Claude Code 的项目指南 |
@@ -249,6 +251,7 @@ node scripts/selftest.mjs  # 独立第二套实现，28 组公开 RFC 向量对�
 
 | 版本 | 亮点 |
 |---|---|
+| **v0.7.1**（2026-12-17，已发布） | 代码审查修复：导入不再重复 issuer、录入参数校验收紧、清除恢复码不再写空串；生产源码体积精简约 30%，界面与行为不变 |
 | **v0.7.0**（2026-11-29，已发布） | 首次保存直接由 Windows 账户保护；应用锁可选；自动维护本机加密副本；导入/编辑/校时/宽屏取码简化；关闭应用锁提示明确给出 `vault.escape.lotp` 与所需口令 |
 | **v0.5.0**（2026-11-25，已发布） | 首次 GitHub Release；大码双栏；完整 `.lotp` 快照导出/恢复；备份闭环 |
 | **v0.4.0**（2026-11-24） | 二维码图片识别、托盘/自启/全局热键、恢复码提醒、UI 与可访问性 |

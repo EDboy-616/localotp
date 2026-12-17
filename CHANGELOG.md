@@ -2,6 +2,39 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.1] — 2026-12-17
+
+本版是代码审查修复与源码精简体，界面、交互、`.lotp` 格式、`VAULT_VERSION=1`、scrypt / AES-GCM 参数与普通写入语义均未改；版本号在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 四处同步为 `0.7.1`。
+
+### 修复
+
+- **导入重复 issuer**：只有 issuer、没有账号名的迁移条目（如 issuer 与 name 同为 `GitHub`）在导出迁移码再导入时，账号名会被重复写成 issuer，显示为「GitHub (GitHub)」。现在 `account === issuer` 时清空账号名并计入「已剥掉与 issuer 重复的部分」提示（`src/core/import.ts` 的 `migrationCandidates`，`tests/import.test.ts` 新增回归用例）。
+- **录入/编辑参数校验**：提交时 `digits` 必须为 6–8 的整数、`period` 必须为正整数秒，并补上 `epoch` 的有限数校验（此前小数可穿过区间检查，`epoch` 为 `NaN` 时会静默落入待保存对象并触发整库校验失败）。
+- **清除已存恢复码写空串**：编辑时勾选「清除已存恢复码」原本写入 `recoveryCodes: ''`，违反 schema「缺席保持缺席」约定；现在在提交前删除该键。
+- Rust 侧小修：`lotp-aegis` 的 `random_uuid_v4` 由 `format!` 在 `fold` 中反复拼接（O(n²)）改为一次性分段拼接，删除未使用变量，`hex_to_bytes` 改用切片；`lotp-store` 新增 `StoreError::io(context, source)` 合并 13 处重复的 `Io` 错误构造。
+
+### 精简（行为不变）
+
+- 生产源码（`src/**/*.ts` + `src/styles.css` + `src-tauri/src/**/*.rs` + `src-tauri/crates/*/src/**/*.rs`，不含 tests / unit-tests）从 542,357 字节降到 378,062 字节（−30.29%）；计入 `index.html` 为 547,819 → 382,352（−30.20%）。物理行数 12,323 → 9,867；去注释后的纯代码字节 389,298 → 375,266（−3.6%）。
+- 28 个 `src/**/*.ts` 剔除注释与冗余空行（逐文件以 `ts.createPrinter` 比对剔除前后 AST 一致），合并多行 `import`；`src/app.ts` 新增 `setMsg()` 合并 23 处重复的 class/text 赋值。
+- Rust 生产文件剔除注释；`envelope`、`kdf`、`clock`、`shell_rules` 的内联测试模块搬到 `src-tauri/unit-tests/` 与 `src-tauri/crates/lotp-store/unit-tests/`，原址以 `#[cfg(test)] #[path = "..."] mod tests;` 引用。
+- `src/styles.css` 以 esbuild 压缩为单行（新增 `pnpm minify:css` / `scripts/minify-css.mjs` 供复现）；`index.html` 去注释与缩进。
+- 18 个核心文件顶部保留 1 行不变量注释（共 1,784 字节）；原有详细设计依据保留在 git 历史（`v0.7.0` 及以前）。
+- 文档：新增 `CONTRIBUTING.md`（开发环境、提交与发版流程、代码风格与体积约定）；README / AGENTS / CLAUDE / HANDOFF 同步更新并去掉会随精简漂移的行号引用。
+
+验证：`pnpm verify` 退出码 0（`check:env`、`check:secrets` 扫描 214 个文件、`tsc --noEmit` 与 `vite build` 通过；前端 28 个测试文件 / 467 条通过；Rust 全工作区 92 条通过、1 条联网校时 ignored）。`node scripts/selftest.mjs` 28/28 一致。`pnpm tauri build` 产出 0.7.1 NSIS 安装版与免安装 EXE；`tools/release-check.ps1 -IsolatedProfile -SandboxRoot $env:APPDATA` 在真实 AppData 通过 31 项。本轮未重跑真窗口 smoke / io-check / tray-check / ui-shots（界面与交互未改）。
+
+### Windows x64 0.7.1 发布版
+
+`pnpm tauri build` 生成 Windows x64 NSIS 安装版和免安装版，两份文件的产品版本均为 0.7.1，均未签名。`tools/release-check.ps1` 以 `-IsolatedProfile -SandboxRoot $env:APPDATA` 在真实 AppData（确认无现有库）通过 31 项。
+
+| 本地文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `LocalOTP_0.7.1_x64-setup.exe` | 2,129,272 | `9b895b15cceadb5a900a3ea3b6e976801c39a7fdc757d22711e7acda87cf7ac7` |
+| `LocalOTP_0.7.1_x64-portable.exe` | 4,029,952 | `d1c6a588e2d1586c2748fcdbc92f6b660b8b8ef1e20b8e97bfb224a1e9a79eea` |
+
+本地交付目录：`LocalOTP-releases/0.7.1/`（含 `SHA256SUMS.txt`）。安装/卸载向导、覆盖升级、SmartScreen 与真人读屏仍待现场人工验收。
+
 ## [0.7.0] — 2026-11-29
 
 本版把 0.6.3 之后的首存与账号管理瘦身转为正式版本：首次保存直接由 Windows 账户保护，应用锁按需开启，本机自动备份随库更新。版本号在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 四处同步为 `0.7.0`；`.lotp` 格式、`VAULT_VERSION=1`、scrypt / AES-GCM 参数与普通写入语义未改。

@@ -1,6 +1,6 @@
 {
   "name": "localotp",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -20,6 +20,7 @@
     "check:env": "node scripts/check-dev-env.mjs",
     "verify": "pnpm check:env && pnpm check:secrets && pnpm build && pnpm test && pnpm test:rust",
     "selftest": "node scripts/selftest.mjs",
+    "minify:css": "node scripts/minify-css.mjs",
     "prepare": "git config core.hooksPath .githooks",
     "tauri": "tauri"
   },

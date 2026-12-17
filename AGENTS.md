@@ -2,7 +2,7 @@
 
 **先读这一页，再读 [`HANDOFF.md`](./HANDOFF.md)**（状态、命令、踩坑表、验收对照）。`README.md` 是给用户看的能力与边界，`DESIGN.md` 是开工前的设计稿（已有两处被实现取代，别照它写代码）。
 
-Windows x64 **0.7.0** 已发布，提供 NSIS 与免安装 EXE。首次保存直接由 Windows 账户保护，应用锁可选。保管层自动更新 `vault.recovery.lotp`，用于本机恢复。关闭应用锁时保留 `vault.escape.lotp`，它记录关锁时点。普通写入还轮换 `vault.lotp.bak`，用于写入回滚。验收和产物校验值见 [HANDOFF.md](HANDOFF.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+Windows x64 **0.7.1** 已发布，提供 NSIS 与免安装 EXE。首次保存直接由 Windows 账户保护，应用锁可选。保管层自动更新 `vault.recovery.lotp`，用于本机恢复。关闭应用锁时保留 `vault.escape.lotp`，它记录关锁时点。普通写入还轮换 `vault.lotp.bak`，用于写入回滚。验收和产物校验值见 [HANDOFF.md](HANDOFF.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 为什么这个仓库规矩多
 
@@ -37,7 +37,7 @@ pnpm verify           # 环境自检 + 泄密扫描 + tsc + vite build + 前端�
 
 ## 结构上的不变量（破坏其中任何一条，先讨论再动手）
 
-- `src/core/*.ts` **不 import 任何平台模块**（无 `@tauri-apps/*`，无对 `window` / `document` 的 ES import）。平台能力经 `globalThis` **可选探测并带降级**（`clipboard.ts` 的 navigator/document 兜底、`schema.ts` 的 `randomUUID` 兜底），时钟函数以参数注入、允许 `Date.now()` 作缺省。**已知硬依赖**：`core/hotp.ts:91` 的 `globalThis.crypto.subtle` 缺失即抛错且无注入口，出码主路径因此绑死 WebCrypto —— 手机端复用前必须先补注入或确认目标运行时有 polyfill。平台适配只准待在 `src/platform.ts`，UI 只准待在 `src/app.ts`。这是"二期手机端能复用内核"的前提。
+- `src/core/*.ts` **不 import 任何平台模块**（无 `@tauri-apps/*`，无对 `window` / `document` 的 ES import）。平台能力经 `globalThis` **可选探测并带降级**（`clipboard.ts` 的 navigator/document 兜底、`schema.ts` 的 `randomUUID` 兜底），时钟函数以参数注入、允许 `Date.now()` 作缺省。**已知硬依赖**：`src/core/hotp.ts` 的 `globalThis.crypto.subtle` 缺失即抛错且无注入口，出码主路径因此绑死 WebCrypto —— 手机端复用前必须先补注入或确认目标运行时有 polyfill。平台适配只准待在 `src/platform.ts`，UI 只准待在 `src/app.ts`。这是"二期手机端能复用内核"的前提。（文档里引用源码位置只写文件与符号名，不写行号——精简体后行号会漂。）
 - **Rust 侧完全不懂条目语义**：IPC 收发的 payload 就是一个 JSON 字符串，schema 的权威定义只有 `src/core/schema.ts` 一处。别在 Rust 里加字段校验，会出现两边打架的口径。
 - **保管层契约测试有两份**并且语义一一对应：`tests/vault.test.ts`（内存后端）与 `src-tauri/crates/lotp-store/tests/store_contract.rs`（真文件）。换后端实现必须两份都绿。
   - 本机自动备份、关闭应用锁的口令副本和隔离件都是文件层语义。真实文件后端的检测、隔离和恢复由 Rust 契约覆盖。改动状态映射时，两份契约都要通过。
@@ -45,9 +45,16 @@ pnpm verify           # 环境自检 + 泄密扫描 + tsc + vite build + 前端�
 - 出码路径**永不依赖网络**。校时失败只降级、只说实话，不弹阻塞对话框、不拒绝出码。
 - 格式变化必须**向后兼容**：`.lotp` 的 `version` 与 `clock.json` 的 `version` 一旦递增，旧文件还要能读或者明确报错，不许静默读错。
 
+## 代码风格与体积约定（0.7.1 起）
+
+- **生产源码保持紧凑**：0.7.1 把生产源码（`src/**/*.ts` + `src/styles.css` + `src-tauri` 生产 `.rs`）从 542,357 字节压到约 378,000 字节（−30%）。新代码不要再堆长篇注释：每个核心生产文件只在顶部保留 1 行说明不变量/口径；详细依据写进 `CHANGELOG.md`、`HANDOFF.md` 或函数/测试名里。不要为了“补文档”把注释量涨回去。
+- **Rust 单元测试不写在生产文件里**：壳/SNTP 测试放 `src-tauri/unit-tests/`，`lotp-store` 的信封/KDF 测试放 `src-tauri/crates/lotp-store/unit-tests/`，在生产文件里用 `#[cfg(test)] #[path = "../unit-tests/xxx.rs"] mod tests;` 挂载；集成契约测试仍在 `crates/*/tests/`。新增内联测试请直接放到对应 `unit-tests/` 目录。
+- **`src/styles.css` 是压缩后的单行文件**：手工修改前先格式化展开，改完执行 `pnpm minify:css`（`scripts/minify-css.mjs`，走 vite 自带的 esbuild）恢复紧凑形态，再跑 `pnpm build`。
+- **TypeScript 保持单行 import 等紧凑写法**；改完以 `pnpm verify` 为准，不要凭文件大小目测。
+
 ## 提交与分支
 
-- **远端为私有仓库 `EDboy-616/localotp`**（2026-11-24 用户批准推送），默认分支 `main`；`next` 作预发布分支。旧分支 `zcode/demo1` 已于 2026-12-14 按用户要求删除（其尖端 `18a09ca` 当时已是 `main` 祖先、无独有提交，删除未丢任何工作；要恢复只需 `git push origin 18a09ca:refs/heads/zcode/demo1`）。协同仍优先同一个工作目录 / `git worktree` / `git bundle`，三条硬规矩与具体搬法见 `HANDOFF.md` 的「多 agent 协同」节。
+- **远端为私有仓库 `EDboy-616/localotp`**（2026-11-24 用户批准推送），默认分支 `main`；`next` 作预发布分支。旧分支 `zcode/demo1` 已于 2026-12-14 按用户要求删除（其尖端 `18a09ca` 当时已是 `main` 祖先、无独有提交，删除未丢任何工作；要恢复只需 `git push origin 18a09ca:refs/heads/zcode/demo1`）。协同仍优先同一个工作目录 / `git worktree` / `git bundle`，三条硬规矩与具体搬法见 `HANDOFF.md` 的「多 agent 协同」节。发版流程（版本号、tag、GitHub Release 资产与本地交付目录）见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 - 直推 `main` 可以（单人项目）；要并行就开短命分支 + worktree，一个功能一个。
 - 提交信息写清**为什么**，不写"update code"。修掉自己写的 bug 时，把它归到 CHANGELOG 的「修复」段 —— 这个仓库的 CHANGELOG 是诚实清单，不是营销稿。
 - 版本号在 `package.json` + `src-tauri/tauri.conf.json` + `Cargo.toml` + `Cargo.lock` **四处**，发版时一起改；自动同步校验尚未实现，当前靠人工比对（见 `CHANGELOG.md` [0.5.0] 验证节）。
